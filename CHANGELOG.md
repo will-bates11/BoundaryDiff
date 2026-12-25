@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-25
+
 ### Added
 
 - `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`, `Job`,
