@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.17.1 - 2026-12-25
+
 ### Fixed
 
 - A Kubernetes kind is read only in the API group that serves it
