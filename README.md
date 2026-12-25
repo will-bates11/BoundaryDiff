@@ -304,6 +304,10 @@ not as proof that nothing was exposed.
 
 Detection:
 
+- Lost NetworkPolicy isolation is reported for a workload that keeps its name
+  and namespace. Replacing or renaming the workload, or adding one that no
+  policy selects, is not reported as an isolation change
+  ([#20](https://github.com/will-bates11/BoundaryDiff/issues/20)).
 - Kubernetes Service exposure through `LoadBalancer`, `NodePort`, or
   `externalIPs` is not modeled
   ([#7](https://github.com/will-bates11/BoundaryDiff/issues/7)).
