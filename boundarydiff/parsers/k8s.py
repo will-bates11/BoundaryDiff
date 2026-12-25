@@ -13,6 +13,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    NetworkRule,
     Node,
     NodeType,
 )
@@ -916,6 +917,7 @@ def _parse_k8s_manifests(
                             f"class {ingress_class}; declared ALB scheme {declared_scheme}"
                         ),
                         exposure=exposure,
+                        network_rule=NetworkRule.INGRESS,
                     )
                 )
 

@@ -116,7 +116,13 @@ zero, except for NetworkPolicy isolation as described below.
 - An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
   4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
   source, 2 for an identity assumption, 3 for a sensitive destination, and 1
-  when it comes from a network ingress or egress rule.
+  when a network rule declares it (`network_exposure_rule`).
+- A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy
+  rule, or a security group rule. The scan records which relationships come
+  from one, as `network_rule` with the direction `ingress` or `egress` in
+  `boundaries.json` and `diff.json`. Nothing else decides the point: the
+  words of a reason do not, so a Service named `ingress-nginx-controller` or
+  an environment variable named `EGRESS_PROXY` does not add it to a call.
 - An added node scores 3 for an endpoint (6 when public), 4 for an identity,
   3 for a boundary, and 1 otherwise.
 - A node that was a datastore in the base and is not one in the head gains 3
@@ -727,6 +733,14 @@ rules:
     namespaces: ["prod"]
 ```
 
+A relationship that a network rule declares carries `network_rule`, see
+[Risk scoring](#risk-scoring). The field is left out of every other
+relationship. It is not part of what identifies a relationship, so a
+snapshot written before the field existed still compares equal to one
+written now. Such a snapshot scores its rules one point lower, and a
+`diff.json` that records the scores of an earlier version is rejected by
+`policy`, so regenerate both sides and the diff.
+
 Emitted ingress relationships can carry optional `exposure` with a `state` of
 `public`, `private` or `unknown` and a `basis` describing the declaration.
 For example, a world-CIDR ingress rule is public and an explicit internal scheme
@@ -1191,10 +1205,6 @@ Detection:
   listed under
   [Exposure kinds of other projects](#exposure-kinds-of-other-projects) are
   recognized.
-- The `network_exposure_rule` signal is decided from the words `ingress` and
-  `egress` in the reason of a relationship, so a name that holds one of them,
-  such as an environment variable `EGRESS_PROXY`, adds a point to a call
-  ([#47](https://github.com/will-bates11/BoundaryDiff/issues/47)).
 - A sensitive destination is still read from a name when the node is not a
   datastore, so a workload named `orders-db` is one whatever it runs. See
   [Name matching](#name-matching).

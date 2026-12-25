@@ -38,6 +38,8 @@ def edge_to_dict(edge):
     }
     if edge.exposure is not None:
         record["exposure"] = asdict(edge.exposure)
+    if edge.network_rule is not None:
+        record["network_rule"] = edge.network_rule.value
     return record
 
 

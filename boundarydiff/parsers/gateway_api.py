@@ -22,6 +22,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    NetworkRule,
 )
 from boundarydiff.model.coverage import CoverageGap
 
@@ -182,8 +183,6 @@ def route_graph(
                     "k8s.route_service_unresolved",
                     "Route backend Service is absent from the scan input",
                 )
-            # The word ingress marks the call as a way in. Risk scoring reads
-            # that from the reason, as it does for an Ingress rule.
             calls.append(
                 (
                     f"workload:{target_namespace}:{name}",
@@ -221,6 +220,7 @@ def route_graph(
                         evidence=[evidence],
                         reason=f"{text}; {where}",
                         exposure=exposure,
+                        network_rule=NetworkRule.INGRESS,
                     )
                 )
     for host in result.hostnames:

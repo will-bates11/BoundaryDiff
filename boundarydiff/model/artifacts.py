@@ -10,12 +10,14 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    NetworkRule,
     Node,
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+RULE_DIRECTIONS = frozenset(rule.value for rule in NetworkRule)
 
 
 def load_object(path: Path) -> Dict[str, Any]:
@@ -118,6 +120,14 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             exposure = Exposure(
                 ExposureState(_string(entry, "state")), _string(entry, "basis")
             )
+        network_rule = None
+        if "network_rule" in record:
+            value = record["network_rule"]
+            # The type is checked first: a list or an object cannot be
+            # looked up in a set.
+            if not isinstance(value, str) or value not in RULE_DIRECTIONS:
+                raise ValueError("network_rule must be ingress or egress")
+            network_rule = NetworkRule(value)
         edge = Edge(
             _string(record, "from_node"),
             _string(record, "to_node"),
@@ -127,6 +137,7 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             _optional_string(record, "to_boundary"),
             _optional_string(record, "reason"),
             exposure,
+            network_rule,
         )
         key = edge_key(edge)
         if key in seen:

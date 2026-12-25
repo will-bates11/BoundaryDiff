@@ -9,6 +9,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    NetworkRule,
     Node,
     NodeType,
 )
@@ -262,6 +263,11 @@ def network_policy_graph(
                                         ExposureState.PRIVATE,
                                         "NetworkPolicy egress originates from selected workloads",
                                     )
+                                ),
+                                network_rule=(
+                                    NetworkRule.INGRESS
+                                    if direction == "Ingress"
+                                    else NetworkRule.EGRESS
                                 ),
                             )
                         )

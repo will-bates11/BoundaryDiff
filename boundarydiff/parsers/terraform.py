@@ -13,6 +13,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    NetworkRule,
     Node,
     NodeType,
 )
@@ -308,6 +309,7 @@ def security_group_edges(
                         type=EdgeType.CROSSES_BOUNDARY,
                         evidence=evidence_for(rule),
                         reason=f"Ingress rule ports {ports} protocol {protocol}",
+                        network_rule=NetworkRule.INGRESS,
                     )
                 )
             if public_cidrs:
@@ -323,6 +325,7 @@ def security_group_edges(
                         exposure=Exposure(
                             ExposureState.PUBLIC, "Terraform ingress world CIDR"
                         ),
+                        network_rule=NetworkRule.INGRESS,
                     )
                 )
         else:
@@ -334,6 +337,7 @@ def security_group_edges(
                         type=EdgeType.CROSSES_BOUNDARY,
                         evidence=evidence_for(rule),
                         reason=f"Egress rule ports {ports} protocol {protocol}",
+                        network_rule=NetworkRule.EGRESS,
                     )
                 )
             if public_cidrs:
@@ -346,6 +350,7 @@ def security_group_edges(
                         type=EdgeType.CROSSES_BOUNDARY,
                         evidence=evidence_for(rule),
                         reason=f"Egress rule open to public internet ({public_cidrs}) ports {ports} protocol {protocol}",
+                        network_rule=NetworkRule.EGRESS,
                     )
                 )
     return edges

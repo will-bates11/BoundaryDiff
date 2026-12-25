@@ -7,6 +7,32 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A name can no longer add a point to a relationship
+  ([#47](https://github.com/will-bates11/BoundaryDiff/issues/47)).
+  The `network_exposure_rule` signal was given to any relationship whose
+  reason held the word `ingress` or `egress`, and a reason holds names from
+  the scanned input. A call to a Service named `ingress-nginx-controller`,
+  a call through an environment variable named `EGRESS_PROXY`, and a
+  workload that runs as a service account named `ingress-nginx` each scored
+  one point higher, which made the call a medium finding instead of a low
+  one. These now score like any other name.
+
+### Changed
+
+- A relationship that an Ingress rule, a Gateway API route, a NetworkPolicy
+  rule, or a security group rule declares carries `network_rule`, `ingress`
+  or `egress`, in `boundaries.json` and `diff.json`, and the signal is
+  decided by that field alone. The scores of these rules are unchanged.
+  - A snapshot written by 0.19.0 or earlier has no such field, so its rules
+    score one point lower, and `policy` rejects a `diff.json` that records
+    the scores of an earlier version. Regenerate both sides and the diff.
+  - The field is not part of what identifies a relationship, so an earlier
+    snapshot still compares equal to a new one.
+  - A value other than `ingress` or `egress` is rejected when an artifact is
+    read.
+
 ## 0.19.0 - 2026-12-25
 
 ### Added

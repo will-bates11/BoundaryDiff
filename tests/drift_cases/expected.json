@@ -329,6 +329,17 @@
     "exit": 0,
     "decision": "No policy violations"
   },
+  "rule-words-in-names": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [
+      ["workload:default:web", "workload:default:ingress-nginx-controller", "calls"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
   "datastore-call": {
     "added_nodes": [],
     "removed_nodes": [],

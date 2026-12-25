@@ -322,8 +322,9 @@ def score_edge(
             score += 1
             signals.append("cluster_scope")
 
-    reason = (edge.reason or "").lower()
-    if "egress" in reason or "ingress" in reason:
+    # Decided by the parser that read the rule. A reason holds names from the
+    # scanned input, so its words decide nothing.
+    if edge.network_rule is not None:
         score += 1
         signals.append("network_exposure_rule")
 

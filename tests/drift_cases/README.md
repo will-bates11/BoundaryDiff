@@ -96,6 +96,9 @@ public ingress and any added medium-or-higher risk finding.
 - `ordinary-names` adds calls from `republic-api` to `feedback` and
   `keyboards`. The names contain `public`, `db`, and `rds` inside longer words,
   and the calls stay low risk.
+- `rule-words-in-names` adds a call from `web` to `ingress-nginx-controller`
+  through an environment variable named `EGRESS_PROXY`. The words `ingress`
+  and `egress` in a name are not a network rule, and the call stays low risk.
 - `datastore-call` adds a call from `web` to `ledger`, a Deployment that runs
   the `postgres` image. The destination is a datastore, so the call is a
   medium finding and blocks.

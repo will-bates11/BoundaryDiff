@@ -18,6 +18,7 @@ from boundarydiff.model.boundary import (
     EdgeType,
     Exposure,
     ExposureState,
+    NetworkRule,
     Node,
     NodeType,
 )
@@ -166,6 +167,7 @@ def test_terraform_directory_is_not_part_of_the_name():
         EdgeType.CROSSES_BOUNDARY,
         [],
         reason="Ingress rule ports 6379-6379 protocol tcp",
+        network_rule=NetworkRule.INGRESS,
     )
 
     assert _score(edge) == (

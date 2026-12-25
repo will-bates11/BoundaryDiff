@@ -27,6 +27,13 @@ class ExposureState(str, Enum):
     UNKNOWN = "unknown"
 
 
+class NetworkRule(str, Enum):
+    """The direction of the network rule that a relationship comes from."""
+
+    INGRESS = "ingress"
+    EGRESS = "egress"
+
+
 @dataclass(frozen=True)
 class Exposure:
     state: ExposureState
@@ -59,6 +66,12 @@ class Edge:
     to_boundary: Optional[str] = None
     reason: Optional[str] = None
     exposure: Optional[Exposure] = None
+    # Set for a relationship that an Ingress rule, a Gateway API route, a
+    # NetworkPolicy rule, or a security group rule declares. Risk scoring
+    # reads this and not the reason, which holds names from the scanned
+    # input. It follows from what the reason describes, so it is not part of
+    # what identifies a relationship in a comparison.
+    network_rule: Optional[NetworkRule] = None
 
 
 @dataclass

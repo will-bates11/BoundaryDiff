@@ -196,6 +196,14 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report
         assert "Passed." in report
+    if name == "rule-words-in-names":
+        assert (
+            "[LOW score=2] workload:default:web-&gt;"
+            "workload:default:ingress-nginx-controller:calls"
+        ) in report
+        assert "Env var EGRESS\\_PROXY points to Service" in report
+        assert "network\\_exposure\\_rule" not in report
+        assert "Passed." in report
     if name == "gateway-route":
         assert (
             "rule `no_new_public_ingress`: Unknown ingress exposure: "
