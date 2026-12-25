@@ -121,6 +121,12 @@ zero, except for NetworkPolicy isolation as described below.
   everyone (`system:unauthenticated`, `system:anonymous`,
   `system:authenticated`, or `system:serviceaccounts`) and 1 when it comes
   from a ClusterRoleBinding.
+- A relationship in which a workload or an identity assumes an identity gains
+  3 when that identity is granted a role or policy with a privilege flag. It
+  carries `privileged_identity` and one `identity_privilege=<flag>` for each
+  flag. A new workload that runs as an administrator role is therefore
+  `critical`. See
+  [Privileges held through another node](#privileges-held-through-another-node).
 
 The finding of a modified node says what changed:
 
@@ -276,8 +282,44 @@ Privilege flags describe what a role or policy grants:
 | `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
 | `iam_escalation` | IAM `iam:*` or `iam:PassRole` allowed on resource `*`. |
+| `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`. |
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
 | `aws_managed_admin` | The AWS managed `AdministratorAccess`, `PowerUserAccess`, or `IAMFullAccess` policy. |
+
+`service_wildcard` applies to `cloudformation`, `dynamodb`, `ec2`, `ecs`,
+`eks`, `kms`, `lambda`, `organizations`, `rds`, `s3`, `secretsmanager`, `ssm`,
+and `sts`. A wildcard for another service, such as `logs:*`, a pattern for
+part of a service, such as `s3:Get*`, and a wildcard on named resources are
+not flagged.
+
+#### Privileges held through another node
+
+Two kinds of node hold more than their own record shows:
+
+- A ClusterRole with an `aggregationRule` has the flags of every ClusterRole
+  in the scan that its selectors match, and of what those roles aggregate in
+  turn. `matchLabels` and `matchExpressions` are both read, and a selector
+  without requirements matches every ClusterRole. The finding for such a
+  role, and for a binding to it, carries `aggregated_privilege` next to the
+  flags. A ClusterRole that exists only in the cluster adds nothing, and
+  labels are known as far as the scan records them, as described under
+  [Risk scoring](#risk-scoring).
+- An identity holds the flags of every role or policy it is granted, and so
+  does a workload or an identity that assumes it, through any number of
+  identities. A Kubernetes service account also holds what is granted to the
+  groups `system:serviceaccounts`, `system:serviceaccounts:<namespace>`, and
+  `system:authenticated`. `wildcard_principal` is not passed on, because it
+  says who may use a role and not what the role may do.
+
+Both are read from the head graph. `diff` and `pr-diff` have it, and `policy`
+has it when it is given `--base-snapshot` and `--head-snapshot`. Without it,
+as in `explain`, only the change itself is known: a grant or an aggregated
+role that the change does not touch is not seen, and the finding keeps its
+plain score ([#36](https://github.com/will-bates11/BoundaryDiff/issues/36)).
+
+Matching the selectors of very many aggregated ClusterRoles is bounded. Past
+one million label lookups, each remaining aggregated role is taken to select
+every ClusterRole in the scan.
 
 Each finding lists its signals in `diff.json` and in the Markdown reports.
 - A score is capped at 10. Severity is `critical` from 9, `high` from 6,
@@ -712,10 +754,14 @@ Detection:
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph
   ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)).
-- Privilege flags apply to a role or policy and to the grant that reaches it
-  directly. A workload that assumes a privileged role, an IAM service wildcard
-  such as `s3:*`, and an aggregated ClusterRole are not flagged
-  ([#21](https://github.com/will-bates11/BoundaryDiff/issues/21)).
+- A privilege that a node holds through another node is read from the head
+  graph, which `explain` does not have
+  ([#36](https://github.com/will-bates11/BoundaryDiff/issues/36)).
+  An aggregated ClusterRole takes no flag from a ClusterRole that exists only
+  in the cluster.
+- Of the AWS managed policies, only `AdministratorAccess`, `PowerUserAccess`,
+  and `IAMFullAccess` carry a flag. One such as `AmazonS3FullAccess` does not
+  ([#37](https://github.com/will-bates11/BoundaryDiff/issues/37)).
 - Only `Deployment` pod templates are modeled as workloads
   ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
 - Public sources and sensitive destinations are still read from names where a

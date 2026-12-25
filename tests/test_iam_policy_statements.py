@@ -313,7 +313,9 @@ POLICY_CASES = {
         _policy(_encoded(_allow(["s3:*"], '"*"'))),
         _policy(_encoded(_allow(["s3:GetObject", "s3:ListBucket"]))),
         0,
-        f"[LOW score=1] boundary:iam_policy:app (boundary): {NARROWED}",
+        # The wildcard carried the service_wildcard flag, which goes with it.
+        "[LOW score=1] boundary:iam_policy:app (boundary): node modified: "
+        "policy_sha256, policy_statements, privileges changed, 1 grant removed",
     ),
     "one action swapped for another is blocked": (
         READ_WRITE,

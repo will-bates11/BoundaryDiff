@@ -23,6 +23,12 @@ public ingress and any added medium-or-higher risk finding.
 - `role-managed-admin` gives a role the AWS managed administrator policy
   through its own `managed_policy_arns` argument. The role itself is
   unchanged, and the new attachment is a high finding.
+- `workload-privileged-role` adds a Lambda function that runs as a role
+  which already has the AWS managed administrator policy. Nothing about
+  the role changes, and the new assumption is a critical finding.
+- `aggregated-role-binding` binds a service account to a ClusterRole that
+  has no rules of its own and aggregates a role that reads secrets. The
+  binding is a high finding.
 - `terraform-public` adds a world CIDR to an existing security group.
 - `terraform-directories` opens a security group in `prod` to the world while
   a security group with the same name in `dev` is already open.

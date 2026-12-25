@@ -64,6 +64,28 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "workload-privileged-role": {
+    "added_nodes": ["workload:lambda:deploy"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["workload:lambda:deploy", "identity:iam_role:deploy", "assumes_identity"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
+  "aggregated-role-binding": {
+    "added_nodes": ["identity:sa:build:ci"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["identity:sa:build:ci", "boundary:rbac_cluster_role:operator", "crosses_boundary"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "terraform-public": {
     "added_nodes": ["endpoint:public"],
     "removed_nodes": [],

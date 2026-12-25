@@ -7,6 +7,36 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A workload that runs as a privileged identity is reported as one
+  ([#21](https://github.com/will-bates11/BoundaryDiff/issues/21)). A
+  relationship in which a workload or an identity assumes an identity gains 3
+  when that identity is granted a role or policy with a privilege flag, and
+  carries `privileged_identity` and `identity_privilege=<flag>`. A new Lambda
+  function with an administrator role, or a new Deployment whose service
+  account can read secrets, was `high` at 6 and is now `critical` at 9. The
+  privilege is followed through identities that assume each other, and a
+  Kubernetes service account holds what its groups are granted.
+- The privilege flag `service_wildcard`, for an IAM Allow statement with every
+  action of a sensitive service, such as `s3:*`, on resource `*`. A policy
+  with one was `medium` at 3 and is now `high` at 6.
+- A ClusterRole with an `aggregationRule` has the privilege flags of the
+  ClusterRoles in the scan that its selectors match. It was scored as a role
+  without privileges. Its finding, and a binding to it, carry
+  `aggregated_privilege`.
+
+### Changed
+
+- Privileges that a node holds through another node are read from the head
+  graph. `policy` needs `--base-snapshot` and `--head-snapshot` to score them
+  when the grant itself is not part of the change, and `explain` does not see
+  them in that case.
+- Artifact compatibility: compared with an artifact from 0.10.0, a policy
+  with a service wildcard is reported once as modified with
+  `privilege_added=service_wildcard`. Write both sides of a comparison with
+  the same version.
+
 ### Fixed
 
 - A manifest value that Kubernetes reads as text is read as the same text

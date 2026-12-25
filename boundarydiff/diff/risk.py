@@ -1,10 +1,11 @@
 import re
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Tuple
 
 from boundarydiff.diff.diff import Diff
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
+from boundarydiff.diff.privilege_reach import aggregated_flags, identity_flags
 from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
     BoundaryGraph,
@@ -64,8 +65,12 @@ IAM_PRIVILEGES = {
     "all_actions",
     "aws_managed_admin",
     "iam_escalation",
+    "service_wildcard",
     "wildcard_principal",
 }
+# Says who may use a role, not what the role may do, so it is not passed on
+# to whatever assumes the role.
+NOT_GRANTED = frozenset({"wildcard_principal"})
 BUILTIN_ADMIN_CLUSTER_ROLES = {"cluster-admin", "admin", "edit"}
 BROAD_SUBJECTS = {
     "identity:group:system:authenticated",
@@ -119,8 +124,8 @@ def _rbac_privileges(rules: Any) -> set[str]:
     return flags
 
 
-def node_privileges(node_id: str, node: Node | None) -> List[str]:
-    """Privilege flags of a role or policy node.
+def _own_privileges(node_id: str, node: Node | None) -> set[str]:
+    """Privilege flags that the record of one role or policy node shows.
 
     Artifacts are untrusted input, so only flags this version defines are
     reported and malformed metadata yields none.
@@ -140,6 +145,44 @@ def node_privileges(node_id: str, node: Node | None) -> List[str]:
         and node_id[len(CLUSTER_ROLE_PREFIX) :] in BUILTIN_ADMIN_CLUSTER_ROLES
     ):
         flags.add("rbac_builtin_admin")
+    return flags
+
+
+@dataclass(frozen=True)
+class Reach:
+    """Privilege flags that nodes of one graph hold through other nodes.
+
+    aggregated holds, for a ClusterRole with an aggregationRule, the flags of
+    the ClusterRoles it selects. identities holds, for a node, the flags of
+    what it is granted, itself or as an identity it assumes.
+    """
+
+    aggregated: Dict[str, frozenset[str]] = field(default_factory=dict)
+    identities: Dict[str, frozenset[str]] = field(default_factory=dict)
+
+
+def graph_reach(nodes: Dict[str, Node], edges: Iterable[Edge]) -> Reach:
+    """Read from one graph what its nodes hold through other nodes."""
+    aggregated = aggregated_flags(nodes, _own_privileges)
+
+    def granted(node_id: str) -> set[str]:
+        held = _own_privileges(node_id, nodes.get(node_id))
+        return (held | aggregated.get(node_id, frozenset())) - NOT_GRANTED
+
+    return Reach(aggregated, identity_flags(edges, granted))
+
+
+def node_privileges(
+    node_id: str, node: Node | None, reach: Reach | None = None
+) -> List[str]:
+    """Privilege flags of a role or policy node.
+
+    With reach, an aggregated ClusterRole also has the flags of the roles it
+    selects in that graph.
+    """
+    flags = _own_privileges(node_id, node)
+    if reach is not None:
+        flags |= reach.aggregated.get(node_id, frozenset())
     return sorted(flags)
 
 
@@ -182,7 +225,10 @@ def _is_sensitive_destination(node_id: str, node_lookup: Dict[str, Node]) -> boo
     return matches_marker(node_id, SENSITIVE_MARKERS)
 
 
-def score_edge(edge: Edge, node_lookup: Dict[str, Node]) -> Tuple[int, List[str]]:
+def score_edge(
+    edge: Edge, node_lookup: Dict[str, Node], reach: Reach | None = None
+) -> Tuple[int, List[str]]:
+    """Score a relationship. reach is what graph_reach read from its graph."""
     score = EDGE_BASE_SCORE.get(edge.type, 1)
     signals: List[str] = [f"edge_type={edge.type.value}"]
 
@@ -198,16 +244,23 @@ def score_edge(edge: Edge, node_lookup: Dict[str, Node]) -> Tuple[int, List[str]
     if edge.type == EdgeType.ASSUMES_IDENTITY:
         score += 2
         signals.append("identity_assumption")
+        held = sorted(reach.identities.get(edge.to_node, ())) if reach else []
+        if held:
+            score += PRIVILEGE_SCORE
+            signals.append("privileged_identity")
+            signals.extend(f"identity_privilege={flag}" for flag in held)
 
     if _is_sensitive_destination(edge.to_node, node_lookup):
         score += 3
         signals.append("sensitive_destination")
 
     if edge.type == EdgeType.CROSSES_BOUNDARY and edge.exposure is None:
-        privileges = node_privileges(edge.to_node, node_lookup.get(edge.to_node))
+        privileges = node_privileges(edge.to_node, node_lookup.get(edge.to_node), reach)
         if privileges:
             score += PRIVILEGE_SCORE
             signals.extend(f"privilege={flag}" for flag in privileges)
+        if reach and reach.aggregated.get(edge.to_node):
+            signals.append("aggregated_privilege")
         if edge.from_node in BROAD_SUBJECTS:
             score += BROAD_SUBJECT_SCORE
             signals.append("broad_subject")
@@ -424,6 +477,8 @@ def score_node(
     removed: Iterable[Node] = (),
     grants: Tuple[int, int] | None = None,
     grant_parts: frozenset[str] = ROLE_PARTS,
+    reach: Reach | None = None,
+    previous_reach: Reach | None = None,
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
@@ -431,7 +486,8 @@ def score_node(
     a gate that adding it would not. The signals say what the change did. The
     one exception is a role or policy whose change is known to add no grant:
     grants holds the counts of grants it gains and loses, and grant_parts the
-    changed parts those counts explain, both from node_grant_changes.
+    changed parts those counts explain, both from node_grant_changes. reach
+    and previous_reach are what graph_reach read from the graph of each side.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -458,12 +514,14 @@ def score_node(
 
     gained: List[str] = []
     if node.type in (NodeType.BOUNDARY, NodeType.IDENTITY):
-        privileges = node_privileges(node.id, node)
+        privileges = node_privileges(node.id, node, reach)
         if privileges:
             score += PRIVILEGE_SCORE
             signals.extend(f"privilege={flag}" for flag in privileges)
+        if reach and reach.aggregated.get(node.id):
+            signals.append("aggregated_privilege")
         if previous is not None:
-            held = node_privileges(previous.id, previous)
+            held = node_privileges(previous.id, previous, previous_reach)
             gained = [flag for flag in privileges if flag not in held]
             signals.extend(f"privilege_added={flag}" for flag in gained)
 
@@ -508,13 +566,25 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         node_lookup.update({node.id: node for node in head_graph.nodes})
     node_lookup.update({node.id: node for node in diff.added_nodes})
 
+    # Without the head graph only the change itself is known, so a grant or
+    # an aggregated part that the change does not touch is not seen.
+    head_edges = head_graph.edges if head_graph else diff.added_edges
     exposure_by_node: dict[str, set[ExposureState]] = {}
-    for edge in head_graph.edges if head_graph else diff.added_edges:
+    for edge in head_edges:
         if edge.exposure is not None:
             exposure_by_node.setdefault(edge.from_node, set()).add(edge.exposure.state)
 
     previous_nodes = {node.id: node for node in diff.removed_nodes}
     added_ids = {node.id for node in diff.added_nodes}
+    reach = graph_reach(node_lookup, head_edges)
+    # The base graph is the head graph with the change undone.
+    base_nodes = {
+        node_id: node
+        for node_id, node in node_lookup.items()
+        if node_id not in added_ids
+    }
+    base_nodes.update(previous_nodes)
+    previous_reach = Reach(aggregated_flags(base_nodes, _own_privileges))
     removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
     merged = merged_roles(diff)
     iam_merged = merged_iam_declarations(diff)
@@ -529,7 +599,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     added_pairs = Counter(map(pair, diff.added_edges))
 
     for edge in diff.added_edges:
-        score, signals = score_edge(edge, node_lookup)
+        score, signals = score_edge(edge, node_lookup, reach)
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
         findings.append(
             {
@@ -558,6 +628,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             removed_only,
             grants,
             grant_parts,
+            reach,
+            previous_reach,
         )
         lost = lost_isolation(previous, node)
         unreplaced, isolated = (

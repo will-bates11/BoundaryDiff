@@ -34,6 +34,27 @@ STATEMENT_ELEMENTS = {
     "condition": "Condition",
 }
 PRINCIPAL_ELEMENTS = {"principals": "Principal", "not_principals": "NotPrincipal"}
+# Services whose every action on every resource reads or changes data, keys
+# or secrets, runs code, or hands out credentials. Kept short on purpose, so
+# that a wildcard for a service such as logs stays unflagged. iam is not
+# listed, because iam:* has its own flag.
+SENSITIVE_SERVICES = frozenset(
+    {
+        "cloudformation",
+        "dynamodb",
+        "ec2",
+        "ecs",
+        "eks",
+        "kms",
+        "lambda",
+        "organizations",
+        "rds",
+        "s3",
+        "secretsmanager",
+        "ssm",
+        "sts",
+    }
+)
 
 
 def _values(value: Any) -> list:
@@ -160,10 +181,13 @@ def policy_privileges(document: dict) -> tuple[list[str], bool]:
         # Allow with NotAction grants every action except the listed ones.
         if names & {"*", "*:*"} or "NotAction" in statement:
             flags.add("all_actions")
-        if names & {"iam:*", "iam:passrole"} and "*" in _values(
-            statement.get("Resource")
-        ):
+        every_resource = "*" in _values(statement.get("Resource"))
+        if names & {"iam:*", "iam:passrole"} and every_resource:
             flags.add("iam_escalation")
+        if every_resource and any(
+            name.endswith(":*") and name[:-2] in SENSITIVE_SERVICES for name in names
+        ):
+            flags.add("service_wildcard")
         # A condition can restrict a wildcard principal, for example to one
         # organization, and is not evaluated here.
         if "*" in principals and not statement.get("Condition"):

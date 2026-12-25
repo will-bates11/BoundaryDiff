@@ -114,6 +114,22 @@ def test_labeled_drift_cases(tmp_path, name, expected):
             "IAM role policy attachment"
         ) in report
         assert "node modified" not in report
+    if name == "workload-privileged-role":
+        assert (
+            "[CRITICAL score=9] workload:lambda:deploy-&gt;"
+            "identity:iam\\_role:deploy:assumes\\_identity: "
+            "Lambda function assumes IAM role\n"
+            "  - Signals: edge\\_type=assumes\\_identity, identity\\_assumption, "
+            "privileged\\_identity, identity\\_privilege=aws\\_managed\\_admin\n"
+        ) in report
+    if name == "aggregated-role-binding":
+        assert (
+            "[HIGH score=8] identity:sa:build:ci-&gt;"
+            "boundary:rbac\\_cluster\\_role:operator:crosses\\_boundary: "
+            "ClusterRoleBinding grants permissions\n"
+            "  - Signals: edge\\_type=crosses\\_boundary, privilege=rbac\\_secrets, "
+            "aggregated\\_privilege, cluster\\_scope\n"
+        ) in report
     if name == "cluster-role-narrowed":
         assert (
             "[LOW score=1] boundary:rbac\\_cluster\\_role:reader: "
