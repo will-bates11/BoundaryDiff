@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-25
+
 ### Changed
 
 - Artifacts differ from 0.2.0 for the same input, so regenerate both sides of a
