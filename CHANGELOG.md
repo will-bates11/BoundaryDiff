@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-25
+
 ### Added
 
 - `scan` and `pr-diff` take `--aggregation-label-key`, which names a label
