@@ -1,0 +1,61 @@
+# Changelog
+
+Notable changes to BoundaryDiff are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). BoundaryDiff is
+pre-1.0: the CLI, artifact formats, and policy rules can change in any release,
+and such changes are called out below.
+
+## Unreleased
+
+## 0.1.0 - 2026-12-24
+
+First tagged release.
+
+### Added
+
+- `scan` builds a boundary graph from Kubernetes manifests and Terraform source,
+  from a working tree or a Git ref, and writes JSON, DOT, Markdown, and HTML.
+- `scan --terraform-plan` and `scan --rendered-kubernetes` evaluate a
+  `terraform show -json` plan and Helm or Kustomize output.
+- `diff` and `pr-diff` compare two graphs and score the additions.
+- `policy` checks a diff against YAML rules or a Rego policy, can verify the
+  diff against trusted snapshots, and writes a Markdown decision report.
+- `explain` lists the highest-risk findings of a diff.
+- Scan coverage reporting with stable gap codes, the `require_complete_coverage`
+  rule, and `scan --require-complete`.
+- `boundarydiff --version`.
+- A labeled drift corpus under `tests/drift_cases`.
+
+### Security
+
+- `scan --ref` and `pr-diff` read committed files directly from the Git object
+  database. Snapshots were previously produced with `git archive`, which honors
+  the `.gitattributes` of the commit being exported, so a change could mark the
+  file it edited as `export-ignore` and keep it out of the head scan. The policy
+  gate then passed a change it should have blocked.
+- `boundaries.md` escapes names taken from scanned input. A crafted resource
+  name could previously add headings and links to the report.
+- The example CI templates read the policy from the base revision, so a change
+  cannot edit the policy that reviews it.
+
+### Fixed
+
+- A Deployment environment variable whose value is not a URL, for example a
+  JSON array, no longer makes the scan fail.
+- An environment variable that names a Service in another namespace
+  (`<service>.<namespace>.svc.cluster.local`) resolves to that namespace. An
+  external host that begins with a Service name is no longer treated as a call
+  to that Service.
+- Kubernetes lists written as `null` (`rules:`, `subjects:`, `containers:`,
+  `env:`, `paths:`) are read as empty, as the Kubernetes API does.
+- A malformed Ingress, binding, or Deployment reports the manifest path
+  instead of a Python error message.
+- `boundaries.md` is written as UTF-8 on every platform.
+- `explain` prints `No risk findings.` for a diff without findings.
+- The example CI templates install BoundaryDiff from a release tag. They
+  previously ran `pip install .` in the repository being scanned.
+
+### Known limitations
+
+See [Known limitations](README.md#known-limitations) in the README. Several
+detection gaps let a change that widens access pass the example policy.

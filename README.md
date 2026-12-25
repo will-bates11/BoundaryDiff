@@ -14,7 +14,8 @@ rules may change before 1.0.
 - Kubernetes manifests (`.yaml`, `.yml`)
   - `Service`, `Deployment`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
   - `ServiceAccount`, `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`
-  - Inferred app-to-app calls from deployment environment variables
+  - Inferred app-to-app calls from Deployment environment variable values that
+    name a Service, including `<service>.<namespace>` cluster DNS names
   - Workload identity assumptions (`Deployment -> ServiceAccount`) and RBAC grant edges
 - Terraform (`.tf`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`
@@ -47,8 +48,10 @@ boundarydiff pr-diff --repo /path/to/repo --out /diff/dir
 
 boundarydiff policy --diff /diff/dir/diff.json --policy /path/to/policy.yaml
 
-# Summarize the highest-risk findings in a diff:
+# Summarize the ten highest-risk findings in a diff:
 boundarydiff explain --diff /diff/dir/diff.json
+
+boundarydiff --version
 ```
 
 ## Example Policy
@@ -66,6 +69,41 @@ rules:
     severity: high
 ```
 
+### Policy rules
+
+A YAML policy is a mapping with one key, `rules`, holding a nonempty list. Every
+rule has a `type` and may have a `description`. Unknown rule types and unknown
+settings are rejected, and the file is limited to 1 MiB.
+
+| Rule type | Settings | Blocks when |
+| --- | --- | --- |
+| `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default `public`, `internet`, `0.0.0.0/0`, `::/0`) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
+| `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
+| `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
+| `block_severity_at_or_above` | `severity` (`low`, `medium`, `high`, or `critical`; default `high`) | Any finding is at or above `severity`. |
+| `max_findings_at_or_above` | `count` (required, non-negative integer), `severity` (default `high`) | More than `count` findings are at or above `severity`. |
+
+### Risk scoring
+
+Only additions are scored. A modified node or relationship is scored through
+its added side, and removals score zero.
+
+- An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
+  4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
+  source, 2 for an identity assumption, 3 for a sensitive destination, and 1
+  when it comes from a network ingress or egress rule.
+- An added node scores 3 for an endpoint (6 when public), 4 for an identity,
+  3 for a boundary, and 1 otherwise.
+- A score is capped at 10. Severity is `critical` from 9, `high` from 6,
+  `medium` from 3, and `low` below that. The total is the sum of all findings.
+
+A source is public when the relationship carries `public` exposure evidence.
+A relationship without exposure evidence falls back to name matching: the
+source is public when its ID contains one of `public`, `internet`, `0.0.0.0/0`,
+or `::/0`. A destination is sensitive when its ID contains a datastore or
+secret marker such as `db`, `redis`, `s3`, or `secret`. Name matching is
+approximate; see [Known limitations](#known-limitations).
+
 ## Example Output Files
 
 - `boundaries.json`: machine-readable boundary graph
@@ -81,6 +119,9 @@ rules:
 - Detect new public endpoints
 - Identify new trust-boundary crossings
 - Monitor identity and access assumptions over time
+
+Coverage of each use case is partial. Read [Known limitations](#known-limitations)
+before relying on a passing result.
 
 ## Resolved inputs
 
@@ -116,7 +157,13 @@ ignores Git metadata and Terraform cache directories and rejects symlinked direc
 manifest files, and invalid manifests. If a supported file cannot be read or parsed,
 scan exits nonzero with a diagnostic. Use fresh output directories and stop on
 command failure before consuming artifacts. Manifest files are limited to 8 MiB
-and Git exports to 128 MiB.
+and Git snapshots to 128 MiB.
+
+`--ref` and `pr-diff` read the files of the selected commit directly from the Git
+object database. The snapshot is the committed content: `.gitattributes`
+settings such as `export-ignore`, `export-subst`, and end-of-line conversion do
+not apply. A commit that contains a symbolic link is rejected, and submodule
+contents are not scanned.
 
 Diffs keep the existing JSON shape. A modified node or relationship appears in both
 the removed and added lists. Comparisons include the inferred Ingress route and
@@ -140,9 +187,11 @@ For example, a world-CIDR ingress rule is public and an explicit internal scheme
 under a recognized AWS ALB Ingress class is private. A hostname or unrecognized
 controller leaves Ingress exposure unknown. The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
-blocking or `unknown_exposure: allow` to permit it. `public_markers` only apply to
-relationships from older artifacts that lack structured evidence. Re-scan both
-sides with the same version when adopting these classifications.
+blocking or `unknown_exposure: allow` to permit it. `public_markers` apply only to
+relationships without structured exposure evidence. Those are relationships
+from older artifacts and the relationship kinds that carry no exposure, such as
+security-group-to-security-group rules, env-inferred calls, and RBAC bindings.
+Re-scan both sides with the same version when adopting these classifications.
 
 Policy requires all four diff collections and a nonempty set of valid rules.
 For changes whose risk depends on existing graph context, provide both
@@ -198,11 +247,14 @@ installed-wheel validation suite.
 
 Pass the event's base and head commit SHAs explicitly. Stop if either SHA is
 unavailable, and publish diagnostic artifacts even when the policy rejects the change.
+Read the policy from the base revision, or from a location the change author
+cannot edit, so that a change cannot weaken the gate that reviews it.
 
 ```bash
 boundarydiff pr-diff --repo . --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" \
   --keep-scan-outputs --out diff
-boundarydiff policy --diff diff/diff.json --policy examples/policy.yaml \
+git show "$BASE_SHA:boundary-policy.yaml" > "$TRUSTED_DIR/boundary-policy.yaml"
+boundarydiff policy --diff diff/diff.json --policy "$TRUSTED_DIR/boundary-policy.yaml" \
   --base-snapshot diff/base/boundaries.json --head-snapshot diff/head/boundaries.json \
   --report diff/policy.md
 ```
@@ -216,6 +268,66 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to get started.
 Templates for your CI pipelines are available in `examples/ci/`:
 - [GitHub Actions](examples/ci/github-action.yml)
 - [GitLab CI](examples/ci/gitlab-ci.yml)
+
+Both templates install BoundaryDiff from this repository at a release tag and
+read `boundary-policy.yaml` from the base revision of the change. Start from
+[examples/policy.yaml](examples/policy.yaml) and commit your policy under that
+name before enabling the job. The templates have not yet been exercised on
+hosted runners ([#1](https://github.com/will-bates11/BoundaryDiff/issues/1)).
+
+## Known limitations
+
+BoundaryDiff reports what it can establish from the supplied files. The gaps
+below are known and tracked. Several of them let a change that widens access
+pass the example policy, so treat a passing result as "no modeled regression",
+not as proof that nothing was exposed.
+
+Detection:
+
+- An `aws_lb` that is or becomes internet-facing is not treated as public
+  exposure ([#5](https://github.com/will-bates11/BoundaryDiff/issues/5)).
+- Removing a NetworkPolicy, or adding or removing a default-deny policy, does
+  not raise risk ([#6](https://github.com/will-bates11/BoundaryDiff/issues/6)).
+- Kubernetes Service exposure through `LoadBalancer`, `NodePort`, or
+  `externalIPs` is not modeled
+  ([#7](https://github.com/will-bates11/BoundaryDiff/issues/7)).
+- Risk scores do not reflect what an RBAC role or IAM policy grants, or to whom
+  ([#8](https://github.com/will-bates11/BoundaryDiff/issues/8)).
+- Only `Deployment` pod templates are modeled as workloads
+  ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
+- Name-based public and sensitive markers match substrings, so names such as
+  `feedback` or `republic` change scores
+  ([#13](https://github.com/will-bates11/BoundaryDiff/issues/13)).
+- A modified node is described as a new node in risk findings
+  ([#14](https://github.com/will-bates11/BoundaryDiff/issues/14)).
+
+Coverage and identity:
+
+- Terraform resource types outside the list under [Current Scope](#current-scope),
+  including every non-AWS provider, are skipped without a coverage gap, so a
+  scan of them reports complete coverage
+  ([#10](https://github.com/will-bates11/BoundaryDiff/issues/10)).
+- A Terraform role or policy reference to a variable, module output, or data
+  source becomes a node named after the expression instead of a coverage gap
+  ([#11](https://github.com/will-bates11/BoundaryDiff/issues/11)).
+- Resources that share a name in different directories of one scan merge into
+  one node, which can hide a change. Scan one environment or root module at a
+  time ([#9](https://github.com/will-bates11/BoundaryDiff/issues/9)).
+
+Usability:
+
+- A source scan stops at the first YAML or Terraform file it cannot parse, and
+  there are no include or exclude options. Repositories with Helm templates
+  need to render first and use `--rendered-kubernetes`
+  ([#12](https://github.com/will-bates11/BoundaryDiff/issues/12)).
+- Artifacts do not record the BoundaryDiff version that produced them
+  ([#15](https://github.com/will-bates11/BoundaryDiff/issues/15)).
+- The `boundaries.json` and `diff.json` formats have no reference documentation
+  ([#16](https://github.com/will-bates11/BoundaryDiff/issues/16)).
+- YAML policies cannot express reviewed exceptions
+  ([#18](https://github.com/will-bates11/BoundaryDiff/issues/18)).
+- The Docker image lacks `git` and `opa`
+  ([#2](https://github.com/will-bates11/BoundaryDiff/issues/2)).
 
 ## Security
 

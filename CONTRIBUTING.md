@@ -47,7 +47,8 @@ runs directly on Windows.
 
 1.  Create a new branch for your feature or fix: `git checkout -b feature/my-feature`.
 2.  Make your changes.
-3.  Add tests for your changes (files in `tests/`).
+3.  Add tests for your changes (files in `tests/`), and add an entry under
+    `Unreleased` in `CHANGELOG.md` for anything a user would notice.
 4.  Run tests to ensure no regressions.
 5.  Commit your changes with a short message that describes the change: `git commit -m "Add support for XYZ"`.
 6.  Push to your fork: `git push origin feature/my-feature`.
