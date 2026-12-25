@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-25
+
 ### Added
 
 - A Kubernetes Deployment or Service declares itself a datastore, or not one,
