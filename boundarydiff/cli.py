@@ -3,6 +3,7 @@ import os
 import subprocess
 import tempfile
 from enum import Enum
+from importlib.metadata import version
 from pathlib import Path, PureWindowsPath
 from threading import Timer
 from typing import Any, Dict, List, Optional, Tuple
@@ -47,6 +48,25 @@ class OutputFormat(str, Enum):
 MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024
 
 app = typer.Typer()
+
+
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"boundarydiff {version('boundarydiff')}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    show_version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_print_version,
+        is_eager=True,
+        help="Show the installed version and exit.",
+    ),
+):
+    """Extract trust boundaries from infrastructure code and detect drift."""
 
 
 def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
@@ -550,7 +570,8 @@ def explain(
                     f"[{severity} score={score}] "
                     f"{finding.get('id')} ({finding.get('node_type')})"
                 )
-        return
+    else:
+        typer.echo("No risk findings.")
 
 
 def _policy_input(

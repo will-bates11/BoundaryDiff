@@ -377,3 +377,26 @@ def test_pr_diff_command(tmp_path):
     diff_payload = json.loads((out_dir / "diff.json").read_text(encoding="utf-8"))
     assert len(diff_payload["added_edges"]) >= 1
     assert "risk" in diff_payload
+
+
+def test_version_option_reports_the_installed_version():
+    from importlib.metadata import version
+
+    result = runner.invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output.strip() == f"boundarydiff {version('boundarydiff')}"
+
+
+def test_explain_reports_an_empty_diff(tmp_path):
+    base = tmp_path / "base"
+    _write_boundaries(base, [], [])
+    out = tmp_path / "diff"
+    assert (
+        runner.invoke(
+            app, ["diff", "--base", str(base), "--head", str(base), "--out", str(out)]
+        ).exit_code
+        == 0
+    )
+    result = runner.invoke(app, ["explain", "--diff", str(out / "diff.json")])
+    assert result.exit_code == 0
+    assert "No risk findings." in result.output
