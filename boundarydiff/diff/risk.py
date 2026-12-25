@@ -4,6 +4,7 @@ from dataclasses import asdict
 from typing import Any, Dict, Iterable, List, Tuple
 
 from boundarydiff.diff.diff import Diff
+from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
     BoundaryGraph,
     Edge,
@@ -72,6 +73,10 @@ BROAD_SUBJECTS = {
     "identity:user:system:anonymous",
 }
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
+ROLE_PREFIX = "boundary:rbac_role:"
+NODE_ID_COLLISION = "k8s.node_id_collision"
+# Score of a modified Role whose change adds no grant.
+NOT_WIDENED_SCORE = 1
 
 
 def _names(value: Any) -> set[str]:
@@ -289,16 +294,60 @@ def changed_parts(previous: Node, node: Node) -> List[str]:
     return parts
 
 
+def role_grant_changes(previous: Node | None, node: Node) -> Tuple[int, int] | None:
+    """Grants a modified namespaced Role gains and loses, when both are known.
+
+    A wrong answer here would let a widening pass as a narrowing, so anything
+    the two nodes do not settle is left unknown. A ClusterRole can receive or
+    contribute rules through aggregation, which a node does not record. Only
+    the first declaration of a Role is read, so a Role declared twice may
+    grant more than its node says. See merged_roles for the case that the
+    evidence of a node does not show.
+    """
+    if previous is None or not node.id.startswith(ROLE_PREFIX):
+        return None
+    before = previous.metadata or {}
+    after = node.metadata or {}
+    if "rules" not in before or "rules" not in after:
+        return None
+    if len(previous.evidence) > 1 or len(node.evidence) > 1:
+        return None
+    return grant_changes(before["rules"], after["rules"])
+
+
+def merged_roles(diff: Diff) -> set[str]:
+    """IDs of namespaced Roles that either scan found declared more than once."""
+    merged: set[str] = set()
+    for report in (diff.base_coverage, diff.head_coverage):
+        for gap in report.gaps if report else ():
+            kind, _, resource = gap.resource.partition(" ")
+            namespace, separator, name = resource.partition("/")
+            if gap.code == NODE_ID_COLLISION and kind == "Role" and separator:
+                merged.add(f"{ROLE_PREFIX}{namespace}:{name}")
+    return merged
+
+
+def _grant_counts(changes: Tuple[int, int]) -> List[str]:
+    return [
+        f"{count} {'grant' if count == 1 else 'grants'} {direction}"
+        for count, direction in zip(changes, ("added", "removed"))
+        if count
+    ] or ["grants unchanged"]
+
+
 def score_node(
     node: Node,
     exposure_states: set[ExposureState] | None = None,
     previous: Node | None = None,
     removed: Iterable[Node] = (),
+    grants: Tuple[int, int] | None = None,
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
     A modified node scores like a new one, so editing a resource cannot pass
-    a gate that adding it would not. The signals say what the change did.
+    a gate that adding it would not. The signals say what the change did. The
+    one exception is a Role whose change is known to add no grant: grants
+    holds the counts of grants it gains and loses, from role_grant_changes.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -323,6 +372,7 @@ def score_node(
         score = 3
         signals.append(f"{state}_boundary")
 
+    gained: List[str] = []
     if node.type in (NodeType.BOUNDARY, NodeType.IDENTITY):
         privileges = node_privileges(node.id, node)
         if privileges:
@@ -330,9 +380,8 @@ def score_node(
             signals.extend(f"privilege={flag}" for flag in privileges)
         if previous is not None:
             held = node_privileges(previous.id, previous)
-            signals.extend(
-                f"privilege_added={flag}" for flag in privileges if flag not in held
-            )
+            gained = [flag for flag in privileges if flag not in held]
+            signals.extend(f"privilege_added={flag}" for flag in gained)
 
     for direction, _ in lost_isolation(previous, node):
         score += ISOLATION_LOSS_SCORE[direction]
@@ -343,7 +392,19 @@ def score_node(
             score += ISOLATION_LOSS_SCORE[direction]
             signals.append(f"network_isolation_not_replaced={direction}")
     else:
-        signals.extend(f"changed={part}" for part in changed_parts(previous, node))
+        parts = changed_parts(previous, node)
+        signals.extend(f"changed={part}" for part in parts)
+        if grants is not None:
+            added, lost = grants
+            if added:
+                signals.append(f"grants_added={added}")
+            if lost:
+                signals.append(f"grants_removed={lost}")
+            # The privilege flags are a second reading of the same rules, and
+            # both have to agree before the head score is set aside.
+            if not added and not gained and parts == ["rules"]:
+                score = NOT_WIDENED_SCORE
+                signals.append("access_not_widened")
 
     return min(score, 10), signals
 
@@ -371,6 +432,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     previous_nodes = {node.id: node for node in diff.removed_nodes}
     added_ids = {node.id for node in diff.added_nodes}
     removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
+    merged = merged_roles(diff)
     findings: List[Dict[str, Any]] = []
 
     # A relationship is modified when exactly one relationship of its type
@@ -403,8 +465,9 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
 
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
+        grants = None if node.id in merged else role_grant_changes(previous, node)
         score, signals = score_node(
-            node, exposure_by_node.get(node.id), previous, removed_only
+            node, exposure_by_node.get(node.id), previous, removed_only, grants
         )
         lost = lost_isolation(previous, node)
         unreplaced, isolated = (
@@ -427,6 +490,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             reason = "node modified" + (
                 f": {', '.join(parts)} changed" if parts else ""
             )
+            if grants is not None:
+                reason += ", " + ", ".join(_grant_counts(grants))
         else:
             reason = "new node introduced"
         findings.append(

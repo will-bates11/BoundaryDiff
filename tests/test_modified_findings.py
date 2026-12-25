@@ -37,11 +37,12 @@ def test_role_that_gains_a_verb_is_a_modified_node():
     finding = _findings(compute_diff(base, head), head)[ROLE]
 
     assert finding["change"] == "modified"
-    assert finding["reason"] == "node modified: rules changed"
+    assert finding["reason"] == "node modified: rules changed, 1 grant added"
     assert finding["signals"] == [
         "node_type=boundary",
         "modified_boundary",
         "changed=rules",
+        "grants_added=1",
     ]
     assert (finding["score"], finding["severity"]) == (3, "medium")
 
