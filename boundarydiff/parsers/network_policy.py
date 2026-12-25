@@ -96,7 +96,7 @@ def _workload_peers(
     return result
 
 
-def _cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
+def cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
     network = ip_network(block["cidr"])
     excluded = [ip_network(cidr) for cidr in block.get("except", [])]
     if any(
@@ -218,7 +218,7 @@ def network_policy_graph(
                         raise ValueError(
                             "NetworkPolicy ipBlock cannot be combined with selectors"
                         )
-                    result = _cidr_peer(peer["ipBlock"])
+                    result = cidr_peer(peer["ipBlock"])
                     if result is None:
                         continue
                     node, scope, exposure = result

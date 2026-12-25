@@ -21,6 +21,7 @@ from boundarydiff.parsers.network_policy import (
     isolation_states,
     network_policy_graph,
 )
+from boundarydiff.parsers.service_exposure import service_exposure
 from boundarydiff.parsers.source import source_file, source_files
 
 
@@ -185,6 +186,15 @@ def _parse_k8s_manifests(
                     selector = doc.get("spec", {}).get("selector", {})
                     if selector:
                         workloads.append(Workload(node_id, namespace, selector, False))
+                    sources, exposed, unresolved = service_exposure(
+                        doc, namespace, name, str(file_path)
+                    )
+                    for source_id, source_name in sources:
+                        _add_node(
+                            nodes_by_id, source_id, NodeType.ENDPOINT, source_name
+                        )
+                    edges.extend(exposed)
+                    gaps.extend(unresolved)
 
                 elif kind == "Deployment":
                     node_id = f"workload:{namespace}:{name}"
