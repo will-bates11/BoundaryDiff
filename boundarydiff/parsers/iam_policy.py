@@ -10,7 +10,8 @@ HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
 DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
 JSONENCODE = re.compile(r"\$\{jsonencode\((.*)\)\}", re.S)
 AWS_MANAGED_ADMIN = re.compile(
-    r"arn:aws[\w-]*:iam::aws:policy/(?:job-function/)?"
+    # The partition is often interpolated from a data source.
+    r"arn:(?:aws[\w-]*|\$\{[^{}]*\}):iam::aws:policy/(?:job-function/)?"
     r"(AdministratorAccess|PowerUserAccess|IAMFullAccess)"
 )
 # Data source arguments that merge other documents into this one.

@@ -55,113 +55,97 @@ def _add_node(
         )
 
 
+# The HCL parser returns an expression as ${...} and a quoted string bare, so
+# a literal is never mistaken for a reference. An index selects an instance
+# of the same declared resource.
+REFERENCE = re.compile(
+    r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)"
+    r"(?:\[[^\[\]]*\])?(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*\}"
+)
+BRACED = re.compile(r"\$?\{[^{}]*\}")
+INTERPOLATED = "\x00"
+
+
 def _resolve_ref(ref_value: Any, resource_map: Dict[str, str]) -> str:
+    """Node ID of the declared resource that a value refers to.
+
+    Only a value that is exactly one reference resolves. An expression that
+    merely mentions a resource, such as a conditional, can evaluate to
+    something else.
+    """
     if not isinstance(ref_value, str):
         return ""
-
-    clean = ref_value.strip()
-    if clean.startswith("${") and clean.endswith("}"):
-        clean = clean[2:-1]
-
-    parts = clean.split(".")
-    if len(parts) >= 2:
-        key = f"{parts[0]}.{parts[1]}"
-        return resource_map.get(key, "")
-    return ""
-
-
-def _extract_role_name(value: str) -> str:
-    if not isinstance(value, str):
+    reference = REFERENCE.fullmatch(ref_value.strip())
+    if reference is None:
         return ""
-
-    arn_match = ROLE_ARN_PATTERN.search(value)
-    if arn_match:
-        return arn_match.group(1).split("/")[-1]
-
-    stripped = value.strip("${} ")
-    if stripped.startswith("aws_iam_role."):
-        parts = stripped.split(".")
-        if len(parts) >= 2:
-            return parts[1]
-
-    if "/" in stripped:
-        stripped = stripped.rsplit("/", 1)[-1]
-
-    if ":" in stripped:
-        stripped = stripped.rsplit(":", 1)[-1]
-
-    if stripped:
-        return stripped
-    return ""
+    return resource_map.get(f"{reference.group(1)}.{reference.group(2)}", "")
 
 
-def _extract_policy_name(value: str) -> str:
-    if not isinstance(value, str):
+def _literal_name(value: Any, arn_pattern: re.Pattern) -> str:
+    """The role or policy name that a value states literally, or "".
+
+    An ARN often interpolates the account or partition, which leaves the name
+    literal. Any other interpolated value is unknown until Terraform runs.
+    """
+    if not isinstance(value, str) or INTERPOLATED in value:
         return ""
-
-    arn_match = POLICY_ARN_PATTERN.search(value)
-    if arn_match:
-        return arn_match.group(1).split("/")[-1]
-
-    stripped = value.strip("${} ")
-    if stripped.startswith("aws_iam_policy."):
-        parts = stripped.split(".")
-        if len(parts) >= 2:
-            return parts[1]
-
-    if "/" in stripped:
-        stripped = stripped.rsplit("/", 1)[-1]
-
-    if ":" in stripped:
-        stripped = stripped.rsplit(":", 1)[-1]
-
-    if stripped:
-        return stripped
-    return ""
+    text = value.strip()
+    previous = None
+    while previous != text:
+        previous = text
+        text = BRACED.sub(INTERPOLATED, text)
+    arn = arn_pattern.search(text)
+    if arn:
+        name = arn.group(1).rsplit("/", 1)[-1]
+    elif INTERPOLATED in text:
+        return ""
+    else:
+        name = text.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    if INTERPOLATED in name or "{" in name or "}" in name:
+        return ""
+    return name
 
 
 def _resolve_role_node_id(
     role_ref: Any, resource_map: Dict[str, str], nodes_by_id: Dict[str, Node]
 ) -> str:
+    """Node ID of a declared role or of a role that is named literally."""
     resolved = _resolve_ref(role_ref, resource_map)
     if resolved.startswith("identity:iam_role:"):
         return resolved
 
-    if isinstance(role_ref, str):
-        role_name = _extract_role_name(role_ref)
-        if role_name:
-            role_node_id = f"identity:iam_role:{role_name}"
-            _add_node(nodes_by_id, role_node_id, NodeType.IDENTITY, role_name)
-            return role_node_id
-
-    return ""
+    role_name = _literal_name(role_ref, ROLE_ARN_PATTERN)
+    if not role_name:
+        return ""
+    role_node_id = f"identity:iam_role:{role_name}"
+    _add_node(nodes_by_id, role_node_id, NodeType.IDENTITY, role_name)
+    return role_node_id
 
 
 def _resolve_policy_node_id(
     policy_ref: Any, resource_map: Dict[str, str], nodes_by_id: Dict[str, Node]
 ) -> str:
+    """Node ID of a declared policy or of a policy that is named literally."""
     resolved = _resolve_ref(policy_ref, resource_map)
-    if resolved:
+    if resolved.startswith("boundary:iam_policy:"):
         return resolved
 
-    if isinstance(policy_ref, str):
-        policy_name = _extract_policy_name(policy_ref)
-        if policy_name:
-            policy_node_id = f"boundary:iam_policy:{policy_name}"
-            _add_node(
-                nodes_by_id,
-                policy_node_id,
-                NodeType.BOUNDARY,
-                policy_name,
-                (
-                    {"privileges": ["aws_managed_admin"]}
-                    if AWS_MANAGED_ADMIN.fullmatch(policy_ref.strip())
-                    else None
-                ),
-            )
-            return policy_node_id
-
-    return ""
+    policy_name = _literal_name(policy_ref, POLICY_ARN_PATTERN)
+    if not policy_name:
+        return ""
+    policy_node_id = f"boundary:iam_policy:{policy_name}"
+    _add_node(
+        nodes_by_id,
+        policy_node_id,
+        NodeType.BOUNDARY,
+        policy_name,
+        (
+            {"privileges": ["aws_managed_admin"]}
+            if AWS_MANAGED_ADMIN.fullmatch(policy_ref.strip())
+            else None
+        ),
+    )
+    return policy_node_id
 
 
 def _parse_hcl_object(expression: str) -> Any:
@@ -782,19 +766,26 @@ def _parse_module(
 
     # Process IAM role policy attachments
     for attachment in iam_role_policy_attachments:
+        # A role or policy that is named literally becomes a node only when
+        # both ends resolve, so half of an unresolved grant leaves no trace.
+        named: Dict[str, Node] = {}
         role_node_id = _resolve_role_node_id(
-            attachment.get("role"), resource_map, nodes_by_id
+            attachment.get("role"), resource_map, named
         )
         policy_node_id = _resolve_policy_node_id(
-            attachment.get("policy_arn"), resource_map, nodes_by_id
+            attachment.get("policy_arn"), resource_map, named
         )
+        for end, node_id in (("role", role_node_id), ("policy", policy_node_id)):
+            if not node_id:
+                record_gap(
+                    attachment,
+                    "terraform.iam_attachment_unresolved",
+                    f"IAM policy attachment {end} is unresolved",
+                )
         if not role_node_id or not policy_node_id:
-            record_gap(
-                attachment,
-                "terraform.iam_attachment_unresolved",
-                "IAM policy attachment has an unresolved endpoint",
-            )
             continue
+        for node_id, node in named.items():
+            nodes_by_id.setdefault(node_id, node)
 
         edges.append(
             Edge(
