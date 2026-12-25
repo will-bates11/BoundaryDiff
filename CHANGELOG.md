@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-25
+
 ### Added
 
 - The policies that an `aws_iam_role` names in its own arguments are modeled
