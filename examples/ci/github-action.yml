@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install BoundaryDiff
-        run: python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.11.0"
+        run: python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.12.0"
       - name: Compare event revisions
         run: |
           git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null

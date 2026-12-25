@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-25
+
 ### Added
 
 - `explain` accepts `--base-snapshot` and `--head-snapshot`, like `policy`,
