@@ -161,6 +161,50 @@ def _policy_metadata(value: Any) -> Dict[str, str]:
     return {"policy_sha256": hashlib.sha256(encoded).hexdigest()}
 
 
+LOAD_BALANCER_TYPES = ("aws_lb", "aws_alb")
+
+
+def load_balancer_scheme(internal: Any, kind: Any) -> str:
+    """Classify a load balancer from its internal flag and type."""
+    # A Gateway Load Balancer has no scheme and is never internet-facing.
+    if kind == "gateway" or internal is True:
+        return "internal"
+    return "internet-facing" if internal is False else "unknown"
+
+
+def load_balancer_edge(
+    node_id: str,
+    scheme: str,
+    evidence: List[Evidence],
+    nodes_by_id: Dict[str, Node],
+) -> Edge | None:
+    """Relate the public internet to a load balancer that is not internal.
+
+    An unresolved scheme is reported as unknown exposure instead of being
+    assumed internal, so a policy can refuse it.
+    """
+    if scheme == "internal":
+        return None
+    public = scheme == "internet-facing"
+    description = (
+        "Load balancer is internet-facing"
+        if public
+        else "Load balancer scheme is unresolved"
+    )
+    _add_node(nodes_by_id, "endpoint:public", NodeType.ENDPOINT, "public")
+    return Edge(
+        from_node="endpoint:public",
+        to_node=node_id,
+        type=EdgeType.CROSSES_BOUNDARY,
+        evidence=evidence,
+        reason=description,
+        exposure=Exposure(
+            ExposureState.PUBLIC if public else ExposureState.UNKNOWN,
+            f"Terraform load balancer scheme {scheme}",
+        ),
+    )
+
+
 def security_group_edges(
     sg_rules: list[dict[str, Any]],
     nodes_by_id: dict[str, Node],
@@ -428,12 +472,13 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                                 }
                             )
 
-                        elif resource_type == "aws_lb":
+                        elif resource_type in LOAD_BALANCER_TYPES:
                             node_id = f"endpoint:{resource_name}"
-                            internal = resource.get("internal")
-                            scheme = {True: "internal", False: "internet-facing"}.get(
-                                internal if isinstance(internal, bool) else None,
-                                "unknown",
+                            # The provider default for an unset internal
+                            # argument is an internet-facing load balancer.
+                            scheme = load_balancer_scheme(
+                                resource.get("internal", False),
+                                resource.get("load_balancer_type"),
                             )
                             _add_node(
                                 nodes_by_id,
@@ -443,6 +488,28 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                                 {"declared_scheme": scheme},
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            if scheme == "unknown":
+                                gaps.append(
+                                    CoverageGap(
+                                        "terraform.load_balancer_scheme_unresolved",
+                                        str(file_path),
+                                        resource_name,
+                                        "Load balancer internal argument is not a literal boolean",
+                                    )
+                                )
+                            edge = load_balancer_edge(
+                                node_id,
+                                scheme,
+                                [
+                                    Evidence(
+                                        file=str(file_path),
+                                        resource_name=resource_name,
+                                    )
+                                ],
+                                nodes_by_id,
+                            )
+                            if edge is not None:
+                                edges.append(edge)
 
                         elif resource_type == "aws_iam_role":
                             node_id = f"identity:iam_role:{resource_name}"
