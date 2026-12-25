@@ -9,7 +9,8 @@ from boundarydiff.model.boundary import Edge, Node
 from boundarydiff.model.coverage import ScanCoverage
 
 
-def _text(value) -> str:
+def markdown_text(value) -> str:
+    """Collapse whitespace and escape a value for inline Markdown output."""
     text = " ".join(str(value).split())
     return re.sub(r"([\\`*_\[\]|])", r"\\\1", escape(text, quote=False))
 
@@ -23,19 +24,21 @@ def coverage_summary(report: ScanCoverage | None) -> str:
 def _identifier(value: str) -> str:
     if re.fullmatch(r"[A-Za-z0-9_.-]+", value):
         return f"`{value}`"
-    return _text(value)
+    return markdown_text(value)
 
 
 def _identity(item: Node | Edge) -> str:
     if isinstance(item, Node):
-        return f"{item.type.value} {_text(item.name)} ({_text(item.id)})"
-    return f"{_text(item.from_node)} -> {_text(item.to_node)} ({item.type.value})"
+        return (
+            f"{item.type.value} {markdown_text(item.name)} ({markdown_text(item.id)})"
+        )
+    return f"{markdown_text(item.from_node)} -> {markdown_text(item.to_node)} ({item.type.value})"
 
 
 def _describe(item: Node | Edge) -> str:
     label = _identity(item)
     return (
-        f"{label}: {_text(item.reason)}"
+        f"{label}: {markdown_text(item.reason)}"
         if isinstance(item, Edge) and item.reason
         else label
     )
@@ -44,7 +47,7 @@ def _describe(item: Node | Edge) -> str:
 def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
     if isinstance(item, Edge) and item.exposure:
         file.write(
-            f"{indent}- Exposure: {item.exposure.state.value} ({_text(item.exposure.basis)})\n"
+            f"{indent}- Exposure: {item.exposure.state.value} ({markdown_text(item.exposure.basis)})\n"
         )
     if isinstance(item, Node) and item.metadata:
         if isinstance(rules := item.metadata.get("rules"), list):
@@ -59,19 +62,21 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                     "nonResourceURLs",
                 )
                 details = ", ".join(
-                    f"{key}={_text(rule[key])}" for key in keys if key in rule
+                    f"{key}={markdown_text(rule[key])}" for key in keys if key in rule
                 )
                 if details:
                     file.write(f"{indent}- Permission: {details}\n")
         for key in ("declared_scheme", "policy_sha256"):
             if key in item.metadata:
-                file.write(f"{indent}- {key}: {_text(item.metadata[key])}\n")
+                file.write(f"{indent}- {key}: {markdown_text(item.metadata[key])}\n")
     for evidence in item.evidence:
-        where = _text(evidence.file)
+        where = markdown_text(evidence.file)
         if evidence.line_range:
-            where += ":" + _text(evidence.line_range)
+            where += ":" + markdown_text(evidence.line_range)
         resource = (
-            f" ({_text(evidence.resource_name)})" if evidence.resource_name else ""
+            f" ({markdown_text(evidence.resource_name)})"
+            if evidence.resource_name
+            else ""
         )
         file.write(f"{indent}- Source: {where}{resource}\n")
     if not item.evidence:
@@ -127,21 +132,21 @@ def write_review(
             for label, decisions in (("Block", violations), ("Warning", notices or [])):
                 for decision in decisions:
                     file.write(
-                        f"- {label}, rule {_identifier(decision['rule'])}: {_text(decision['message'])}\n"
+                        f"- {label}, rule {_identifier(decision['rule'])}: {markdown_text(decision['message'])}\n"
                     )
                     for item in decision.get("context", {}).get("evidence", []):
-                        where = _text(item["file"])
+                        where = markdown_text(item["file"])
                         if item.get("line_range"):
-                            where += ":" + _text(item["line_range"])
+                            where += ":" + markdown_text(item["line_range"])
                         resource = (
-                            f" ({_text(item['resource_name'])})"
+                            f" ({markdown_text(item['resource_name'])})"
                             if item.get("resource_name")
                             else ""
                         )
                         file.write(f"  - Source: {where}{resource}\n")
                     for finding in decision.get("context", {}).get("findings", []):
                         file.write(
-                            f"  - Finding: {_text(finding['id'])} ({_text(finding['severity'])})\n"
+                            f"  - Finding: {markdown_text(finding['id'])} ({markdown_text(finding['severity'])})\n"
                         )
 
         summary = risk["summary"]
@@ -169,12 +174,12 @@ def write_review(
                 if report.origins:
                     file.write(
                         "  - Input origin: "
-                        + ", ".join(map(_text, report.origins))
+                        + ", ".join(map(markdown_text, report.origins))
                         + "\n"
                     )
                 for gap in report.gaps:
                     file.write(
-                        f"  - {_identifier(gap.code)} in {_text(gap.file)} ({_text(gap.resource)}): {_text(gap.message)}\n"
+                        f"  - {_identifier(gap.code)} in {markdown_text(gap.file)} ({markdown_text(gap.resource)}): {markdown_text(gap.message)}\n"
                     )
 
         _write_changes(
@@ -196,5 +201,5 @@ def write_review(
         for finding in risk["findings"]:
             severity = str(finding["severity"]).upper()
             file.write(
-                f"- [{severity} score={finding['score']}] {_text(finding['id'])}\n"
+                f"- [{severity} score={finding['score']}] {markdown_text(finding['id'])}\n"
             )
