@@ -1,6 +1,6 @@
 import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
 from urllib.parse import urlparse
 
 import yaml
@@ -23,7 +23,11 @@ from boundarydiff.parsers.network_policy import (
     network_policy_graph,
 )
 from boundarydiff.parsers.plain import plain
-from boundarydiff.parsers.rbac_aggregation import aggregation_metadata, selector_keys
+from boundarydiff.parsers.rbac_aggregation import (
+    aggregation_metadata,
+    named_label_keys,
+    selector_keys,
+)
 from boundarydiff.parsers.service_exposure import service_exposure
 from boundarydiff.parsers.source import source_file, source_files
 
@@ -138,13 +142,19 @@ CLUSTER_SCOPED_KINDS = {
 }
 
 
-def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> BoundaryGraph:
+def parse_k8s_manifests(
+    path: str,
+    *,
+    rendered_by: str | None = None,
+    aggregation_label_keys: Iterable[str] = (),
+) -> BoundaryGraph:
     # The relationship pass reports the manifest it was reading when a resource
     # has an unexpected shape, so the failure names a file instead of surfacing
     # a Python attribute or type error.
     current_file = [""]
+    label_keys = named_label_keys(aggregation_label_keys)
     try:
-        return _parse_k8s_manifests(path, rendered_by, current_file)
+        return _parse_k8s_manifests(path, rendered_by, current_file, label_keys)
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(
             f"{current_file[0]}: invalid Kubernetes resource shape"
@@ -152,7 +162,10 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
 
 
 def _parse_k8s_manifests(
-    path: str, rendered_by: str | None, current_file: List[str]
+    path: str,
+    rendered_by: str | None,
+    current_file: List[str],
+    label_keys: Tuple[str, ...] = (),
 ) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
@@ -651,7 +664,7 @@ def _parse_k8s_manifests(
     # the scan decides which labels of a ClusterRole matter.
     for node_id, doc in cluster_roles.items():
         nodes_by_id[node_id].metadata.update(
-            aggregation_metadata(doc, aggregation_keys)
+            aggregation_metadata(doc, aggregation_keys, label_keys)
         )
 
     # 2d. RBAC bindings

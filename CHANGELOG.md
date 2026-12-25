@@ -7,6 +7,18 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `scan` and `pr-diff` take `--aggregation-label-key`, which names a label
+  key that decides ClusterRole aggregation in the target cluster and that no
+  selector in the scanned files names. It can be repeated, and a key that
+  ends in `*` names a prefix. A label with a named key is recorded in
+  `aggregation_labels`, so adding it is a modified node and stops a
+  ClusterRole from being scored as narrowed. The named keys are recorded on
+  each ClusterRole node as `aggregation_label_keys`, and two scans that were
+  given different keys report every declared ClusterRole as modified. Without
+  the option, artifacts and scores are unchanged.
+
 ## 0.8.1 - 2026-12-25
 
 ### Fixed

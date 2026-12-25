@@ -165,6 +165,29 @@ A change to either is a modification of the ClusterRole, with its head score.
 A ClusterRole is compared grant by grant only when neither side has an
 `aggregationRule` and its aggregation labels are the same on both sides.
 
+An aggregating ClusterRole that is not in the scanned files, for example one
+that an operator installs, can select on a label key that the scan has no way
+to learn. Name such a key with `--aggregation-label-key`, on `scan` and on
+`pr-diff`:
+
+```bash
+boundarydiff scan --path . --out scan \
+  --aggregation-label-key example.test/extends-operator \
+  --aggregation-label-key 'rbac.example.test/aggregate-to-*'
+```
+
+- Labels with a named key are recorded in `aggregation_labels` like the
+  others. A key that ends in `*` names every key that starts with the text
+  before it.
+- The named keys are recorded on each ClusterRole node as
+  `aggregation_label_keys`. Two scans that were given different keys report
+  every declared ClusterRole as modified, and none of them is compared grant
+  by grant, because a label that one scan did not keep cannot be told from a
+  label that is absent. Give both sides of a comparison the same keys.
+- A label whose key is neither built in, selected in the scanned files, nor
+  named is not recorded. Adding it is not reported and does not stop a
+  ClusterRole from being scored as narrowed.
+
 The head score is kept whenever the direction is not established:
 
 - A rule that Kubernetes would reject, a rule with a key or a value that is
@@ -599,12 +622,6 @@ Detection:
   like adding one
   ([#30](https://github.com/will-bates11/BoundaryDiff/issues/30)), and so is
   narrowing any other modified node.
-- A label is recorded on a ClusterRole only when its key starts with
-  `rbac.authorization.k8s.io/aggregate-to-` or a selector in the scanned files
-  names it. A label that only an aggregating ClusterRole outside the scanned
-  files selects is not seen, so adding it is not reported and does not stop a
-  ClusterRole from being scored as narrowed
-  ([#31](https://github.com/will-bates11/BoundaryDiff/issues/31)).
 - Service exposure is read from annotations without knowing the cluster's
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph

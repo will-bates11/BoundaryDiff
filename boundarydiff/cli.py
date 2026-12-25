@@ -16,6 +16,7 @@ from boundarydiff.model.artifacts import load_object, read_diff, read_graph
 from boundarydiff.model.boundary import BoundaryGraph, NodeType
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.k8s import parse_k8s_manifests
+from boundarydiff.parsers.rbac_aggregation import named_label_keys
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 from boundarydiff.policy.opa import check_policy_opa
@@ -113,8 +114,15 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
     return BoundaryGraph(nodes=nodes, edges=edges, coverage=coverage)
 
 
-def _build_graph(scan_path: str) -> BoundaryGraph:
-    k8s_graph = parse_k8s_manifests(scan_path)
+AGGREGATION_LABEL_KEY_HELP = (
+    "Label key that decides ClusterRole aggregation in the target cluster, "
+    "beyond the keys the scan finds. End it with * to name a prefix. "
+    "Repeat for several keys."
+)
+
+
+def _build_graph(scan_path: str, label_keys: Tuple[str, ...] = ()) -> BoundaryGraph:
+    k8s_graph = parse_k8s_manifests(scan_path, aggregation_label_keys=label_keys)
     tf_graph = parse_terraform_files(scan_path)
     return merge_graphs([k8s_graph, tf_graph])
 
@@ -250,16 +258,18 @@ def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
                     proc.kill()
 
 
-def _scan_graph(path: str, ref: Optional[str] = None) -> BoundaryGraph:
+def _scan_graph(
+    path: str, ref: Optional[str] = None, label_keys: Tuple[str, ...] = ()
+) -> BoundaryGraph:
     if not ref:
-        return _build_graph(path)
+        return _build_graph(path, label_keys)
 
     if not _is_git_repo(path):
         raise RuntimeError(f"Path '{path}' is not a git repository, cannot use --ref")
 
     with tempfile.TemporaryDirectory(prefix="boundarydiff-ref-") as temp_dir:
         _export_git_ref(path, ref, temp_dir)
-        return _build_graph(temp_dir)
+        return _build_graph(temp_dir, label_keys)
 
 
 def _detect_pr_refs(
@@ -423,9 +433,13 @@ def scan(
         help="Output format: json, dot, md, html, all",
         case_sensitive=False,
     ),
+    aggregation_label_key: Optional[List[str]] = typer.Option(
+        None, "--aggregation-label-key", help=AGGREGATION_LABEL_KEY_HELP
+    ),
 ):
     """Scan source or explicitly selected resolved inputs for trust boundaries."""
     try:
+        label_keys = named_label_keys(aggregation_label_key or [])
         resolved = terraform_plan is not None or rendered_kubernetes is not None
         if path is not None and resolved:
             raise ValueError("Choose source --path or explicit resolved inputs")
@@ -436,7 +450,7 @@ def scan(
         if path is not None:
             if not Path(path).is_dir():
                 raise ValueError("Scan input must be a directory")
-            graph = _scan_graph(path=path, ref=ref)
+            graph = _scan_graph(path=path, ref=ref, label_keys=label_keys)
         else:
             graphs = []
             if terraform_plan is not None:
@@ -444,7 +458,9 @@ def scan(
             if rendered_kubernetes is not None and rendered_by is not None:
                 graphs.append(
                     parse_k8s_manifests(
-                        str(rendered_kubernetes), rendered_by=rendered_by.value
+                        str(rendered_kubernetes),
+                        rendered_by=rendered_by.value,
+                        aggregation_label_keys=label_keys,
                     )
                 )
             if not graphs:
@@ -524,6 +540,9 @@ def pr_diff(
         "--keep-scan-outputs",
         help="Write base/head boundaries.json snapshots under the output directory.",
     ),
+    aggregation_label_key: Optional[List[str]] = typer.Option(
+        None, "--aggregation-label-key", help=AGGREGATION_LABEL_KEY_HELP
+    ),
 ):
     """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
     if not os.path.exists(repo):
@@ -534,8 +553,9 @@ def pr_diff(
         if not _is_git_repo(repo):
             raise RuntimeError("Path is not a Git repository")
         resolved_base, resolved_head = _detect_pr_refs(repo, base_ref, head_ref)
-        base_graph = _scan_graph(repo, resolved_base)
-        head_graph = _scan_graph(repo, resolved_head)
+        label_keys = named_label_keys(aggregation_label_key or [])
+        base_graph = _scan_graph(repo, resolved_base, label_keys)
+        head_graph = _scan_graph(repo, resolved_head, label_keys)
 
         if keep_scan_outputs:
             base_out = Path(out) / "base"
