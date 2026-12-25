@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-25
+
 ### Added
 
 - `scan` and `pr-diff` accept `--kubernetes-provider` (`aws`, `azure`, or
