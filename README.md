@@ -687,7 +687,9 @@ deleting the last selecting policy widens access while only removing
 relationships. Each workload node therefore records `network_isolation` with an
 `ingress` and an `egress` state: `isolated` when at least one policy of that
 type selects the workload, `unrestricted` when none does, and `unknown` when
-selection depends on labels the manifests do not show. A default-deny policy
+selection depends on labels the manifests do not show or when a policy
+selects pods on the host network (see
+[Kubernetes workloads](#kubernetes-workloads)). A default-deny policy
 makes its workloads `isolated` without adding relationships. A change from
 `isolated` to any other state is a risk finding. So is a new workload that is
 not isolated when the change removes an isolated workload from the same
@@ -830,12 +832,34 @@ the pod template of each: `spec.template`, `spec.jobTemplate.spec.template`
 of a CronJob, or the Pod itself.
 
 - **Identity.** The workload assumes the service account its pod spec names
-  in `serviceAccountName`, or `default`. The reason names the kind, as in
+  in `serviceAccountName`, in the deprecated `serviceAccount` when that is
+  unset, or `default`. The reason names the kind, as in
   `StatefulSet uses ServiceAccount ledger`, so a workload that becomes
   another kind under the same name shows as that relationship removed and
   added.
-- **Calls.** An `env` value of a container that names a Service is a call to
-  it.
+- **No token, no identity.** Pods that mount no service account token cannot
+  act as the service account, so the workload gets no `assumes_identity`
+  relationship and is not scored with what the service account is granted:
+  - `automountServiceAccountToken: false` in the pod spec drops the token.
+  - The same field on the ServiceAccount drops it when the pod spec does not
+    set the field. A ServiceAccount that is declared more than once mounts
+    the token if any declaration does.
+  - Only a literal `false` drops it. Any other value mounts the token.
+  - A projected volume with a `serviceAccountToken` source mounts a token
+    whatever the field says, so the relationship stays.
+
+  A change that drops the token removes the relationship, and a change that
+  mounts it again adds it, which is a high finding.
+- **Calls.** An `env` value that names a Service is a call to it, in
+  `containers`, `initContainers`, and `ephemeralContainers`.
+- **Host network.** Pods with `hostNetwork` share the network of their node.
+  Kubernetes leaves NetworkPolicy undefined for them, and most network
+  plugins do not apply it. The node records `host_network: true`, and a
+  direction in which a policy selects it is `unknown` in place of `isolated`.
+  A Service whose selector matches the pod labels of such a workload in the
+  same namespace records the same. Any value but `false` counts as set. No
+  coverage gap is recorded, since a node agent on the host network is
+  ordinary and nothing in the manifests could resolve it.
 - **NetworkPolicy.** A policy selects a workload by the labels of its pod
   template. A template without labels is matched by the labels of the
   workload's selector, which the pods carry at least, so a policy that asks
@@ -845,11 +869,7 @@ of a CronJob, or the Pod itself.
 
 Each object is read as written. A ReplicaSet or Pod that a controller owns
 is a node of its own when its manifest is part of the scan, which matters
-for an export of a running cluster and not for source manifests. Only
-`containers` are read, not init or ephemeral containers, and the pod spec
-fields `hostNetwork`, `automountServiceAccountToken`, and the deprecated
-`serviceAccount` are not read
-([#43](https://github.com/will-bates11/BoundaryDiff/issues/43)).
+for an export of a running cluster and not for source manifests.
 
 A resource of a kind that grants access, exposes a Service, or runs pods and
 is not evaluated is a `k8s.resource_kind_unmodeled` coverage gap, and the
@@ -1016,11 +1036,13 @@ Detection:
   known by its name only. Of the AWS managed policies, those named under
   [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
   managed policy that is attached this way, carries none, whatever it grants.
-- A workload is read from the `containers`, `serviceAccountName`, and labels
-  of its pod template. `hostNetwork`, `automountServiceAccountToken`, and
-  init containers are not read, so a pod on the host network can be recorded
-  as isolated
-  ([#43](https://github.com/will-bates11/BoundaryDiff/issues/43)).
+- A service account token that reaches a pod another way is not seen: a
+  Secret of type `kubernetes.io/service-account-token` that the pod mounts,
+  for its own service account or another one.
+- The cloud identity of a service account, such as the IAM role of an
+  `eks.amazonaws.com/role-arn` annotation, is not read, so a workload is not
+  related to the role its pods can assume
+  ([#44](https://github.com/will-bates11/BoundaryDiff/issues/44)).
 - Gateway API routes are coverage gaps, and exposure kinds of other projects,
   such as an OpenShift `Route` or an Istio `VirtualService`, are not read and
   leave no gap

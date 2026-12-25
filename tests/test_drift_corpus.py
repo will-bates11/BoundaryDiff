@@ -196,6 +196,20 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report
         assert "Passed." in report
+    if name != "host-network":
+        assert "Host network" not in report
+    if name == "host-network":
+        assert (
+            "workload:prod:agent: NetworkPolicy isolation removed: "
+            "ingress is now unknown"
+        ) in report
+        assert "Network isolation: ingress unknown, egress unrestricted" in report
+        assert "Host network: pods share the network of their node" in report
+    if name == "token-mounted":
+        assert "[HIGH score=6] workload:default:web" in report
+        assert "Deployment uses ServiceAccount reports" in report
+    if name == "token-dropped":
+        assert "Passed." in report
     if name == "statefulset-call":
         assert "[MEDIUM score=5] workload:default:web" in report
         assert "sensitive\\_destination" in report

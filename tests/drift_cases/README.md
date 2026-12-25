@@ -55,6 +55,15 @@ public ingress and any added medium-or-higher risk finding.
 - `datastore-rule` adds a rule from the `app` security group into the group
   that a database is in. The rule is a path to a datastore, a high finding,
   and blocks.
+- `host-network` sets `hostNetwork: true` on a DaemonSet that a default-deny
+  NetworkPolicy selects. The policy does not establish isolation for pods on
+  the host network, so the workload loses its isolated state, a high finding,
+  and blocks.
+- `token-mounted` removes `automountServiceAccountToken: false` from a
+  Deployment. Its pods can act as the `reports` service account again, so the
+  identity relationship is added, a high finding, and blocks.
+- `token-dropped` is the reverse change. The relationship is removed and the
+  change passes.
 - `statefulset-call` adds a call from `web` to `ledger`, a StatefulSet that
   runs the `postgres` image behind a headless Service of the same name. The
   StatefulSet and its Service are one datastore node, so the call is a medium

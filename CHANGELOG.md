@@ -7,6 +7,33 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- A Kubernetes workload whose pods mount no service account token has no
+  `assumes_identity` relationship and is not scored with what the service
+  account is granted
+  ([#43](https://github.com/will-bates11/BoundaryDiff/issues/43)).
+  The token is dropped by `automountServiceAccountToken: false` in the pod
+  spec, or on the ServiceAccount when the pod spec does not set the field.
+  A projected `serviceAccountToken` volume keeps the relationship. A scan of
+  such a workload loses a relationship, and a change that mounts the token
+  again is a high finding.
+- A workload whose pods are on the host network (`hostNetwork`) records
+  `host_network: true`, and a direction in which a NetworkPolicy selects it
+  is `unknown` instead of `isolated`. A Service in front of such pods records
+  the same. A change that moves an isolated workload to the host network is
+  a finding (`network_isolation_removed`), and `require_network_isolation`
+  does not accept the workload as isolated. The policy report shows the host
+  network on the node.
+
+### Fixed
+
+- The deprecated pod spec field `serviceAccount` is read when
+  `serviceAccountName` is unset. The workload was related to the `default`
+  service account.
+- `env` values of `initContainers` and `ephemeralContainers` that name a
+  Service are calls, like those of `containers`.
+
 ## 0.16.0 - 2026-12-25
 
 ### Added

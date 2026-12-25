@@ -78,6 +78,10 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 for direction in ("ingress", "egress")
             )
             file.write(f"{indent}- Network isolation: {states}\n")
+        if item.metadata.get("host_network"):
+            file.write(
+                f"{indent}- Host network: pods share the network of their node\n"
+            )
         if labels := item.metadata.get("aggregation_labels"):
             shown = (
                 ", ".join(

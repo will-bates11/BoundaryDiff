@@ -231,6 +231,33 @@ def _pod_template(kind: str, doc: dict) -> tuple[Any, bool, dict]:
     return selector, False, pod_spec
 
 
+# Every list of containers in a pod spec. Each can call a Service. Only the
+# first decides what the workload is: an init or ephemeral container that
+# runs the image of a datastore is its client, a migration or a shell.
+CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
+
+
+def _all_containers(pod_spec: dict) -> list:
+    return [
+        container
+        for field in CONTAINER_LISTS
+        for container in pod_spec.get(field) or []
+    ]
+
+
+def _projects_token(pod_spec: dict) -> bool:
+    """Whether a volume of the pod is a projected service account token.
+
+    Such a volume mounts a token whatever automountServiceAccountToken says.
+    """
+    for volume in pod_spec.get("volumes") or []:
+        projected = _mapping(_mapping(volume).get("projected"))
+        for source in projected.get("sources") or []:
+            if _mapping(source).get("serviceAccountToken") is not None:
+                return True
+    return False
+
+
 CLUSTER_SCOPED_KINDS = {
     "ClusterRole",
     "ClusterRoleBinding",
@@ -285,6 +312,14 @@ def _parse_k8s_manifests(
     service_ids = set()
     service_selectors: list[tuple[str, str, dict]] = []
     datastore_pods: list[tuple[str, dict]] = []
+    # Nodes whose pods share the network of their node, and the labels of
+    # those pods. NetworkPolicy behavior for such pods is undefined, and most
+    # network plugins do not apply it.
+    host_network: set[str] = set()
+    host_network_pods: list[tuple[str, dict]] = []
+    # Service accounts that some declaration lets mount their token. One that
+    # only says automountServiceAccountToken: false is recorded as False.
+    account_mounts: dict[tuple[str, str], bool] = {}
     # Node ID -> what its resources declare. A workload and a Service of
     # one name are one node, and a declaration of a datastore wins.
     datastore_declared: dict[str, bool] = {}
@@ -437,16 +472,26 @@ def _parse_k8s_manifests(
                         nodes_by_id[node_id].type = NodeType.DATASTORE
                         if complete and isinstance(labels, dict):
                             datastore_pods.append((namespace, labels))
+                    # Anything but false is taken as set, so a value that is
+                    # not a boolean does not pass as isolation.
+                    if pod_spec.get("hostNetwork") not in (None, False):
+                        host_network.add(node_id)
+                        if complete and isinstance(labels, dict):
+                            host_network_pods.append((namespace, labels))
                     pod_owners.append(
                         {
                             "id": node_id,
                             "kind": kind,
                             "namespace": namespace,
                             "name": name,
-                            "containers": pod_spec.get("containers") or [],
+                            "containers": _all_containers(pod_spec),
                             "file": str(file_path),
+                            # serviceAccount is the deprecated name of the field.
                             "service_account_name": pod_spec.get("serviceAccountName")
+                            or pod_spec.get("serviceAccount")
                             or "default",
+                            "automount": pod_spec.get("automountServiceAccountToken"),
+                            "projects_token": _projects_token(pod_spec),
                         }
                     )
 
@@ -478,6 +523,10 @@ def _parse_k8s_manifests(
                     )
 
                 elif kind == "ServiceAccount":
+                    mounts = doc.get("automountServiceAccountToken") is not False
+                    account_mounts[(namespace, name)] = (
+                        account_mounts.get((namespace, name), False) or mounts
+                    )
                     sa_node_id = f"identity:sa:{namespace}:{name}"
                     _add_node(
                         nodes_by_id,
@@ -542,6 +591,12 @@ def _parse_k8s_manifests(
             for pod_namespace, labels in datastore_pods
         ):
             nodes_by_id[node_id].type = NodeType.DATASTORE
+        if any(
+            namespace == pod_namespace
+            and all(labels.get(key) == value for key, value in selector.items())
+            for pod_namespace, labels in host_network_pods
+        ):
+            host_network.add(node_id)
     # A declaration decides for its node, whatever the scan detected.
     for node_id, is_datastore in datastore_declared.items():
         nodes_by_id[node_id].type = (
@@ -711,30 +766,43 @@ def _parse_k8s_manifests(
 
         # Workload assumes service account identity
         service_account_name = deployment["service_account_name"]
-        service_account_node = (
-            f"identity:sa:{deployment['namespace']}:{service_account_name}"
-        )
-        _add_node(
-            nodes_by_id,
-            service_account_node,
-            NodeType.IDENTITY,
-            service_account_name,
-        )
-        edges.append(
-            Edge(
-                from_node=deployment["id"],
-                to_node=service_account_node,
-                type=EdgeType.ASSUMES_IDENTITY,
-                evidence=[
-                    Evidence(file=deployment["file"], resource_name=deployment["name"])
-                ],
-                # The kind is part of the reason, so a workload that becomes
-                # another kind shows as a changed relationship.
-                reason=(
-                    f"{deployment['kind']} uses ServiceAccount {service_account_name}"
-                ),
+        # Without a token the pods cannot act as the service account. The pod
+        # spec decides before the service account does, and only a literal
+        # false drops the token.
+        if deployment["automount"] is None:
+            mounted = account_mounts.get(
+                (deployment["namespace"], _name(service_account_name)), True
             )
-        )
+        else:
+            mounted = deployment["automount"] is not False
+        if mounted or deployment["projects_token"]:
+            service_account_node = (
+                f"identity:sa:{deployment['namespace']}:{service_account_name}"
+            )
+            _add_node(
+                nodes_by_id,
+                service_account_node,
+                NodeType.IDENTITY,
+                service_account_name,
+            )
+            edges.append(
+                Edge(
+                    from_node=deployment["id"],
+                    to_node=service_account_node,
+                    type=EdgeType.ASSUMES_IDENTITY,
+                    evidence=[
+                        Evidence(
+                            file=deployment["file"], resource_name=deployment["name"]
+                        )
+                    ],
+                    # The kind is part of the reason, so a workload that
+                    # becomes another kind shows as a changed relationship.
+                    reason=(
+                        f"{deployment['kind']} uses ServiceAccount "
+                        f"{service_account_name}"
+                    ),
+                )
+            )
 
         # Implicit app-to-app calls inferred from env vars
         for container in containers:
@@ -784,7 +852,16 @@ def _parse_k8s_manifests(
     # Recorded on the node so that losing isolation shows up in a diff even
     # though it adds no relationship.
     for node_id, isolation in isolation_states(policies, workloads).items():
+        if node_id in host_network:
+            # A policy that selects the pods does not establish that they are
+            # isolated, so that state becomes unknown.
+            isolation = {
+                direction: "unknown" if state == "isolated" else state
+                for direction, state in isolation.items()
+            }
         nodes_by_id[node_id].metadata["network_isolation"] = isolation
+    for node_id in host_network:
+        nodes_by_id[node_id].metadata["host_network"] = True
 
     # Recorded once every document is read, because a selector anywhere in
     # the scan decides which labels of a ClusterRole matter.
