@@ -7,6 +7,21 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- An internal Terraform load balancer is related to `endpoint:private` with
+  private exposure, in source mode and in plan mode, like an internal
+  Kubernetes Service load balancer
+  ([#38](https://github.com/will-bates11/BoundaryDiff/issues/38)). It was a
+  node with no relationship. A load balancer of type `gateway` is treated the
+  same way. The relationship is a medium finding (score 4), and so is
+  `endpoint:private` (score 3) when a change adds the first internal load
+  balancer, so a new internal load balancer totals 10 where it totaled 3. The
+  example policy still allows it. A load balancer that changes from internal
+  to internet-facing now also shows the private relationship as removed. A
+  snapshot from 0.13.0 lacks the node and the relationship, so regenerate
+  both sides before comparing.
+
 ## 0.13.0 - 2026-12-25
 
 ### Added

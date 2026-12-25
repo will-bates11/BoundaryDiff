@@ -508,9 +508,9 @@ relative to the scan path, and its label. `aws_security_group.web` is
 
 A load balancer ID carries its resource type, as in `endpoint:aws_lb:web`, which
 keeps it apart from two reserved nodes: `endpoint:public`, which stands for the
-internet, and `endpoint:private`, which stands for the network around a
-cluster. An inline role policy is identified by its resource label, not by its
-`name`.
+internet, and `endpoint:private`, which stands for the private network around
+a cluster or a load balancer. An inline role policy is identified by its
+resource label, not by its `name`.
 
 A Kubernetes resource is identified by kind, namespace, and name, wherever its
 manifest is. Scan one rendered environment at a time. Overlays of several
@@ -583,10 +583,12 @@ Emitted ingress relationships can carry optional `exposure` with a `state` of
 For example, a world-CIDR ingress rule is public and an explicit internal scheme
 under a recognized AWS ALB Ingress class is private. A hostname or unrecognized
 controller leaves Ingress exposure unknown. A Terraform load balancer that is
-not internal is related to `endpoint:public` with public exposure. In source
-mode an unset `internal` argument is internet-facing, which is the provider
-default, and a value that is not a literal boolean is unknown exposure and a
-coverage gap. A load balancer of type `gateway` is never internet-facing.
+not internal is related to `endpoint:public` with public exposure, and an
+internal one to `endpoint:private` with private exposure. In source mode an
+unset `internal` argument is internet-facing, which is the provider default,
+and a value that is not a literal boolean is unknown exposure and a coverage
+gap. A load balancer of type `gateway` is never internet-facing and is
+treated as internal.
 
 A Kubernetes Service of type `LoadBalancer` is public exposure unless a
 recognized AWS, Azure, or GKE annotation declares it internal. An internal
@@ -816,9 +818,6 @@ Detection:
   is a plain `Allow` with literal values. A change to a `Deny`, a condition,
   or a statement with a reference keeps the head score, even when it narrows
   access.
-- An internal Terraform load balancer is a node with no relationship that
-  says what reaches it, unlike an internal Kubernetes Service load balancer
-  ([#38](https://github.com/will-bates11/BoundaryDiff/issues/38)).
 - An aggregated ClusterRole takes no flag from a ClusterRole that exists only
   in the cluster.
 - A policy that is attached by ARN without being declared in the scan is

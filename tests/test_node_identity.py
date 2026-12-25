@@ -216,6 +216,7 @@ def test_every_declared_terraform_node_is_qualified_by_its_directory(tmp_path):
         "boundary:iam_policy_inline:prod/inline",
         "boundary:prod/web",
         "endpoint:aws_lb:prod/edge",
+        "endpoint:private",
         "identity:iam_profile:prod/app",
         "identity:iam_role:prod/app",
         "workload:ec2:prod/vm",
@@ -223,6 +224,7 @@ def test_every_declared_terraform_node_is_qualified_by_its_directory(tmp_path):
         "workload:lambda:prod/fn",
     ]
     assert _edges(graph) == [
+        ("endpoint:private", "endpoint:aws_lb:prod/edge"),
         ("identity:iam_role:prod/app", "boundary:iam_policy:prod/read"),
         ("identity:iam_role:prod/app", "boundary:iam_policy_inline:prod/inline"),
         ("workload:ec2:prod/vm", "identity:iam_role:prod/app"),
@@ -308,11 +310,34 @@ def test_load_balancer_named_public_is_not_the_internet(tmp_path):
     assert sorted(nodes) == [
         "boundary:web",
         "endpoint:aws_lb:public",
+        "endpoint:private",
         "endpoint:public",
     ]
     assert nodes["endpoint:aws_lb:public"].metadata == {"declared_scheme": "internal"}
     assert nodes["endpoint:public"].metadata == {}
-    assert _edges(graph) == [("endpoint:public", "boundary:web")]
+    assert _edges(graph) == [
+        ("endpoint:private", "endpoint:aws_lb:public"),
+        ("endpoint:public", "boundary:web"),
+    ]
+
+
+def test_load_balancer_named_private_is_not_the_private_network(tmp_path):
+    graph = _terraform(
+        tmp_path,
+        {"main.tf": """
+            resource "aws_lb" "private" {
+              name     = "private"
+              internal = true
+            }
+            """},
+    )
+
+    nodes = {node.id: node for node in graph.nodes}
+    assert sorted(nodes) == ["endpoint:aws_lb:private", "endpoint:private"]
+    assert nodes["endpoint:aws_lb:private"].metadata == {"declared_scheme": "internal"}
+    assert nodes["endpoint:private"].metadata == {}
+    assert _edges(graph) == [("endpoint:private", "endpoint:aws_lb:private")]
+    assert graph.coverage.gaps == ()
 
 
 def test_load_balancers_of_both_resource_types_with_one_name_are_separate(tmp_path):
@@ -333,9 +358,13 @@ def test_load_balancers_of_both_resource_types_with_one_name_are_separate(tmp_pa
     assert _ids(graph) == [
         "endpoint:aws_alb:web",
         "endpoint:aws_lb:web",
+        "endpoint:private",
         "endpoint:public",
     ]
-    assert _edges(graph) == [("endpoint:public", "endpoint:aws_alb:web")]
+    assert _edges(graph) == [
+        ("endpoint:private", "endpoint:aws_lb:web"),
+        ("endpoint:public", "endpoint:aws_alb:web"),
+    ]
     assert graph.coverage.gaps == ()
 
 
@@ -467,9 +496,13 @@ def test_plan_load_balancer_named_public_is_not_the_internet(tmp_path):
     assert _ids(graph) == [
         "endpoint:aws_alb:public",
         "endpoint:aws_lb:public",
+        "endpoint:private",
         "endpoint:public",
     ]
-    assert _edges(graph) == [("endpoint:public", "endpoint:aws_alb:public")]
+    assert _edges(graph) == [
+        ("endpoint:private", "endpoint:aws_lb:public"),
+        ("endpoint:public", "endpoint:aws_alb:public"),
+    ]
 
 
 DEPLOYMENT = """

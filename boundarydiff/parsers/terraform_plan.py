@@ -279,9 +279,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             nodes[node_id] = Node(
                 node_id, NodeType.ENDPOINT, label, {"declared_scheme": scheme}, evidence
             )
-            edge = load_balancer_edge(node_id, scheme, evidence, nodes)
-            if edge is not None:
-                lb_edges.append(edge)
+            lb_edges.append(load_balancer_edge(node_id, scheme, evidence, nodes))
         else:
             rule = rule_values({key: available(key) for key in RULE_FIELDS})
             if (direction := RULE_TYPES[resource_type]) is not None:

@@ -184,31 +184,31 @@ def load_balancer_edge(
     scheme: str,
     evidence: List[Evidence],
     nodes_by_id: Dict[str, Node],
-) -> Edge | None:
-    """Relate the public internet to a load balancer that is not internal.
+) -> Edge:
+    """Relate a load balancer to what reaches it.
 
-    An unresolved scheme is reported as unknown exposure instead of being
-    assumed internal, so a policy can refuse it.
+    An internal balancer is reached from the network around it and any other
+    from the public internet. An unresolved scheme is reported as unknown
+    exposure instead of being assumed internal, so a policy can refuse it.
     """
-    if scheme == "internal":
-        return None
-    public = scheme == "internet-facing"
-    description = (
-        "Load balancer is internet-facing"
-        if public
-        else "Load balancer scheme is unresolved"
+    description, source, state = {
+        "internal": ("Load balancer is internal", "private", ExposureState.PRIVATE),
+        "internet-facing": (
+            "Load balancer is internet-facing",
+            "public",
+            ExposureState.PUBLIC,
+        ),
+    }.get(
+        scheme, ("Load balancer scheme is unresolved", "public", ExposureState.UNKNOWN)
     )
-    _add_node(nodes_by_id, "endpoint:public", NodeType.ENDPOINT, "public")
+    _add_node(nodes_by_id, f"endpoint:{source}", NodeType.ENDPOINT, source)
     return Edge(
-        from_node="endpoint:public",
+        from_node=f"endpoint:{source}",
         to_node=node_id,
         type=EdgeType.CROSSES_BOUNDARY,
         evidence=evidence,
         reason=description,
-        exposure=Exposure(
-            ExposureState.PUBLIC if public else ExposureState.UNKNOWN,
-            f"Terraform load balancer scheme {scheme}",
-        ),
+        exposure=Exposure(state, f"Terraform load balancer scheme {scheme}"),
     )
 
 
@@ -557,19 +557,19 @@ def _parse_module(
                                         "Load balancer internal argument is not a literal boolean",
                                     )
                                 )
-                            edge = load_balancer_edge(
-                                node_id,
-                                scheme,
-                                [
-                                    Evidence(
-                                        file=str(file_path),
-                                        resource_name=resource_name,
-                                    )
-                                ],
-                                nodes_by_id,
+                            edges.append(
+                                load_balancer_edge(
+                                    node_id,
+                                    scheme,
+                                    [
+                                        Evidence(
+                                            file=str(file_path),
+                                            resource_name=resource_name,
+                                        )
+                                    ],
+                                    nodes_by_id,
+                                )
                             )
-                            if edge is not None:
-                                edges.append(edge)
 
                         elif resource_type == "aws_iam_role":
                             node_id = f"identity:iam_role:{qualified(resource_name)}"

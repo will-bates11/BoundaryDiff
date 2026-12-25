@@ -1,4 +1,8 @@
-"""An internet-facing load balancer is public exposure, in source and plan mode."""
+"""Exposure of a Terraform load balancer, in source and plan mode.
+
+An internet-facing balancer is public exposure, and an internal one is
+private exposure from the network around it.
+"""
 
 import json
 from pathlib import Path
@@ -7,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from boundarydiff.cli import app
-from boundarydiff.model.boundary import EdgeType, ExposureState
+from boundarydiff.model.boundary import EdgeType, ExposureState, NodeType
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 
@@ -59,9 +63,25 @@ def _exposure(graph):
     if not edges:
         return None
     (edge,) = edges
-    assert edge.from_node == "endpoint:public"
+    private = edge.exposure.state == ExposureState.PRIVATE
+    assert edge.from_node == ("endpoint:private" if private else "endpoint:public")
     assert edge.type == EdgeType.CROSSES_BOUNDARY
     return edge.exposure.state
+
+
+def _assert_private(graph):
+    """The balancer is reached from the private network and from nowhere else."""
+    assert _exposure(graph) == ExposureState.PRIVATE
+    assert _gap_codes(graph) == []
+    nodes = {node.id: node for node in graph.nodes}
+    assert sorted(nodes) == ["endpoint:aws_lb:api", "endpoint:private"]
+    assert nodes["endpoint:private"].type == NodeType.ENDPOINT
+    assert nodes["endpoint:private"].name == "private"
+    (edge,) = graph.edges
+    assert edge.reason == "Load balancer is internal"
+    assert edge.exposure.basis == "Terraform load balancer scheme internal"
+    assert edge.evidence == nodes["endpoint:aws_lb:api"].evidence
+    assert edge.evidence
 
 
 def _gap_codes(graph):
@@ -94,11 +114,8 @@ def test_source_internet_facing_load_balancer_is_public(tmp_path, body):
         '  load_balancer_type = "gateway"\n',
     ],
 )
-def test_source_internal_load_balancer_has_no_public_relationship(tmp_path, body):
-    graph = _source_graph(tmp_path, body)
-    assert _exposure(graph) is None
-    assert _gap_codes(graph) == []
-    assert [node.id for node in graph.nodes] == ["endpoint:aws_lb:api"]
+def test_source_internal_load_balancer_is_private_exposure(tmp_path, body):
+    _assert_private(_source_graph(tmp_path, body))
 
 
 @pytest.mark.parametrize(
@@ -126,10 +143,18 @@ def test_plan_internet_facing_load_balancer_is_public(tmp_path):
     assert _gap_codes(graph) == []
 
 
-def test_plan_internal_load_balancer_has_no_public_relationship(tmp_path):
-    graph = _plan_graph(tmp_path, {"internal": True})
-    assert _exposure(graph) is None
-    assert _gap_codes(graph) == []
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"internal": True},
+        {"internal": True, "load_balancer_type": "network"},
+        # A Gateway Load Balancer has no scheme and is never internet-facing.
+        {"load_balancer_type": "gateway"},
+        {"internal": False, "load_balancer_type": "gateway"},
+    ],
+)
+def test_plan_internal_load_balancer_is_private_exposure(tmp_path, values):
+    _assert_private(_plan_graph(tmp_path, values))
 
 
 @pytest.mark.parametrize(
@@ -223,3 +248,92 @@ def test_example_policy_allows_a_new_internal_load_balancer(tmp_path):
 def test_example_policy_allows_a_load_balancer_that_becomes_internal(tmp_path):
     result = _gate(tmp_path, "  internal = false\n", "  internal = true\n")
     assert result.exit_code == 0, result.output
+
+
+def _diff(tmp_path, base_body, head_body):
+    _gate(tmp_path, base_body, head_body)
+    return json.loads((tmp_path / "diff" / "diff.json").read_text(encoding="utf-8"))
+
+
+def test_new_internal_load_balancer_is_a_private_relationship_in_the_diff(tmp_path):
+    diff = _diff(tmp_path, None, "  internal = true\n")
+
+    assert sorted(node["id"] for node in diff["added_nodes"]) == [
+        "endpoint:aws_lb:api",
+        "endpoint:private",
+    ]
+    (edge,) = diff["added_edges"]
+    assert (edge["from_node"], edge["to_node"]) == (
+        "endpoint:private",
+        "endpoint:aws_lb:api",
+    )
+    assert edge["exposure"] == {
+        "state": "private",
+        "basis": "Terraform load balancer scheme internal",
+    }
+    findings = {finding["id"]: finding for finding in diff["risk"]["findings"]}
+    finding = findings["endpoint:private->endpoint:aws_lb:api:crosses_boundary"]
+    assert (finding["score"], finding["severity"]) == (4, "medium")
+    assert finding["signals"] == ["edge_type=crosses_boundary", "exposure=private"]
+    node = findings["endpoint:private"]
+    assert (node["score"], node["severity"]) == (3, "medium")
+    assert "public_endpoint" not in node["signals"]
+
+
+def test_load_balancer_that_becomes_public_leaves_the_private_network(tmp_path):
+    diff = _diff(tmp_path, "  internal = true\n", "  internal = false\n")
+
+    assert [
+        (edge["from_node"], edge["exposure"]["state"]) for edge in diff["removed_edges"]
+    ] == [("endpoint:private", "private")]
+    assert [
+        (edge["from_node"], edge["exposure"]["state"]) for edge in diff["added_edges"]
+    ] == [("endpoint:public", "public")]
+    assert "endpoint:private" in [node["id"] for node in diff["removed_nodes"]]
+    assert "endpoint:public" in [node["id"] for node in diff["added_nodes"]]
+
+
+def test_private_network_is_one_node_for_terraform_and_kubernetes(tmp_path):
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "main.tf").write_text(
+        'resource "aws_lb" "api" {\n  name = "api"\n  internal = true\n}\n',
+        encoding="utf-8",
+    )
+    (source / "service.yaml").write_text(
+        """\
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin
+  namespace: prod
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+spec:
+  type: LoadBalancer
+  selector: {app: admin}
+  ports: [{port: 443}]
+""",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        app, ["scan", "--path", str(source), "--out", str(out), "--require-complete"]
+    )
+
+    assert result.exit_code == 0, result.output
+    snapshot = json.loads((out / "boundaries.json").read_text(encoding="utf-8"))
+    assert sorted(node["id"] for node in snapshot["nodes"]) == [
+        "endpoint:aws_lb:api",
+        "endpoint:private",
+        "workload:prod:admin",
+    ]
+    assert sorted(
+        (edge["from_node"], edge["to_node"], edge["exposure"]["state"])
+        for edge in snapshot["edges"]
+    ) == [
+        ("endpoint:private", "endpoint:aws_lb:api", "private"),
+        ("endpoint:private", "workload:prod:admin", "private"),
+    ]
+    assert snapshot["coverage"]["gaps"] == []
