@@ -1,3 +1,4 @@
+import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse
@@ -21,6 +22,7 @@ from boundarydiff.parsers.network_policy import (
     isolation_states,
     network_policy_graph,
 )
+from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.rbac_aggregation import aggregation_metadata, selector_keys
 from boundarydiff.parsers.service_exposure import service_exposure
 from boundarydiff.parsers.source import source_file, source_files
@@ -53,14 +55,29 @@ def _service_candidates(value: str, namespace: str) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(candidates))
 
 
+def _name(value: Any) -> str:
+    """A node name as text.
+
+    YAML reads an unquoted date or number where Kubernetes expects text, such
+    as an Ingress host of 2001-01-01. The name is written the way the node ID
+    already spells it. Anything that is not a single value is malformed.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bool, int, float, datetime.date)):
+        return str(value)
+    raise TypeError("expected a name")
+
+
 def _add_node(
     nodes_by_id: Dict[str, Node],
     node_id: str,
     node_type: NodeType,
-    name: str,
+    name: Any,
     metadata: Dict[str, Any] = None,
     evidence: Evidence | None = None,
 ) -> None:
+    name = _name(name)
     if node_id not in nodes_by_id:
         nodes_by_id[node_id] = Node(
             id=node_id, type=node_type, name=name, metadata=metadata or {}
@@ -192,6 +209,10 @@ def _parse_k8s_manifests(
             mark = getattr(exc, "problem_mark", None)
             line = f":{mark.line + 1}" if mark is not None else ""
             raise ValueError(f"{file_path}{line}: invalid YAML") from exc
+        except RecursionError as exc:
+            # The loader recurses once per level, so a document nested deeply
+            # enough ends the scan. Report it like any other unreadable file.
+            raise ValueError(f"{file_path}: YAML is nested too deeply") from exc
 
         try:
             for doc in docs:
@@ -340,7 +361,7 @@ def _parse_k8s_manifests(
                         role_node_id,
                         NodeType.BOUNDARY,
                         name,
-                        {"rules": doc.get("rules", [])},
+                        {"rules": plain(doc.get("rules", []))},
                         evidence=evidence,
                     )
 
@@ -353,7 +374,7 @@ def _parse_k8s_manifests(
                         role_node_id,
                         NodeType.BOUNDARY,
                         name,
-                        {"rules": doc.get("rules", [])},
+                        {"rules": plain(doc.get("rules", []))},
                         evidence=evidence,
                     )
 
