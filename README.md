@@ -295,6 +295,26 @@ scan exits nonzero with a diagnostic. Use fresh output directories and stop on
 command failure before consuming artifacts. Manifest files are limited to 8 MiB
 and Git snapshots to 128 MiB.
 
+Each output file is written under a temporary name beside it and moved into
+place once it is complete. A command that fails while writing leaves the file
+as it was: absent, or holding the complete output of an earlier run. It does
+not remove what an earlier run wrote, which is why a fresh output directory
+matters. A symbolic link at the path of an output file is replaced by the
+file, not written through.
+
+YAML reads some values as types that JSON does not have. Where such a value
+is recorded, it is recorded as text:
+
+- In the rules of a Role or ClusterRole, an unquoted date becomes its ISO
+  form, a number that is not finite becomes `nan`, `inf`, or `-inf`, and a
+  `!!set` becomes a mapping of its members. A rule changed this way may not
+  be one that Kubernetes accepts, in which case it is not compared grant by
+  grant.
+- An Ingress host, a service account name, a binding subject, or a role
+  reference that YAML reads as a number, a boolean, or a date is recorded as
+  the text in its node ID. One that is a list or a mapping is rejected as an
+  invalid manifest.
+
 `--ref` and `pr-diff` read the files of the selected commit directly from the Git
 object database. The snapshot is the committed content: `.gitattributes`
 settings such as `export-ignore`, `export-subst`, and end-of-line conversion do
@@ -569,6 +589,11 @@ not as proof that nothing was exposed.
 
 Detection:
 
+- An unquoted date or timestamp in a manifest is read as a date, where
+  Kubernetes reads text. A resource whose name or namespace is one is
+  rejected as invalid, and a timestamp in recorded rules is spelled in ISO
+  form with an offset, not as written
+  ([#33](https://github.com/will-bates11/BoundaryDiff/issues/33)).
 - Only a Role or ClusterRole is scored by whether a change widens or narrows
   what it grants. Removing an action from an IAM policy is a medium finding
   like adding one

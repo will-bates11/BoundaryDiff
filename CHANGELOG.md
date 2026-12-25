@@ -7,6 +7,34 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A scan no longer fails on a value in the rules of a Role or ClusterRole
+  that JSON cannot hold. An unquoted date such as `2001-01-01`, a `!!set`, or
+  a binary value ended the scan with `Error rendering output`, which did not
+  name the manifest. A number that is not finite was written as `NaN`, which
+  `diff` refused as invalid JSON. Each is now recorded as text or, for a set,
+  as a mapping of its members. Rules that contain themselves through a YAML
+  alias are rejected with the file name.
+- An Ingress host, a service account name, a binding subject, or a role
+  reference that YAML reads as a number, a boolean, or a date is recorded as
+  text. A date ended the scan in the same way, and a number produced a
+  `boundaries.json` that `diff` refused with
+  `name must be a nonempty string`. One that is a list or a mapping is
+  rejected with the file name.
+- A command that fails while writing no longer leaves a truncated file.
+  `boundaries.json`, `boundaries.dot`, `boundaries.md`, `boundaries.html`,
+  `diff.json`, `diff.md`, and the policy report are each written under a
+  temporary name and moved into place when complete, so a failure leaves the
+  file absent or as an earlier run wrote it.
+- A manifest nested too deeply for the YAML loader is reported with its file
+  name in place of `maximum recursion depth exceeded`.
+
+### Changed
+
+- A symbolic link at the path of an output file is replaced by the file. The
+  output was written through the link before.
+
 ## 0.8.0 - 2026-12-25
 
 ### Added
