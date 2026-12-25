@@ -12,15 +12,17 @@ rules may change before 1.0.
 ## Current Scope
 
 - Kubernetes manifests (`.yaml`, `.yml`)
-  - `Service`, `Deployment`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
+  - `Service`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
   - `ServiceAccount`, `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`
-  - Inferred app-to-app calls from Deployment environment variable values that
+  - Workloads: `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+    `ReplicationController`, `Job`, `CronJob`, and `Pod`
+  - Inferred app-to-app calls from workload environment variable values that
     name a Service, including `<service>.<namespace>` cluster DNS names
-  - Workload identity assumptions (`Deployment -> ServiceAccount`) and RBAC grant edges
+  - Workload identity assumptions (workload to ServiceAccount) and RBAC grant edges
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
-  - Deployments that run a known datastore image, and the Services that select
+  - Workloads that run a known datastore image, and the Services that select
     them, typed as datastores
-  - The `boundarydiff/datastore` annotation, which declares a Deployment or a
+  - The `boundarydiff/datastore` annotation, which declares a workload or a
     Service a datastore or not one
 - Terraform (`.tf`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
@@ -367,7 +369,7 @@ matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
 
 #### Datastores
 
-A Kubernetes Deployment is a `datastore` node when one of its containers runs
+A Kubernetes workload is a `datastore` node when one of its containers runs
 one of these images: `cassandra`, `clickhouse-server`, `cockroach`, `couchdb`,
 `elasticsearch`, `etcd`, `influxdb`, `keydb`, `mariadb`, `memcached`, `minio`,
 `mongo`, `mongodb`, `mysql`, `neo4j`, `opensearch`, `percona`, `postgis`,
@@ -375,8 +377,14 @@ one of these images: `cassandra`, `clickhouse-server`, `cockroach`, `couchdb`,
 image is the last path component of the reference without its tag or digest,
 so `registry.example.com/bitnami/postgresql:16` is a datastore and
 `postgres-exporter` is not. A Service whose selector matches the pod labels of
-such a Deployment in the same namespace is a datastore as well. The node ID
+such a workload in the same namespace is a datastore as well. The node ID
 keeps its `workload:` prefix, and the type is recorded in `boundaries.json`.
+
+The image decides for a Deployment, StatefulSet, DaemonSet, ReplicaSet,
+ReplicationController, and Pod. It does not decide for a Job or a CronJob:
+they run to completion, and commonly run the client of a datastore from the
+image of that datastore, as a backup with `pg_dump` does. A Job or CronJob is
+a datastore only when it is annotated as one.
 
 These Terraform resource types are `datastore` nodes, in source mode and with
 `--terraform-plan`. The node ID carries the type, as in
@@ -430,8 +438,8 @@ Datastores that are reached through IAM alone, such as S3 buckets and
 DynamoDB tables, and the other types listed in
 [#40](https://github.com/will-bates11/BoundaryDiff/issues/40), are not typed.
 
-The image list cannot know every datastore, so a Deployment or a Service can
-declare what it is with an annotation in its own `metadata`:
+The image list cannot know every datastore, so a workload of any kind or a
+Service can declare what it is with an annotation in its own `metadata`:
 
 ```yaml
 metadata:
@@ -441,12 +449,12 @@ metadata:
 ```
 
 - `"true"` makes the node a datastore whatever image it runs, and a call to
-  it carries `sensitive_destination`. On a Deployment it also makes the
+  it carries `sensitive_destination`. On a workload it also makes the
   Services that select its pods datastores.
 - `"false"` makes the node an ordinary workload, whatever image it runs and
-  whatever a Service selects. On a Deployment, the Services that select its
+  whatever a Service selects. On a workload, the Services that select its
   pods are no longer datastores because of it.
-- A declaration on a Service decides for that Service alone. A Deployment and
+- A declaration on a Service decides for that Service alone. A workload and
   a Service of one name in one namespace are one node, and when their
   declarations differ, `"true"` wins.
 - The value is compared without case and surrounding spaces, and an unquoted
@@ -466,7 +474,7 @@ lower its own score:
 
 - The retyped node is a medium finding (4) with `changed=type` and
   `datastore_retyped`. A Service that stops being a datastore with its
-  Deployment is one too.
+  workload is one too.
 - A relationship that the same change adds to the node still carries
   `sensitive_destination`, because the base called the node a datastore.
 
@@ -642,12 +650,18 @@ manifest is. Scan one rendered environment at a time. Overlays of several
 environments under one scan path declare the same resource more than once, and
 those declarations merge into one node.
 
+A workload of any kind and a Service share one form of ID,
+`workload:<namespace>:<name>`. A workload and the Service of the same name
+are one node on purpose: the Service is the address of those pods. Two
+workloads of different kinds with one name, such as a CronJob and a Job named
+`backup`, are two sets of pods in one node, which is a merge like any other.
+
 A merge is never silent. The scan records a coverage gap, which
 `require_complete_coverage` blocks:
 
 | Code | Recorded when |
 | --- | --- |
-| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, or an Ingress host is `public`, is `private`, or contains a colon. |
+| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, two workloads of different kinds share a namespace and name, or an Ingress host is `public`, is `private`, or contains a colon. |
 | `terraform.node_id_collision` | One directory declares a resource twice, for example in an override file, or two declarations otherwise produce one ID. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one ID, for example a namespace named `lambda`. |
 
@@ -680,7 +694,7 @@ not isolated when the change removes an isolated workload from the same
 namespace, because isolation is compared by node ID and a renamed workload has
 no earlier state. Any other new workload that no policy selects is reported as
 a new node only, since a repository without NetworkPolicy would otherwise flag
-every Deployment.
+every workload.
 
 The `require_network_isolation` policy rule blocks such a workload. It is
 opt-in:
@@ -806,6 +820,54 @@ To block known gaps and unavailable coverage, add this rule to a YAML policy:
 rules:
   - type: require_complete_coverage
 ```
+
+### Kubernetes workloads
+
+Every kind that runs pods is a workload node with the same relationships:
+`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+`ReplicationController`, `Job`, `CronJob`, and a bare `Pod`. The scan reads
+the pod template of each: `spec.template`, `spec.jobTemplate.spec.template`
+of a CronJob, or the Pod itself.
+
+- **Identity.** The workload assumes the service account its pod spec names
+  in `serviceAccountName`, or `default`. The reason names the kind, as in
+  `StatefulSet uses ServiceAccount ledger`, so a workload that becomes
+  another kind under the same name shows as that relationship removed and
+  added.
+- **Calls.** An `env` value of a container that names a Service is a call to
+  it.
+- **NetworkPolicy.** A policy selects a workload by the labels of its pod
+  template. A template without labels is matched by the labels of the
+  workload's selector, which the pods carry at least, so a policy that asks
+  for more is `unknown` for it. A bare Pod has the labels its manifest shows
+  and no others.
+- **Datastores.** See [Datastores](#datastores).
+
+Each object is read as written. A ReplicaSet or Pod that a controller owns
+is a node of its own when its manifest is part of the scan, which matters
+for an export of a running cluster and not for source manifests. Only
+`containers` are read, not init or ephemeral containers, and the pod spec
+fields `hostNetwork`, `automountServiceAccountToken`, and the deprecated
+`serviceAccount` are not read
+([#43](https://github.com/will-bates11/BoundaryDiff/issues/43)).
+
+A resource of a kind that grants access, exposes a Service, or runs pods and
+is not evaluated is a `k8s.resource_kind_unmodeled` coverage gap, and the
+scan is incomplete:
+
+- The Gateway API kinds `Gateway`, `HTTPRoute`, `GRPCRoute`, `TCPRoute`,
+  `TLSRoute`, and `UDPRoute`
+  ([#42](https://github.com/will-bates11/BoundaryDiff/issues/42)).
+- Workload kinds of other projects: an Argo `Rollout`, an OpenShift
+  `DeploymentConfig`, an OpenKruise `CloneSet`, a KEDA `ScaledJob`, and the
+  `Service`, `Configuration`, and `Revision` of the `serving.knative.dev`
+  API group.
+- A `List`, whose items are not read.
+
+A resource of any other kind is not read and leaves no gap. Apart from the
+Knative group, a kind is matched by its name alone, whatever its
+`apiVersion`
+([#41](https://github.com/will-bates11/BoundaryDiff/issues/41)).
 
 ### Terraform references
 
@@ -954,15 +1016,25 @@ Detection:
   known by its name only. Of the AWS managed policies, those named under
   [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
   managed policy that is attached this way, carries none, whatever it grants.
-- Only `Deployment` pod templates are modeled as workloads
-  ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
+- A workload is read from the `containers`, `serviceAccountName`, and labels
+  of its pod template. `hostNetwork`, `automountServiceAccountToken`, and
+  init containers are not read, so a pod on the host network can be recorded
+  as isolated
+  ([#43](https://github.com/will-bates11/BoundaryDiff/issues/43)).
+- Gateway API routes are coverage gaps, and exposure kinds of other projects,
+  such as an OpenShift `Route` or an Istio `VirtualService`, are not read and
+  leave no gap
+  ([#42](https://github.com/will-bates11/BoundaryDiff/issues/42)).
+- A custom resource whose kind has the name of a built-in kind is read as the
+  built-in one
+  ([#41](https://github.com/will-bates11/BoundaryDiff/issues/41)).
 - A sensitive destination is still read from a name when the node is not a
   datastore, so a workload named `orders-db` is one whatever it runs. See
   [Name matching](#name-matching).
-- Kubernetes datastores are recognized only as Deployments that run a known
+- Kubernetes datastores are recognized only as workloads that run a known
   image or declare it with the `boundarydiff/datastore` annotation, and the
-  Services in front of them. A StatefulSet is not modeled
-  ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
+  Services in front of them. A datastore that an operator runs from a custom
+  resource is not typed.
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores). OpenSearch, DocumentDB, Neptune, and MemoryDB,
   and datastores that are reached through IAM alone, such as S3 buckets and

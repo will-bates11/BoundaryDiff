@@ -187,6 +187,35 @@
     "exit": 1,
     "decision": "rule require_complete_coverage"
   },
+  "statefulset-call": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [["workload:default:web", "workload:default:ledger", "calls"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
+  "cronjob-identity": {
+    "added_nodes": ["workload:default:nightly"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["workload:default:nightly", "identity:sa:default:reports", "assumes_identity"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
+  "unmodeled-workload": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": ["k8s.resource_kind_unmodeled"],
+    "exit": 1,
+    "decision": "rule require_complete_coverage"
+  },
   "datastore-public": {
     "added_nodes": ["endpoint:public"],
     "removed_nodes": [],

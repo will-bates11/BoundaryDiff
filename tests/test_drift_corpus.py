@@ -196,6 +196,15 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report
         assert "Passed." in report
+    if name == "statefulset-call":
+        assert "[MEDIUM score=5] workload:default:web" in report
+        assert "sensitive\\_destination" in report
+    if name == "cronjob-identity":
+        assert "[HIGH score=6] workload:default:nightly" in report
+        assert "CronJob uses ServiceAccount reports" in report
+    if name == "unmodeled-workload":
+        assert "rule `require_complete_coverage`" in report
+        assert "Resource kind Rollout is not modeled" in report
     if name == "datastore-call":
         assert "[MEDIUM score=5]" in report
         assert "sensitive\\_destination" in report

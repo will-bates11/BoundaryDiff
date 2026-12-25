@@ -124,7 +124,7 @@ DATASTORE_IMAGES = frozenset(
 )
 
 
-# Declares a Deployment or a Service a datastore, or not one, on the resource
+# Declares a workload or a Service a datastore, or not one, on the resource
 # itself. A name or an image is a convention. This is what the owner says.
 DATASTORE_ANNOTATION = "boundarydiff/datastore"
 
@@ -161,6 +161,74 @@ def _runs_datastore(containers: Any) -> bool:
         if repository.strip().lower() in DATASTORE_IMAGES:
             return True
     return False
+
+
+# Where each kind that runs pods keeps its pod template, as the keys below
+# spec that lead to the mapping holding it. A bare Pod is its own template.
+POD_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "CronJob": ("jobTemplate", "spec"),
+    "DaemonSet": (),
+    "Deployment": (),
+    "Job": (),
+    "Pod": (),
+    "ReplicaSet": (),
+    "ReplicationController": (),
+    "StatefulSet": (),
+}
+
+# These run to completion, and commonly run the client of a datastore from
+# the image of that datastore: a backup with pg_dump, a migration with psql.
+# The image therefore says nothing here, and only a declaration types them.
+RUN_TO_COMPLETION_KINDS = frozenset({"CronJob", "Job"})
+
+# Kinds of other projects that carry a pod template. They are not read, and
+# a scan that holds one says so instead of passing as complete.
+THIRD_PARTY_WORKLOAD_KINDS = frozenset(
+    {"CloneSet", "DeploymentConfig", "Rollout", "ScaledJob"}
+)
+
+# Knative names its workload kinds like built-in or generic ones, so they are
+# told apart by API group.
+KNATIVE_SERVING_GROUP = "serving.knative.dev"
+KNATIVE_SERVING_KINDS = frozenset({"Configuration", "Revision", "Service"})
+
+
+def _api_group(doc: dict) -> str:
+    api_version = doc.get("apiVersion")
+    if not isinstance(api_version, str) or "/" not in api_version:
+        return ""
+    return api_version.split("/", 1)[0]
+
+
+def _mapping(value: Any) -> dict:
+    """A part of a manifest that is a mapping. Null is an empty one."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError("expected a mapping")
+    return value
+
+
+def _pod_template(kind: str, doc: dict) -> tuple[Any, bool, dict]:
+    """The labels of the pods of a workload, whether they are all of them,
+    and the pod spec."""
+    if kind == "Pod":
+        # Nothing adds labels to a bare Pod, so the manifest shows them all.
+        labels = _mapping(doc.get("metadata")).get("labels")
+        return ({} if labels is None else labels), True, _mapping(doc.get("spec"))
+    owner = _mapping(doc.get("spec"))
+    for key in POD_TEMPLATES[kind]:
+        owner = _mapping(owner.get(key))
+    template = _mapping(owner.get("template"))
+    pod_spec = _mapping(template.get("spec"))
+    labels = _mapping(template.get("metadata")).get("labels")
+    if labels is not None:
+        return labels, True, pod_spec
+    # The pods carry at least the labels that the selector asks for.
+    selector = _mapping(owner.get("selector"))
+    if kind != "ReplicationController":
+        selector = _mapping(selector.get("matchLabels"))
+    return selector, False, pod_spec
 
 
 CLUSTER_SCOPED_KINDS = {
@@ -217,14 +285,14 @@ def _parse_k8s_manifests(
     service_ids = set()
     service_selectors: list[tuple[str, str, dict]] = []
     datastore_pods: list[tuple[str, dict]] = []
-    # Node ID -> what its resources declare. A Deployment and a Service of
+    # Node ID -> what its resources declare. A workload and a Service of
     # one name are one node, and a declaration of a datastore wins.
     datastore_declared: dict[str, bool] = {}
 
     # Store resources for 2nd pass
     policies: List[Dict[str, Any]] = []
     ingresses: List[Dict[str, Any]] = []
-    deployments: List[Dict[str, Any]] = []
+    pod_owners: List[Dict[str, Any]] = []
     role_bindings: List[Dict[str, Any]] = []
     cluster_role_bindings: List[Dict[str, Any]] = []
     # The document that each ClusterRole node was built from, and the label
@@ -233,18 +301,14 @@ def _parse_k8s_manifests(
     aggregation_keys: set[str] = set()
 
     unmodeled_kinds = {
-        "CronJob",
-        "DaemonSet",
         "Gateway",
         "GRPCRoute",
         "HTTPRoute",
-        "Job",
         "List",
-        "Pod",
-        "StatefulSet",
         "TCPRoute",
         "TLSRoute",
         "UDPRoute",
+        *THIRD_PARTY_WORKLOAD_KINDS,
     }
 
     # Files that declare each (kind, namespace, name).
@@ -274,21 +338,27 @@ def _parse_k8s_manifests(
                     continue
 
                 kind = doc.get("kind")
-                if isinstance(kind, str) and kind in unmodeled_kinds:
+                knative = (
+                    _api_group(doc) == KNATIVE_SERVING_GROUP
+                    and isinstance(kind, str)
+                    and kind in KNATIVE_SERVING_KINDS
+                )
+                if knative or (isinstance(kind, str) and kind in unmodeled_kinds):
                     inputs.add(file_path)
                     name = (doc.get("metadata") or {}).get("name") or kind
+                    origin = f" of {KNATIVE_SERVING_GROUP}" if knative else ""
                     gaps.append(
                         CoverageGap(
                             "k8s.resource_kind_unmodeled",
                             file_path,
                             str(name),
-                            f"Resource kind {kind} is not modeled",
+                            f"Resource kind {kind}{origin} is not modeled",
                         )
                     )
                     continue
                 if kind not in (
                     "Service",
-                    "Deployment",
+                    *POD_TEMPLATES,
                     "Ingress",
                     "NetworkPolicy",
                     "Namespace",
@@ -343,43 +413,37 @@ def _parse_k8s_manifests(
                     edges.extend(exposed)
                     gaps.extend(unresolved)
 
-                elif kind == "Deployment":
+                elif kind in POD_TEMPLATES:
                     node_id = f"workload:{namespace}:{name}"
                     _add_node(
                         nodes_by_id, node_id, NodeType.WORKLOAD, name, evidence=evidence
                     )
 
-                    spec = doc.get("spec", {})
-                    template = spec.get("template", {})
-                    labels = template.get("metadata", {}).get("labels")
-                    selector = (
-                        labels
-                        if labels is not None
-                        else spec.get("selector", {}).get("matchLabels", {})
-                    )
-                    workloads.append(
-                        Workload(node_id, namespace, selector, labels is not None)
-                    )
-                    pod_spec = template.get("spec", {})
+                    labels, complete, pod_spec = _pod_template(kind, doc)
+                    workloads.append(Workload(node_id, namespace, labels, complete))
                     declaration = _declared_datastore(doc, str(file_path), name, gaps)
                     if declaration is not None:
                         datastore_declared[node_id] = (
                             datastore_declared.get(node_id, False) or declaration
                         )
-                    if (
-                        _runs_datastore(pod_spec.get("containers"))
-                        if declaration is None
-                        else declaration
-                    ):
+                    if declaration is None:
+                        is_datastore = (
+                            kind not in RUN_TO_COMPLETION_KINDS
+                            and _runs_datastore(pod_spec.get("containers"))
+                        )
+                    else:
+                        is_datastore = declaration
+                    if is_datastore:
                         nodes_by_id[node_id].type = NodeType.DATASTORE
-                        if isinstance(labels, dict):
+                        if complete and isinstance(labels, dict):
                             datastore_pods.append((namespace, labels))
-                    deployments.append(
+                    pod_owners.append(
                         {
                             "id": node_id,
+                            "kind": kind,
                             "namespace": namespace,
                             "name": name,
-                            "doc": doc,
+                            "containers": pod_spec.get("containers") or [],
                             "file": str(file_path),
                             "service_account_name": pod_spec.get("serviceAccountName")
                             or "default",
@@ -640,14 +704,10 @@ def _parse_k8s_manifests(
                     )
                 )
 
-    # 2b. Deployments
-    for deployment in deployments:
+    # 2b. Workloads
+    for deployment in pod_owners:
         current_file[0] = deployment["file"]
-        doc = deployment["doc"]
-        containers = (
-            doc.get("spec", {}).get("template", {}).get("spec", {}).get("containers")
-            or []
-        )
+        containers = deployment["containers"]
 
         # Workload assumes service account identity
         service_account_name = deployment["service_account_name"]
@@ -668,7 +728,11 @@ def _parse_k8s_manifests(
                 evidence=[
                     Evidence(file=deployment["file"], resource_name=deployment["name"])
                 ],
-                reason=f"Deployment uses ServiceAccount {service_account_name}",
+                # The kind is part of the reason, so a workload that becomes
+                # another kind shows as a changed relationship.
+                reason=(
+                    f"{deployment['kind']} uses ServiceAccount {service_account_name}"
+                ),
             )
         )
 
@@ -816,6 +880,26 @@ def _parse_k8s_manifests(
                     "Resource is declared more than once and is merged",
                 )
                 for file_path in set(files)
+            )
+
+    # A workload and a Service of one name are one node by design. Two
+    # workloads of different kinds are two sets of pods in one node.
+    shared: dict[tuple[str, str], list[str]] = {}
+    for kind, scope, name in declared:
+        if kind in POD_TEMPLATES:
+            shared.setdefault((scope, name), []).append(kind)
+    for (scope, name), kinds in shared.items():
+        if len(kinds) > 1:
+            gaps.extend(
+                CoverageGap(
+                    "k8s.node_id_collision",
+                    file_path,
+                    f"{kind} {scope}/{name}",
+                    "Workloads of different kinds share a namespace and name "
+                    "and are merged",
+                )
+                for kind in kinds
+                for file_path in set(declared[(kind, scope, name)])
             )
 
     deduped_edges = list({edge_key(edge): edge for edge in edges}.values())

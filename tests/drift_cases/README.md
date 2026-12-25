@@ -55,6 +55,16 @@ public ingress and any added medium-or-higher risk finding.
 - `datastore-rule` adds a rule from the `app` security group into the group
   that a database is in. The rule is a path to a datastore, a high finding,
   and blocks.
+- `statefulset-call` adds a call from `web` to `ledger`, a StatefulSet that
+  runs the `postgres` image behind a headless Service of the same name. The
+  StatefulSet and its Service are one datastore node, so the call is a medium
+  finding and blocks.
+- `cronjob-identity` adds a CronJob that runs as the `reports` service
+  account. The CronJob is a workload that assumes that identity, a high
+  finding, and blocks.
+- `unmodeled-workload` changes the service account of an Argo `Rollout`. The
+  kind is not evaluated, so no relationship is inferred and the coverage gap
+  blocks.
 - `unresolved-reference` keeps the same unresolved Terraform rule on both
   sides. No relationship is inferred, and missing coverage still blocks the gate.
 - `unresolved-role` attaches the AWS managed administrator policy to a role

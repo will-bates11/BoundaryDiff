@@ -7,6 +7,38 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`, `Job`,
+  `CronJob`, and bare `Pod` resources are workload nodes like a `Deployment`
+  ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
+  Each assumes its service account, calls the Services that its environment
+  names, and is selected by NetworkPolicy through the labels of its pod
+  template. `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, and `Pod` were
+  `k8s.resource_kind_unmodeled` coverage gaps, and the other two were not
+  read.
+  - A workload of any of these kinds that runs a known datastore image is a
+    `datastore` node, except a `Job` or `CronJob`, which commonly runs the
+    client of a datastore from its image. The `boundarydiff/datastore`
+    annotation works on every kind.
+  - Two workloads of different kinds with one namespace and name are merged
+    into one node and recorded as a `k8s.node_id_collision` coverage gap.
+  - A scan path with one of these resources gains nodes and relationships
+    and can lose coverage gaps, so regenerate both sides of a comparison.
+    Rules that count findings or require NetworkPolicy isolation now see
+    these workloads.
+- Workload kinds of other projects are `k8s.resource_kind_unmodeled` coverage
+  gaps: `Rollout`, `DeploymentConfig`, `CloneSet`, `ScaledJob`, and the
+  `Service`, `Configuration`, and `Revision` of the `serving.knative.dev` API
+  group. They were not read and left no gap.
+
+### Fixed
+
+- A Knative `Service` is no longer read as a core `Service`. It added a
+  workload node that no relationship described.
+- A `Deployment` whose `template` is null is read as one without a template
+  instead of ending the scan.
+
 ## 0.15.0 - 2026-12-25
 
 ### Added
