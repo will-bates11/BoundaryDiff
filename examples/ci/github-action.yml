@@ -12,6 +12,11 @@ permissions:
 jobs:
   boundary-scan:
     runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Path of the policy in your repository. Start from examples/policy.yaml.
+      POLICY_PATH: boundary-policy.yaml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,17 +26,18 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install BoundaryDiff
-        run: python -m pip install .
+        run: python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.1.0"
       - name: Compare event revisions
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null
           git rev-parse --verify --end-of-options "${HEAD_SHA}^{commit}" >/dev/null
           boundarydiff pr-diff --repo . --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" --out artifacts --keep-scan-outputs
       - name: Check policy gate
-        run: boundarydiff policy --diff artifacts/diff.json --policy examples/policy.yaml --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
+        run: |
+          # The policy comes from the base revision so a change cannot weaken
+          # the gate that reviews it. The job fails until the policy is merged.
+          git show "${BASE_SHA}:${POLICY_PATH}" > "${RUNNER_TEMP}/boundary-policy.yaml"
+          boundarydiff policy --diff artifacts/diff.json --policy "${RUNNER_TEMP}/boundary-policy.yaml" --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
       - name: Upload diff artifacts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

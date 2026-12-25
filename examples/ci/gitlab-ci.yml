@@ -3,11 +3,13 @@ boundary_scan:
   stage: test
   variables:
     GIT_DEPTH: "0"
+    # Path of the policy in your repository. Start from examples/policy.yaml.
+    POLICY_PATH: boundary-policy.yaml
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
-    - python -m pip install .
+    - python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.1.0"
     - |
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
         base_sha="${CI_MERGE_REQUEST_DIFF_BASE_SHA:?Missing merge request diff base}"
@@ -19,7 +21,11 @@ boundary_scan:
       git rev-parse --verify --end-of-options "${base_sha}^{commit}" >/dev/null
       git rev-parse --verify --end-of-options "${head_sha}^{commit}" >/dev/null
       boundarydiff pr-diff --repo . --base-ref "$base_sha" --head-ref "$head_sha" --out artifacts --keep-scan-outputs
-    - boundarydiff policy --diff artifacts/diff.json --policy examples/policy.yaml --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
+      # The policy comes from the base revision so a change cannot weaken the
+      # gate that reviews it. The job fails until the policy is merged.
+      trusted_policy="$(mktemp)"
+      git show "${base_sha}:${POLICY_PATH}" > "$trusted_policy"
+      boundarydiff policy --diff artifacts/diff.json --policy "$trusted_policy" --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
   artifacts:
     when: always
     paths:
