@@ -18,7 +18,7 @@ rules may change before 1.0.
     name a Service, including `<service>.<namespace>` cluster DNS names
   - Workload identity assumptions (`Deployment -> ServiceAccount`) and RBAC grant edges
 - Terraform (`.tf`)
-  - `aws_security_group`, `aws_security_group_rule`, `aws_lb`
+  - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
   - IAM resources (`aws_iam_role`, `aws_iam_policy`, `aws_iam_instance_profile`, attachments)
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
   - Detects security-group ingress/egress to other security groups and public CIDRs (`0.0.0.0/0`, `::/0`)
@@ -85,8 +85,9 @@ settings are rejected, and the file is limited to 1 MiB.
 
 ### Risk scoring
 
-Only additions are scored. A modified node or relationship is scored through
-its added side, and removals score zero.
+Additions are scored. A modified node or relationship is scored through its
+added side. Removals score zero, except that a workload losing NetworkPolicy
+isolation is scored as described below.
 
 - An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
   4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
@@ -94,6 +95,9 @@ its added side, and removals score zero.
   when it comes from a network ingress or egress rule.
 - An added node scores 3 for an endpoint (6 when public), 4 for an identity,
   3 for a boundary, and 1 otherwise.
+- A workload that a NetworkPolicy isolated in the base and that is no longer
+  isolated in the head gains 6 for ingress and 3 for egress. Losing ingress
+  isolation is therefore `high` on its own, and losing both is `critical`.
 - A score is capped at 10. Severity is `critical` from 9, `high` from 6,
   `medium` from 3, and `low` below that. The total is the sum of all findings.
 
@@ -181,11 +185,26 @@ plugin. BoundaryDiff does not simulate combined ingress and egress policy, live 
 controller configuration, or authentication. Terraform modules, external
 account state and dynamic rule expressions still require resolution outside source mode.
 
+Kubernetes leaves a pod open to every peer until a NetworkPolicy selects it, so
+deleting the last selecting policy widens access while only removing
+relationships. Each workload node therefore records `network_isolation` with an
+`ingress` and an `egress` state: `isolated` when at least one policy of that
+type selects the workload, `unrestricted` when none does, and `unknown` when
+selection depends on labels the manifests do not show. A default-deny policy
+makes its workloads `isolated` without adding relationships. A change from
+`isolated` to any other state is a risk finding. A new workload that no policy
+selects is reported as a new node only.
+
 Emitted ingress relationships can carry optional `exposure` with a `state` of
 `public`, `private` or `unknown` and a `basis` describing the declaration.
 For example, a world-CIDR ingress rule is public and an explicit internal scheme
 under a recognized AWS ALB Ingress class is private. A hostname or unrecognized
-controller leaves Ingress exposure unknown. The `no_new_public_ingress` rule
+controller leaves Ingress exposure unknown. A Terraform load balancer that is
+not internal is related to `endpoint:public` with public exposure. In source
+mode an unset `internal` argument is internet-facing, which is the provider
+default, and a value that is not a literal boolean is unknown exposure and a
+coverage gap. A load balancer of type `gateway` is never internet-facing. The
+`no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
 blocking or `unknown_exposure: allow` to permit it. `public_markers` apply only to
 relationships without structured exposure evidence. Those are relationships
@@ -217,8 +236,9 @@ if OPA is unavailable, an evaluation fails, or a policy reports a violation.
 The scan records the source-relative paths it evaluated for modeled resources.
 The JSON and Markdown diff reports show coverage for the base and head
 independently, even if the change set is empty. Known gaps include unresolved
-security-group references, unexpanded or unmodeled Terraform rules, unavailable
-Ingress evidence, and incomplete NetworkPolicy selectors. Each diagnostic has a
+security-group references, unexpanded or unmodeled Terraform rules, unresolved
+load-balancer schemes, unavailable Ingress evidence, and incomplete
+NetworkPolicy selectors. Each diagnostic has a
 stable code, source path, resource name, and message.
 
 - **Complete** means there are no known gaps in the modeled input.
@@ -284,10 +304,6 @@ not as proof that nothing was exposed.
 
 Detection:
 
-- An `aws_lb` that is or becomes internet-facing is not treated as public
-  exposure ([#5](https://github.com/will-bates11/BoundaryDiff/issues/5)).
-- Removing a NetworkPolicy, or adding or removing a default-deny policy, does
-  not raise risk ([#6](https://github.com/will-bates11/BoundaryDiff/issues/6)).
 - Kubernetes Service exposure through `LoadBalancer`, `NodePort`, or
   `externalIPs` is not modeled
   ([#7](https://github.com/will-bates11/BoundaryDiff/issues/7)).

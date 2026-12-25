@@ -81,6 +81,12 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         )
         assert "Permission:" in report and "'list'" in report
         assert "rule `max_findings_at_or_above`" in report
+    if name == "network-policy-removed":
+        assert (
+            "workload:prod:db: NetworkPolicy isolation removed: "
+            "ingress is now unrestricted"
+        ) in report
+        assert "Network isolation: ingress isolated, egress unrestricted" in report
     if name == "unresolved-reference":
         assert "rule `require_complete_coverage`" in report
         assert "security group is absent or unresolved" in report

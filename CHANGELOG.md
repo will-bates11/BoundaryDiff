@@ -7,6 +7,29 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- Artifacts differ from 0.1.0 for the same input, so regenerate both sides of a
+  comparison with the same version. Kubernetes workload nodes carry
+  `network_isolation` metadata, a load balancer that is not internal adds a
+  relationship from `endpoint:public`, and a Terraform source load balancer
+  without an `internal` argument is recorded as `internet-facing` instead of
+  `unknown`.
+- `diff.md`, the policy report, and `explain` show the reason of each risk
+  finding.
+
+### Fixed
+
+- An internet-facing `aws_lb` is public exposure. A load balancer that became
+  internet-facing, or a new one, scored `medium` and passed the example
+  policy; `no_new_public_ingress` now blocks it. A scheme that cannot be
+  resolved is unknown exposure and a coverage gap
+  (`terraform.load_balancer_scheme_unresolved`). `aws_alb` is modeled as the
+  alias of `aws_lb` that it is.
+- Removing the NetworkPolicy that isolates a workload is a risk finding.
+  The change previously removed relationships only, scored zero, and passed
+  every policy. Adding or removing a default-deny policy now changes the graph.
+
 ## 0.1.0 - 2026-12-25
 
 First tagged release.

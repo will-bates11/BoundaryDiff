@@ -17,6 +17,24 @@
     "exit": 1,
     "decision": "rule no_new_public_ingress"
   },
+  "load-balancer-public": {
+    "added_nodes": ["endpoint:api", "endpoint:public"],
+    "removed_nodes": ["endpoint:api"],
+    "added_edges": [["endpoint:public", "endpoint:api", "crosses_boundary"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
+  "network-policy-removed": {
+    "added_nodes": ["workload:prod:db"],
+    "removed_nodes": ["workload:prod:db"],
+    "added_edges": [],
+    "removed_edges": [["workload:prod:web", "workload:prod:db", "crosses_boundary"]],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "harmless-move": {
     "added_nodes": [],
     "removed_nodes": [],
