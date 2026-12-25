@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-25
+
 ### Added
 
 - Terraform datastores are `datastore` nodes, in source mode and with
