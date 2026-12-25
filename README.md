@@ -387,18 +387,24 @@ not remove what an earlier run wrote, which is why a fresh output directory
 matters. A symbolic link at the path of an output file is replaced by the
 file, not written through.
 
-YAML reads some values as types that JSON does not have. Where such a value
-is recorded, it is recorded as text:
+Manifests are read the way Kubernetes reads them where YAML 1.1 differs. An
+unquoted date or timestamp such as `2001-01-01`, a number in base 60 such as
+`12:30`, and a bare `=` are text, exactly as written. A resource can therefore
+be named like a date, and a label value written with or without quotes is the
+same value.
 
-- In the rules of a Role or ClusterRole, an unquoted date becomes its ISO
-  form, a number that is not finite becomes `nan`, `inf`, or `-inf`, and a
-  `!!set` becomes a mapping of its members. A rule changed this way may not
-  be one that Kubernetes accepts, in which case it is not compared grant by
-  grant.
+YAML still reads some values as types that JSON does not have. Where such a
+value is recorded, it is recorded as text:
+
+- In the rules of a Role or ClusterRole, a value tagged `!!timestamp` becomes
+  its ISO form, a number that is not finite becomes `nan`, `inf`, or `-inf`,
+  and a `!!set` becomes a mapping of its members. A rule changed this way may
+  not be one that Kubernetes accepts, in which case it is not compared grant
+  by grant.
 - An Ingress host, a service account name, a binding subject, or a role
-  reference that YAML reads as a number, a boolean, or a date is recorded as
-  the text in its node ID. One that is a list or a mapping is rejected as an
-  invalid manifest.
+  reference that YAML reads as a number or a boolean is recorded as the text
+  in its node ID. One that is a list or a mapping is rejected as an invalid
+  manifest.
 
 `--ref` and `pr-diff` read the files of the selected commit directly from the Git
 object database. The snapshot is the committed content: `.gitattributes`
@@ -692,11 +698,9 @@ not as proof that nothing was exposed.
 
 Detection:
 
-- An unquoted date or timestamp in a manifest is read as a date, where
-  Kubernetes reads text. A resource whose name or namespace is one is
-  rejected as invalid, and a timestamp in recorded rules is spelled in ISO
-  form with an offset, not as written
-  ([#33](https://github.com/will-bates11/BoundaryDiff/issues/33)).
+- A few unquoted values that Kubernetes reads as a boolean or a number are
+  read as text: `y` and `n`, and numbers written like `0o10`, `08`, or `1e3`
+  ([#35](https://github.com/will-bates11/BoundaryDiff/issues/35)).
 - Only a Role, a ClusterRole, and an IAM role or policy are scored by whether
   a change widens or narrows what they grant. Narrowing any other modified
   node, such as closing a security group, is scored like widening it.

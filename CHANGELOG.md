@@ -7,6 +7,19 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A manifest value that Kubernetes reads as text is read as the same text
+  ([#33](https://github.com/will-bates11/BoundaryDiff/issues/33)). An
+  unquoted date or timestamp, and a number in base 60 such as `12:30`, were
+  read as a date or a number. A resource whose name or namespace was one was
+  rejected as an invalid resource, a timestamp in recorded Role rules was
+  written in another spelling than the manifest has, and a NetworkPolicy
+  selector did not match a label that was written with quotes on one side
+  only. An unquoted `=` ended the scan of its file as invalid YAML. Compared
+  with an artifact from 0.10.0, a Role or ClusterRole whose rules hold an
+  unquoted timestamp is reported once as modified.
+
 ## 0.10.0 - 2026-12-25
 
 ### Added

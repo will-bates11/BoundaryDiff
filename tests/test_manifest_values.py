@@ -51,6 +51,46 @@ roleRef: {{kind: Role, name: {role}}}
 """
 
 
+NAMED_ROLE = """\
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {{name: reader, namespace: default}}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames:
+      - {value}
+    verbs: [get]
+"""
+SERVICE_ACCOUNT = """\
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {name}
+  namespace: {namespace}
+"""
+SELECTED = """\
+apiVersion: apps/v1
+kind: Deployment
+metadata: {{name: web, namespace: default}}
+spec:
+  template:
+    metadata:
+      labels:
+        release: {label}
+    spec: {{containers: [{{name: c, image: nginx}}]}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {{name: deny, namespace: default}}
+spec:
+  podSelector:
+    matchLabels:
+      release: {selector}
+  policyTypes: [Ingress]
+"""
+
+
 def _strict(text):
     def reject(constant):
         raise ValueError(f"{constant} is not JSON")
@@ -96,7 +136,127 @@ def test_timestamp_in_role_rules_is_recorded_as_text(tmp_path):
         ROLE.format(resources="[configmaps]", verbs="[2001-01-01T10:20:30Z]"),
     )
 
-    assert _rules(nodes)[0]["verbs"] == ["2001-01-01T10:20:30+00:00"]
+    assert _rules(nodes)[0]["verbs"] == ["2001-01-01T10:20:30Z"]
+
+
+# Kubernetes reads each of these as text. YAML 1.1 reads a timestamp, a
+# number in base 60, and a value that PyYAML cannot construct at all.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2001-01-01",
+        "2001-1-1",
+        "2001-01-01T10:20:30Z",
+        "2001-01-01T10:20:30",
+        "2001-01-01 10:20:30",
+        "2001-01-01t10:20:30.5+02:00",
+        "12:30",
+        "1:30:00",
+        "-1:30",
+        "+1:5",
+        "190:20:30.15",
+        "=",
+    ],
+)
+def test_value_that_kubernetes_reads_as_text_is_recorded_as_written(tmp_path, value):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value=value))
+
+    assert _rules(nodes)[0]["resourceNames"] == [value]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("yes", True),
+        ("Off", False),
+        ("true", True),
+        ("~", None),
+        ("null", None),
+        ("7", 7),
+        ("-7", -7),
+        ("010", 8),
+        ("0x1F", 31),
+        ("0b101", 5),
+        ("1_000", 1000),
+        ("1.5", 1.5),
+        (".5", 0.5),
+        ("1.5e+3", 1500.0),
+        ("685_230.15", 685230.15),
+    ],
+)
+def test_value_that_kubernetes_reads_as_another_type_is_not_text(
+    tmp_path, value, expected
+):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value=value))
+
+    recorded = _rules(nodes)[0]["resourceNames"]
+    assert recorded == [expected]
+    assert type(recorded[0]) is type(expected)
+
+
+def test_value_tagged_as_a_timestamp_is_recorded_in_iso_form(tmp_path):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value="!!timestamp 2001-01-01T10:20:30Z"))
+
+    assert _rules(nodes)[0]["resourceNames"] == ["2001-01-01T10:20:30+00:00"]
+
+
+@pytest.mark.parametrize(
+    "name,namespace",
+    [
+        ("2001-01-01", "default"),
+        ("app", "2001-01-01"),
+        ("2001-01-01", "2002-02-02"),
+        ("12:30", "default"),
+    ],
+    ids=["name", "namespace", "both", "base 60 name"],
+)
+def test_resource_named_like_a_date_is_scanned(tmp_path, name, namespace):
+    nodes = _scan(tmp_path, SERVICE_ACCOUNT.format(name=name, namespace=namespace))
+
+    assert nodes[f"identity:sa:{namespace}:{name}"]["name"] == name
+
+
+@pytest.mark.parametrize(
+    "label,selector",
+    [
+        ("2001-01-01", "2001-01-01"),
+        ('"2001-01-01"', "2001-01-01"),
+        ("2001-01-01", '"2001-01-01"'),
+        ("2001-01-01T10:20:30Z", "'2001-01-01T10:20:30Z'"),
+        ("12:30", '"12:30"'),
+    ],
+    ids=["both bare", "label quoted", "selector quoted", "timestamp", "base 60"],
+)
+def test_selector_written_like_a_date_matches_the_same_label(tmp_path, label, selector):
+    (tmp_path / "manifest.yaml").write_text(
+        SELECTED.format(label=label, selector=selector), encoding="utf-8"
+    )
+
+    graph = parse_k8s_manifests(str(tmp_path))
+
+    nodes = {node.id: node for node in graph.nodes}
+    assert nodes["workload:default:web"].metadata["network_isolation"] == {
+        "ingress": "isolated",
+        "egress": "unrestricted",
+    }
+
+
+def test_selector_written_like_a_date_does_not_match_another_spelling(tmp_path):
+    (tmp_path / "manifest.yaml").write_text(
+        SELECTED.format(
+            label="2001-01-01T10:20:30Z", selector="2001-01-01T10:20:30+00:00"
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.warns(UserWarning, match="matched no modeled workloads"):
+        graph = parse_k8s_manifests(str(tmp_path))
+
+    nodes = {node.id: node for node in graph.nodes}
+    assert nodes["workload:default:web"].metadata["network_isolation"] == {
+        "ingress": "unrestricted",
+        "egress": "unrestricted",
+    }
 
 
 def test_set_in_role_rules_is_recorded_as_a_mapping(tmp_path):

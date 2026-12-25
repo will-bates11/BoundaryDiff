@@ -17,6 +17,7 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import (
     Workload,
     isolation_states,
@@ -217,7 +218,7 @@ def _parse_k8s_manifests(
         manifests = source_files(path, suffixes)
     for file_path, source in manifests:
         try:
-            docs = list(yaml.safe_load_all(source))
+            docs = list(yaml.load_all(source, Loader=ManifestLoader))
         except yaml.YAMLError as exc:
             mark = getattr(exc, "problem_mark", None)
             line = f":{mark.line + 1}" if mark is not None else ""
