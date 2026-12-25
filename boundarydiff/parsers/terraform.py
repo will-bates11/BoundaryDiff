@@ -25,6 +25,13 @@ from boundarydiff.parsers.iam_policy import (
 )
 from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.source import source_files, source_names
+from boundarydiff.parsers.terraform_datastores import (
+    DATASTORE_TYPES,
+    GROUP_NAMES_ARGUMENT,
+    declared_public_access,
+    membership_edge,
+    public_access_edge,
+)
 from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
 
 HCL_OPTIONS = SerializationOptions(
@@ -369,6 +376,7 @@ def _parse_module(
 
     # Secondary processing structures
     sg_rules: List[Dict[str, Any]] = []
+    datastores: List[Dict[str, Any]] = []
     workload_role_refs: List[Dict[str, Any]] = []
     iam_role_policy_attachments: List[Dict[str, Any]] = []
     iam_inline_policies: List[Dict[str, Any]] = []
@@ -571,6 +579,24 @@ def _parse_module(
                                 )
                             )
 
+                        elif resource_type in DATASTORE_TYPES:
+                            node_id = (
+                                f"datastore:{resource_type}:{qualified(resource_name)}"
+                            )
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.DATASTORE, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            datastores.append(
+                                {
+                                    "node_id": node_id,
+                                    "type": resource_type,
+                                    "resource": resource,
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                }
+                            )
+
                         elif resource_type == "aws_iam_role":
                             node_id = f"identity:iam_role:{qualified(resource_name)}"
                             _add_node(
@@ -740,6 +766,63 @@ def _parse_module(
         return ""
 
     edges.extend(security_group_edges(sg_rules, nodes_by_id, resolve_sg_node, gaps))
+
+    def declared(ref_value: Any, resource_type: str) -> str:
+        """Node ID of the declared resource of a type that a value refers to."""
+        reference = (
+            REFERENCE.fullmatch(ref_value.strip())
+            if isinstance(ref_value, str)
+            else None
+        )
+        if reference is None or reference.group(1) != resource_type:
+            return ""
+        return resource_map.get(f"{resource_type}.{reference.group(2)}", "")
+
+    for datastore in datastores:
+        kind = DATASTORE_TYPES[datastore["type"]]
+        resource = datastore["resource"]
+        evidence = [
+            Evidence(file=datastore["file"], resource_name=datastore["resource_name"])
+        ]
+        refs = _as_list(resource.get(kind.groups)) if kind.groups else []
+        groups = [declared(ref, "aws_security_group") for ref in refs]
+        edges.extend(
+            membership_edge(group, datastore["node_id"], evidence)
+            for group in dict.fromkeys(filter(None, groups))
+        )
+        if not all(groups) or (kind.group_names and resource.get(GROUP_NAMES_ARGUMENT)):
+            # Without the group, a rule into it is not seen as a path to the
+            # datastore, and that must not pass as complete.
+            record_gap(
+                datastore,
+                "terraform.datastore_security_group_unresolved",
+                "A security group of this datastore is not declared in the "
+                "scanned source, so rules into it are not related to the "
+                "datastore",
+            )
+        if not kind.public:
+            continue
+        subnet_group = resource.get("db_subnet_group_name")
+        state, detail = declared_public_access(
+            datastore["type"],
+            resource,
+            # A reference to a subnet group resource is taken as one of the
+            # stack's own, whether or not it is declared in this directory.
+            isinstance(subnet_group, str)
+            and (match := REFERENCE.fullmatch(subnet_group.strip())) is not None
+            and match.group(1) == "aws_db_subnet_group",
+        )
+        if state is None:
+            continue
+        if state == ExposureState.UNKNOWN:
+            record_gap(
+                datastore, "terraform.datastore_public_access_unresolved", detail
+            )
+        edges.append(
+            public_access_edge(
+                datastore["node_id"], state, detail, evidence, nodes_by_id
+            )
+        )
 
     # Process workload -> IAM role assumptions
     for binding in workload_role_refs:

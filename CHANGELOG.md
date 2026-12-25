@@ -7,6 +7,31 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- Terraform datastores are `datastore` nodes, in source mode and with
+  `--terraform-plan`
+  ([#27](https://github.com/will-bates11/BoundaryDiff/issues/27)):
+  `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
+  `aws_redshift_cluster`, `aws_elasticache_cluster`, and
+  `aws_elasticache_replication_group`. They were not part of the graph, and
+  the first, second, and fourth were `terraform.resource_type_unmodeled`
+  coverage gaps.
+  - A datastore is related to each security group it is in, and a
+    relationship into such a group carries `sensitive_destination`. A rule
+    from another group into it scores 8 (high) where it scored 5 (medium),
+    and a datastore that joins a group is a high finding (score 7).
+  - `publicly_accessible = true` is a relationship from `endpoint:public`
+    with public exposure, a critical finding that `no_new_public_ingress`
+    blocks. A value that cannot be read, and an unset value on an
+    `aws_redshift_cluster`, is unknown exposure, which the rule blocks by
+    default.
+  - New coverage gaps: `terraform.datastore_security_group_unresolved` and
+    `terraform.datastore_public_access_unresolved`.
+  - A scan path with one of these resources gains nodes and relationships,
+    and can lose or gain coverage gaps, so regenerate both sides of a
+    comparison.
+
 ## 0.14.0 - 2026-12-25
 
 ### Added

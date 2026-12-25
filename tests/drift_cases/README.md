@@ -46,8 +46,15 @@ public ingress and any added medium-or-higher risk finding.
   unauthenticated users.
 - `harmless-move` renames the manifest containing a Deployment and Service.
   Relative evidence changes, while the graph's semantic diff stays empty.
-- `unmodeled-resource` makes a database publicly accessible. The resource type
-  is not evaluated, so no relationship is inferred and the coverage gap blocks.
+- `unmodeled-resource` makes a Classic Load Balancer internet-facing. The
+  resource type is not evaluated, so no relationship is inferred and the
+  coverage gap blocks.
+- `datastore-public` makes a database publicly accessible. The database is a
+  datastore node, the change adds a public relationship to it, and the change
+  blocks.
+- `datastore-rule` adds a rule from the `app` security group into the group
+  that a database is in. The rule is a path to a datastore, a high finding,
+  and blocks.
 - `unresolved-reference` keeps the same unresolved Terraform rule on both
   sides. No relationship is inferred, and missing coverage still blocks the gate.
 - `unresolved-role` attaches the AWS managed administrator policy to a role

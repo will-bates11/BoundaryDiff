@@ -187,6 +187,26 @@
     "exit": 1,
     "decision": "rule require_complete_coverage"
   },
+  "datastore-public": {
+    "added_nodes": ["endpoint:public"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["endpoint:public", "datastore:aws_db_instance:db", "crosses_boundary"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
+  "datastore-rule": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [["boundary:app", "boundary:ledger", "crosses_boundary"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "unresolved-reference": {
     "added_nodes": [],
     "removed_nodes": [],

@@ -30,6 +30,10 @@ rules may change before 1.0.
     arguments of `aws_iam_role`
   - `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
+  - `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
+    `aws_redshift_cluster`, `aws_elasticache_cluster`,
+    `aws_elasticache_replication_group`, typed as datastores, with the
+    security groups they are in and their `publicly_accessible` argument
   - IAM policy documents written as JSON, `jsonencode`, or an
     `aws_iam_policy_document` data source, classified for broad grants and
     recorded statement by statement
@@ -355,7 +359,8 @@ that no relationship gives exposure evidence for is public by the same three
 IDs only.
 
 A destination is sensitive when its node type is `datastore`, in the head or
-in the base side of a node that the change modifies, or when its name
+in the base side of a node that the change modifies, when it is a security
+group that a datastore is in, or when its name
 matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
 `mysql`, `mongo`, `mongodb`, `sql`, `s3`, `bucket`, `secret`, `secrets`, or
 `kms`.
@@ -372,7 +377,58 @@ so `registry.example.com/bitnami/postgresql:16` is a datastore and
 `postgres-exporter` is not. A Service whose selector matches the pod labels of
 such a Deployment in the same namespace is a datastore as well. The node ID
 keeps its `workload:` prefix, and the type is recorded in `boundaries.json`.
-No Terraform resource is typed as a datastore.
+
+These Terraform resource types are `datastore` nodes, in source mode and with
+`--terraform-plan`. The node ID carries the type, as in
+`datastore:aws_db_instance:ledger`:
+
+| Type | Security groups | Public access |
+| --- | --- | --- |
+| `aws_db_instance` | `vpc_security_group_ids` | `publicly_accessible`, false when unset |
+| `aws_rds_cluster` | `vpc_security_group_ids` | `publicly_accessible`, see below |
+| `aws_rds_cluster_instance` | those of its cluster, which is its own node | `publicly_accessible`, false when unset |
+| `aws_redshift_cluster` | `vpc_security_group_ids` | `publicly_accessible`, unknown when unset |
+| `aws_elasticache_cluster` | `security_group_ids` | none |
+| `aws_elasticache_replication_group` | `security_group_ids` | none |
+
+- **Security groups.** A datastore is related to each security group it is
+  in, from the group to the datastore, as `crosses_boundary` with the reason
+  `Datastore is in security group`. The group decides what reaches the
+  datastore, so a relationship into the group carries
+  `sensitive_destination`: a rule from another group into it scores 8 (high)
+  where it scores 5 into a group without a datastore. A datastore that joins
+  a group is itself a high finding (7), because everything that the group
+  admits now reaches it. A change that takes the datastore out of the group
+  ends this, also for a rule that the same change adds.
+- **A group that does not resolve.** In source mode a group resolves when it
+  is a reference to an `aws_security_group` of the same directory, and with a
+  plan when its ID is that of a group in the plan. Any other entry, and
+  `security_group_names` on a replication group, is a
+  `terraform.datastore_security_group_unresolved` coverage gap. A datastore
+  that names no group is in the default security group of its VPC, which is
+  outside the scan: it gets no relationship and no gap
+  ([#40](https://github.com/will-bates11/BoundaryDiff/issues/40)).
+- **Public access.** `publicly_accessible = true` adds a relationship from
+  `endpoint:public` to the datastore with public exposure, a critical finding
+  (10) that `no_new_public_ingress` blocks. A value that is not a literal
+  boolean is unknown exposure and a
+  `terraform.datastore_public_access_unresolved` gap. So is an unset value on
+  an `aws_redshift_cluster`, whose provider default was true before version 6
+  and is false from it. With a plan, the planned value decides, and one that
+  is unknown, absent, or not boolean is unknown exposure with a
+  `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
+- **`aws_rds_cluster`.** An Aurora cluster (an `engine` that starts with
+  `aurora`) has no public access of its own, and its instances decide. Any
+  other cluster is a Multi-AZ DB cluster, which the provider makes public by
+  default unless `db_subnet_group_name` names a subnet group other than
+  `default`. An unset `publicly_accessible` follows that rule, and is unknown
+  exposure with a gap when the engine or the subnet group name is not a
+  literal. A reference to an `aws_db_subnet_group` resource counts as a group
+  other than `default`.
+
+Datastores that are reached through IAM alone, such as S3 buckets and
+DynamoDB tables, and the other types listed in
+[#40](https://github.com/will-bates11/BoundaryDiff/issues/40), are not typed.
 
 The image list cannot know every datastore, so a Deployment or a Service can
 declare what it is with an annotation in its own `metadata`:
@@ -480,7 +536,8 @@ boundarydiff scan --rendered-kubernetes rendered.yaml --rendered-by helm --out m
 The Terraform input must be a `terraform show -json` plan of format 1.x with
 `planned_values.root_module` and `resource_changes`. It uses post-change values.
 The resolved network scope covers AWS security groups, inline rules, standalone
-ingress and egress rules, world CIDRs, and load-balancer scheme. Provider security
+ingress and egress rules, world CIDRs, load-balancer scheme, and the
+[datastore types](#datastores) with their security groups and public access. Provider security
 group IDs can establish relationships within the supplied plan, including child
 modules. IAM and other unsupported workload contexts, unknown or sensitive modeled
 values, and references outside the supplied plan produce coverage diagnostics.
@@ -572,7 +629,9 @@ relative to the scan path, and its label. `aws_security_group.web` is
   to another directory is a removal and an addition.
 - Both sides of a comparison have to be scanned with the same path.
 
-A load balancer ID carries its resource type, as in `endpoint:aws_lb:web`, which
+A datastore ID carries its resource type, as in
+`datastore:aws_db_instance:ledger`. A load balancer ID carries its resource
+type as well, as in `endpoint:aws_lb:web`, which
 keeps it apart from two reserved nodes: `endpoint:public`, which stands for the
 internet, and `endpoint:private`, which stands for the private network around
 a cluster or a load balancer. An inline role policy is identified by its
@@ -792,7 +851,8 @@ nothing:
   there.
 
 Security-group references that do not resolve are reported with the
-`terraform.security_group_*_unresolved` codes.
+`terraform.security_group_*_unresolved` codes, and those of a datastore with
+`terraform.datastore_security_group_unresolved`; see [Datastores](#datastores).
 
 ### Terraform resource types
 
@@ -800,7 +860,8 @@ Source mode evaluates exactly the resource types listed under
 [Current Scope](#current-scope), and reads `aws_iam_policy_document` data
 sources. With `--terraform-plan` the evaluated types are `aws_security_group`,
 `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`,
-`aws_vpc_security_group_egress_rule`, `aws_lb`, and `aws_alb`. A managed
+`aws_vpc_security_group_egress_rule`, `aws_lb`, `aws_alb`, and the
+[datastore types](#datastores). A managed
 resource of any other type adds nothing to the graph. What it does to coverage
 depends on the type:
 
@@ -808,8 +869,8 @@ depends on the type:
   `terraform.resource_type_unmodeled`, and the scan is incomplete.
   - For AWS this is a maintained list: other IAM resources, network ACLs,
     default security groups, classic load balancers, API Gateway, Lambda
-    function URLs and permissions, CloudFront distributions, RDS, Redshift, and
-    OpenSearch, EKS clusters, node groups, and access entries, launch
+    function URLs and permissions, CloudFront distributions, OpenSearch and
+    Elasticsearch domains, EKS clusters, node groups, and access entries, launch
     templates, and the resource policies of S3, KMS, SQS, SNS, ECR, and Secrets
     Manager.
   - No type of another provider is evaluated. Every type of the `kubernetes`,
@@ -898,11 +959,15 @@ Detection:
 - A sensitive destination is still read from a name when the node is not a
   datastore, so a workload named `orders-db` is one whatever it runs. See
   [Name matching](#name-matching).
-- Datastores are recognized only as Kubernetes Deployments that run a known
+- Kubernetes datastores are recognized only as Deployments that run a known
   image or declare it with the `boundarydiff/datastore` annotation, and the
-  Services in front of them. Terraform datastores such as `aws_db_instance`
-  and `aws_s3_bucket`, and StatefulSets, are not typed
-  ([#27](https://github.com/will-bates11/BoundaryDiff/issues/27)).
+  Services in front of them. A StatefulSet is not modeled
+  ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
+- Terraform datastores are typed only for the types listed under
+  [Datastores](#datastores). OpenSearch, DocumentDB, Neptune, and MemoryDB,
+  and datastores that are reached through IAM alone, such as S3 buckets and
+  DynamoDB tables, are not typed
+  ([#40](https://github.com/will-bates11/BoundaryDiff/issues/40)).
 
 Coverage and identity:
 

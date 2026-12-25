@@ -229,11 +229,38 @@ def matches_marker(identifier: str, markers: Iterable[str]) -> bool:
     return False
 
 
+def datastore_boundaries(
+    node_lookup: Dict[str, Node], edges: Iterable[Edge]
+) -> frozenset[str]:
+    """Boundaries that a datastore is in, such as its security groups.
+
+    A boundary decides what reaches its members, so a relationship into one
+    is a path to the datastore inside it. Only a boundary counts: a workload
+    or an endpoint with a relationship to a datastore is a caller of it.
+    """
+
+    def typed(node_id: str, node_type: NodeType) -> bool:
+        node = node_lookup.get(node_id)
+        return node is not None and node.type == node_type
+
+    return frozenset(
+        edge.from_node
+        for edge in edges
+        if edge.type == EdgeType.CROSSES_BOUNDARY
+        and edge.exposure is None
+        and typed(edge.from_node, NodeType.BOUNDARY)
+        and typed(edge.to_node, NodeType.DATASTORE)
+    )
+
+
 def _is_sensitive_destination(
     node_id: str,
     node_lookup: Dict[str, Node],
     previous_nodes: Dict[str, Node] | None = None,
+    boundaries: frozenset[str] = frozenset(),
 ) -> bool:
+    if node_id in boundaries:
+        return True
     # What the base called a datastore stays one for the change that retypes
     # it, so a change cannot lower the score of a call that it adds.
     for nodes in (node_lookup, previous_nodes or {}):
@@ -248,11 +275,13 @@ def score_edge(
     node_lookup: Dict[str, Node],
     reach: Reach | None = None,
     previous_nodes: Dict[str, Node] | None = None,
+    boundaries: frozenset[str] = frozenset(),
 ) -> Tuple[int, List[str]]:
     """Score a relationship. reach is what graph_reach read from its graph.
 
     previous_nodes holds the base side of the nodes that the change removes
-    or modifies.
+    or modifies, and boundaries is what datastore_boundaries read from the
+    head graph.
     """
     score = EDGE_BASE_SCORE.get(edge.type, 1)
     signals: List[str] = [f"edge_type={edge.type.value}"]
@@ -275,7 +304,7 @@ def score_edge(
             signals.append("privileged_identity")
             signals.extend(f"identity_privilege={flag}" for flag in held)
 
-    if _is_sensitive_destination(edge.to_node, node_lookup, previous_nodes):
+    if _is_sensitive_destination(edge.to_node, node_lookup, previous_nodes, boundaries):
         score += 3
         signals.append("sensitive_destination")
 
@@ -604,6 +633,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     previous_nodes = {node.id: node for node in diff.removed_nodes}
     added_ids = {node.id for node in diff.added_nodes}
     reach = graph_reach(node_lookup, head_edges)
+    boundaries = datastore_boundaries(node_lookup, head_edges)
     # The base graph is the head graph with the change undone.
     base_nodes = {
         node_id: node
@@ -626,7 +656,9 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     added_pairs = Counter(map(pair, diff.added_edges))
 
     for edge in diff.added_edges:
-        score, signals = score_edge(edge, node_lookup, reach, previous_nodes)
+        score, signals = score_edge(
+            edge, node_lookup, reach, previous_nodes, boundaries
+        )
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
         findings.append(
             {

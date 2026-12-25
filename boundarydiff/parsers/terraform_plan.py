@@ -3,13 +3,29 @@ from pathlib import Path
 
 from boundarydiff.diff.diff import edge_key
 from boundarydiff.model.artifacts import load_object
-from boundarydiff.model.boundary import BoundaryGraph, Edge, Evidence, Node, NodeType
+from boundarydiff.model.boundary import (
+    BoundaryGraph,
+    Edge,
+    Evidence,
+    ExposureState,
+    Node,
+    NodeType,
+)
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.terraform import (
     LOAD_BALANCER_TYPES,
     load_balancer_edge,
     load_balancer_scheme,
     security_group_edges,
+)
+from boundarydiff.parsers.terraform_datastores import (
+    DATASTORE_TYPES,
+    GROUP_NAMES_ARGUMENT,
+    PUBLIC_ARGUMENT,
+    PUBLIC_BASIS,
+    is_aurora,
+    membership_edge,
+    public_access_edge,
 )
 from boundarydiff.parsers.terraform_types import PLAN_TYPES, access_relevant
 
@@ -128,6 +144,8 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
     ids: dict[str, set[str]] = {}
     rules: list[dict] = []
     lb_edges: list[Edge] = []
+    # (node ID, address, evidence, provider IDs of its security groups)
+    memberships: list[tuple[str, str, list[Evidence], list[str]]] = []
     unmodeled = 0
     if data.get("complete") is False or data.get("deferred_changes"):
         gaps.append(
@@ -280,6 +298,50 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                 node_id, NodeType.ENDPOINT, label, {"declared_scheme": scheme}, evidence
             )
             lb_edges.append(load_balancer_edge(node_id, scheme, evidence, nodes))
+        elif resource_type in DATASTORE_TYPES:
+            kind = DATASTORE_TYPES[resource_type]
+            node_id = f"datastore:{resource_type}:{label}"
+            nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
+            group_ids = available(kind.groups) if kind.groups else None
+            if group_ids is not None and not _string_list(group_ids):
+                record_gap(
+                    address,
+                    "terraform.plan_value_unmodeled",
+                    f"Planned field {kind.groups} is not a list of IDs",
+                )
+                group_ids = None
+            if kind.group_names and values.get(GROUP_NAMES_ARGUMENT):
+                # A name matches no group of the plan, which has only IDs.
+                group_ids = [*(group_ids or []), ""]
+            if group_ids:
+                memberships.append((node_id, address, evidence, group_ids))
+            if not kind.public:
+                continue
+            # An Aurora cluster has no public access of its own, and a plan
+            # leaves the field unknown or unset for one.
+            aurora = is_aurora(available("engine", diagnostic=False))
+            public = available(PUBLIC_ARGUMENT, diagnostic=not aurora)
+            if public is False or (aurora and public is None):
+                continue
+            if public is not True and public is not None:
+                record_gap(
+                    address,
+                    "terraform.plan_value_unmodeled",
+                    "Datastore publicly_accessible field is not boolean",
+                )
+            elif public is None and not any(
+                _field_marked(mask, PUBLIC_ARGUMENT) for mask in masks
+            ):
+                # A masked field was already reported by available().
+                record_gap(
+                    address,
+                    "terraform.plan_value_unavailable",
+                    "Planned field publicly_accessible is absent",
+                )
+            state = ExposureState.PUBLIC if public is True else ExposureState.UNKNOWN
+            lb_edges.append(
+                public_access_edge(node_id, state, PUBLIC_BASIS, evidence, nodes)
+            )
         else:
             rule = rule_values({key: available(key) for key in RULE_FIELDS})
             if (direction := RULE_TYPES[resource_type]) is not None:
@@ -291,6 +353,18 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         return next(iter(matches)) if len(matches) == 1 else ""
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
+    for node_id, address, evidence, group_ids in memberships:
+        groups = [resolve_group(group_id) for group_id in dict.fromkeys(group_ids)]
+        edges.extend(
+            membership_edge(group, node_id, evidence) for group in filter(None, groups)
+        )
+        if not all(groups):
+            record_gap(
+                address,
+                "terraform.datastore_security_group_unresolved",
+                "A security group of this datastore is not in the plan, so rules "
+                "into it are not related to the datastore",
+            )
     coverage = ScanCoverage.collect((path.name,), gaps, ("terraform-plan",), unmodeled)
     return BoundaryGraph(
         list(nodes.values()),

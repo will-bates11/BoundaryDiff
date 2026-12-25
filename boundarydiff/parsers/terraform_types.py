@@ -6,8 +6,11 @@ every repository incomplete, so a gap is recorded only for types that can
 grant access or expose an endpoint. The rest are counted.
 """
 
+from boundarydiff.parsers.terraform_datastores import DATASTORE_TYPES
+
 SOURCE_TYPES = frozenset(
     {
+        *DATASTORE_TYPES,
         "aws_alb",
         "aws_ecs_task_definition",
         "aws_iam_instance_profile",
@@ -24,6 +27,7 @@ SOURCE_TYPES = frozenset(
 )
 PLAN_TYPES = frozenset(
     {
+        *DATASTORE_TYPES,
         "aws_alb",
         "aws_lb",
         "aws_security_group",
@@ -40,14 +44,11 @@ AWS_ACCESS_TYPES = frozenset(
         "aws_default_security_group",
         # Endpoints that can be reachable from the internet.
         "aws_cloudfront_distribution",
-        "aws_db_instance",
         "aws_eks_cluster",
         "aws_elasticsearch_domain",
         "aws_elb",
         "aws_lambda_function_url",
         "aws_opensearch_domain",
-        "aws_rds_cluster",
-        "aws_redshift_cluster",
         # Grants on a resource.
         "aws_ecr_repository_policy",
         "aws_eks_access_entry",
