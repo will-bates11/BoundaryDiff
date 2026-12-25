@@ -17,6 +17,12 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.gateway_api import (
+    EXPOSURE_UNKNOWN,
+    GATEWAY_GROUP,
+    ROUTE_KINDS,
+    route_graph,
+)
 from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import (
     Workload,
@@ -187,10 +193,34 @@ THIRD_PARTY_WORKLOAD_KINDS = frozenset(
     {"CloneSet", "DeploymentConfig", "Rollout", "ScaledJob"}
 )
 
-# Knative names its workload kinds like built-in or generic ones, so they are
-# told apart by API group.
+# Knative names its kinds like built-in or generic ones, so they are told
+# apart by API group. A Route is its way in to a Service.
 KNATIVE_SERVING_GROUP = "serving.knative.dev"
-KNATIVE_SERVING_KINDS = frozenset({"Configuration", "Revision", "Service"})
+KNATIVE_SERVING_KINDS = frozenset({"Configuration", "Revision", "Route", "Service"})
+
+# Kinds of other projects that publish a Service and that the scan does not
+# read: Istio, Traefik, Contour, the NGINX and APISIX ingress controllers,
+# Emissary, the AWS Load Balancer Controller, and GKE. The second set has
+# names too general to match in any group.
+EXPOSURE_KINDS = frozenset(
+    {
+        "ApisixRoute",
+        "HTTPProxy",
+        "IngressRoute",
+        "IngressRouteTCP",
+        "IngressRouteUDP",
+        "MultiClusterIngress",
+        "TCPMapping",
+        "TargetGroupBinding",
+        "TransportServer",
+        "VirtualServer",
+        "VirtualService",
+    }
+)
+GROUPED_EXPOSURE_KINDS = {
+    "Mapping": frozenset({"getambassador.io"}),
+    "Route": frozenset({"route.openshift.io"}),
+}
 
 # Policies that decide which traffic a pod accepts and that the scan does not
 # evaluate. An AdminNetworkPolicy is decided before any NetworkPolicy, and the
@@ -221,7 +251,12 @@ _BATCH = frozenset({"batch"})
 _NETWORKING = frozenset({"networking.k8s.io"})
 _NETWORKING_OR_EXTENSIONS = frozenset({"networking.k8s.io", "extensions"})
 _RBAC = frozenset({"rbac.authorization.k8s.io"})
+_GATEWAY = frozenset({GATEWAY_GROUP})
 KIND_GROUPS: dict[str, frozenset[str]] = {
+    "Gateway": _GATEWAY,
+    "GRPCRoute": _GATEWAY,
+    "HTTPRoute": _GATEWAY,
+    "ReferenceGrant": _GATEWAY,
     "ClusterRole": _RBAC,
     "ClusterRoleBinding": _RBAC,
     "CronJob": _BATCH,
@@ -270,6 +305,8 @@ def _foreign_group(kind: Any, doc: dict) -> str | None:
     if group == KNATIVE_SERVING_GROUP and kind in KNATIVE_SERVING_KINDS:
         return group
     if kind in CLUSTER_POLICY_KINDS or kind in NAMESPACED_POLICY_KINDS:
+        return group
+    if kind in EXPOSURE_KINDS or group in GROUPED_EXPOSURE_KINDS.get(kind, ()):
         return group
     return None
 
@@ -416,6 +453,11 @@ def _parse_k8s_manifests(
 
     # Store resources for 2nd pass
     policies: List[Dict[str, Any]] = []
+    # Gateway API: Gateways by (namespace, name), routes, and the
+    # ReferenceGrants of each namespace.
+    gateways: dict[tuple[str, Any], dict] = {}
+    routes: List[Dict[str, Any]] = []
+    reference_grants: dict[str, list[dict]] = {}
     ingresses: List[Dict[str, Any]] = []
     pod_owners: List[Dict[str, Any]] = []
     role_bindings: List[Dict[str, Any]] = []
@@ -434,9 +476,7 @@ def _parse_k8s_manifests(
         # NetworkPolicy is left out: it is one of these only in another group.
         *CLUSTER_POLICY_KINDS,
         "CiliumNetworkPolicy",
-        "Gateway",
-        "GRPCRoute",
-        "HTTPRoute",
+        *EXPOSURE_KINDS,
         "List",
         "TCPRoute",
         "TLSRoute",
@@ -603,6 +643,27 @@ def _parse_k8s_manifests(
                             "namespace": namespace,
                         }
                     )
+
+                elif kind == "Gateway":
+                    gateways[(namespace, name)] = {
+                        "doc": doc,
+                        "file": str(file_path),
+                        "name": name,
+                    }
+
+                elif kind in ROUTE_KINDS:
+                    routes.append(
+                        {
+                            "doc": doc,
+                            "file": str(file_path),
+                            "kind": kind,
+                            "name": name,
+                            "namespace": namespace,
+                        }
+                    )
+
+                elif kind == "ReferenceGrant":
+                    reference_grants.setdefault(namespace, []).append(doc)
 
                 elif kind == "NetworkPolicy":
                     policies.append(
@@ -857,6 +918,35 @@ def _parse_k8s_manifests(
                         exposure=exposure,
                     )
                 )
+
+    # 2a. Gateway API routes
+    # In the order the routes name them, so that the gaps have one order.
+    attached_gateways: dict[tuple[str, Any], None] = {}
+    for route in routes:
+        current_file[0] = route["file"]
+        result = route_graph(route, gateways, reference_grants, find_service_node)
+        for host in result.hostnames:
+            _add_node(
+                nodes_by_id,
+                f"endpoint:{host}",
+                NodeType.ENDPOINT,
+                host,
+                evidence=Evidence(file=route["file"], resource_name=route["name"]),
+            )
+        edges.extend(result.edges)
+        gaps.extend(result.gaps)
+        attached_gateways.update(dict.fromkeys(result.gateways))
+    # A Gateway that no route attaches to serves nothing, so only one that is
+    # a way in is a gap.
+    for key in attached_gateways:
+        gaps.append(
+            CoverageGap(
+                "k8s.gateway_exposure_unknown",
+                gateways[key]["file"],
+                gateways[key]["name"],
+                EXPOSURE_UNKNOWN,
+            )
+        )
 
     # 2b. Workloads
     for deployment in pod_owners:

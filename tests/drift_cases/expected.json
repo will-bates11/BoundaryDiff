@@ -196,6 +196,17 @@
     "exit": 1,
     "decision": "rule require_complete_coverage"
   },
+  "gateway-route": {
+    "added_nodes": ["endpoint:admin.example.test"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["endpoint:admin.example.test", "workload:prod:admin", "calls"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": ["k8s.gateway_exposure_unknown"],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
   "unevaluated-policy": {
     "added_nodes": ["workload:prod:web"],
     "removed_nodes": ["workload:prod:web"],

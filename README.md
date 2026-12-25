@@ -13,6 +13,7 @@ rules may change before 1.0.
 
 - Kubernetes manifests (`.yaml`, `.yml`)
   - `Service`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
+  - Gateway API: `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`
   - `ServiceAccount`, `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`
   - Workloads: `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
     `ReplicationController`, `Job`, `CronJob`, and `Pod`
@@ -611,7 +612,7 @@ value is recorded, it is recorded as text:
   and a `!!set` becomes a mapping of its members. A rule changed this way may
   not be one that Kubernetes accepts, in which case it is not compared grant
   by grant.
-- An Ingress host, a service account name, a binding subject, or a role
+- An Ingress host, a route hostname, a service account name, a binding subject, or a role
   reference that YAML reads as a number or a boolean is recorded as the text
   in its node ID. One that is a list or a mapping is rejected as an invalid
   manifest.
@@ -661,7 +662,7 @@ A merge is never silent. The scan records a coverage gap, which
 
 | Code | Recorded when |
 | --- | --- |
-| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, two workloads of different kinds share a namespace and name, or an Ingress host is `public`, is `private`, or contains a colon. |
+| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, two workloads of different kinds share a namespace and name, or an Ingress host or a route hostname is `public`, is `private`, or contains a colon. |
 | `terraform.node_id_collision` | One directory declares a resource twice, for example in an override file, or two declarations otherwise produce one ID. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one ID, for example a namespace named `lambda`. |
 
@@ -730,7 +731,8 @@ Emitted ingress relationships can carry optional `exposure` with a `state` of
 `public`, `private` or `unknown` and a `basis` describing the declaration.
 For example, a world-CIDR ingress rule is public and an explicit internal scheme
 under a recognized AWS ALB Ingress class is private. A hostname or unrecognized
-controller leaves Ingress exposure unknown. A Terraform load balancer that is
+controller leaves Ingress exposure unknown, and the exposure of a Gateway API
+route is always unknown (see [Gateway API](#gateway-api)). A Terraform load balancer that is
 not internal is related to `endpoint:public` with public exposure, and an
 internal one to `endpoint:private` with private exposure. In source mode an
 unset `internal` argument is internet-facing, which is the provider default,
@@ -815,7 +817,8 @@ security-group, role, and policy references, unexpanded or unmodeled Terraform
 rules, unresolved load-balancer schemes, IAM policy documents that are not written out in the
 scanned source, Terraform resource types that are not evaluated, resources
 that share a node ID, unavailable Ingress evidence, unestablished Service
-exposure, and incomplete NetworkPolicy selectors. Each diagnostic has a
+and Gateway exposure, unconfirmed Gateway API references, and incomplete
+NetworkPolicy selectors. Each diagnostic has a
 stable code, source path, resource name, and message.
 
 - **Complete** means there are no known gaps in the modeled input.
@@ -882,13 +885,14 @@ A resource of a kind that grants access, exposes a Service, or runs pods and
 is not evaluated is a `k8s.resource_kind_unmodeled` coverage gap, and the
 scan is incomplete:
 
-- The Gateway API kinds `Gateway`, `HTTPRoute`, `GRPCRoute`, `TCPRoute`,
-  `TLSRoute`, and `UDPRoute`
-  ([#42](https://github.com/will-bates11/BoundaryDiff/issues/42)).
+- The Gateway API kinds `TCPRoute`, `TLSRoute`, and `UDPRoute`
+  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+- Kinds of other projects that publish a Service (see
+  [Exposure kinds of other projects](#exposure-kinds-of-other-projects)).
 - Workload kinds of other projects: an Argo `Rollout`, an OpenShift
   `DeploymentConfig`, an OpenKruise `CloneSet`, a KEDA `ScaledJob`, and the
-  `Service`, `Configuration`, and `Revision` of the `serving.knative.dev`
-  API group.
+  `Service`, `Configuration`, `Revision`, and `Route` of the
+  `serving.knative.dev` API group.
 - A `List`, whose items are not read.
 - Network policies of other kinds (see
   [Policies of other kinds](#policies-of-other-kinds)).
@@ -903,6 +907,7 @@ that shares its kind with a built-in one is not read as that one:
 | `batch` | `Job`, `CronJob` |
 | `networking.k8s.io` | `Ingress`, `IngressClass`, `NetworkPolicy` |
 | `rbac.authorization.k8s.io` | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding` |
+| `gateway.networking.k8s.io` | `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` |
 
 - Any version of the group is read. The legacy `extensions` group is read
   for the kinds it served: `Deployment`, `DaemonSet`, `ReplicaSet`,
@@ -913,10 +918,78 @@ that shares its kind with a built-in one is not read as that one:
   no node or relationship: a Calico `NetworkPolicy` isolates no workload, and
   a `Role` of an operator is not an RBAC Role.
 - A manifest without `apiVersion` is read as the built-in kind.
-- The kinds that are gaps by name, such as `HTTPRoute` or `Rollout`, are
+- The kinds that are gaps by name, such as `TCPRoute` or `Rollout`, are
   gaps in any group.
 
 A resource of any other kind is not read and leaves no gap.
+
+### Gateway API
+
+An `HTTPRoute` or a `GRPCRoute` is read like an Ingress rule:
+
+- **Endpoints.** Each hostname of the route is an `endpoint:<hostname>` node.
+  A route without hostnames takes those of the listeners of its Gateway, the
+  listener that `sectionName` names if it names one, and `*` where a listener
+  has no hostname.
+- **Calls.** Each `backendRefs` entry that names a Service is a `calls`
+  relationship from each endpoint to `workload:<namespace>:<service>`. So is
+  the backend of a `RequestMirror` filter, whose reason says `mirrored`.
+- **Reason.** The reason names the kind, the paths or gRPC methods of the
+  rule, the port, and the Gateway with its class, as in
+  `HTTPRoute ingress path /api (PathPrefix) to port 80; Gateway shop/edge class nginx`.
+  A route that moves to another Gateway, or a Gateway that changes its class,
+  therefore shows as the relationship removed and added.
+- **Parents.** A route is served by the Gateways in its `parentRefs`. A route
+  without one adds nothing. A route with several is a call through each.
+- **Exposure.** Whether an endpoint can be reached from the internet depends
+  on the controller behind the class of the Gateway, which the manifests do
+  not establish. The exposure of every call is `unknown`, and each Gateway
+  that a route attaches to is a coverage gap
+  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+  `no_new_public_ingress` blocks unknown exposure by default. A Gateway that
+  no route attaches to adds nothing.
+
+A reference that the scan cannot confirm is still a call, with a gap:
+
+| Code | Recorded when |
+| --- | --- |
+| `k8s.gateway_exposure_unknown` | A route attaches to the Gateway. Recorded once for the Gateway. |
+| `k8s.route_gateway_unresolved` | A parent Gateway is absent from the scan input. |
+| `k8s.route_service_unresolved` | A backend Service is absent from the scan input. |
+| `k8s.route_reference_not_granted` | A backend is in another namespace, and no `ReferenceGrant` in that namespace allows routes of this kind and namespace to use the Service. |
+| `k8s.route_backend_unmodeled` | A backend is not a Service of the core group, or has no name. No call is recorded. |
+| `k8s.route_parent_unmodeled` | A parent is not a Gateway, such as the Service parent of a mesh route. Nothing is recorded for that parent. |
+
+A route is taken as accepted by each Gateway it names. The namespaces and
+kinds a listener allows, and its hostname against those of the route, are
+not evaluated, so a route that its Gateway rejects is still an endpoint and
+a call
+([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+`GatewayClass` is not read.
+
+### Exposure kinds of other projects
+
+A resource of one of these kinds publishes a Service and is not read. It is a
+`k8s.resource_kind_unmodeled` gap that names its group, as in
+`Resource kind Route of route.openshift.io is not modeled`, and the scan is
+incomplete:
+
+| Project | Kinds |
+| --- | --- |
+| Istio | `VirtualService`, and `Gateway` of any group but `gateway.networking.k8s.io` |
+| OpenShift | `Route` of `route.openshift.io` |
+| Knative | `Route` of `serving.knative.dev` |
+| Traefik | `IngressRoute`, `IngressRouteTCP`, `IngressRouteUDP` |
+| Contour | `HTTPProxy` |
+| NGINX Ingress Controller | `VirtualServer`, `TransportServer` |
+| Emissary | `Mapping` of `getambassador.io`, `TCPMapping` |
+| APISIX | `ApisixRoute` |
+| AWS Load Balancer Controller | `TargetGroupBinding` |
+| GKE | `MultiClusterIngress` |
+
+A kind without a group in this table is matched by name in any group. `Route`
+and `Mapping` are too general for that and are matched in their group only,
+so one without `apiVersion` is not recognized.
 
 ### Policies of other kinds
 
@@ -1109,10 +1182,19 @@ Detection:
   `eks.amazonaws.com/role-arn` annotation, is not read, so a workload is not
   related to the role its pods can assume
   ([#44](https://github.com/will-bates11/BoundaryDiff/issues/44)).
-- Gateway API routes are coverage gaps, and exposure kinds of other projects,
-  such as an OpenShift `Route` or an Istio `VirtualService`, are not read and
-  leave no gap
-  ([#42](https://github.com/will-bates11/BoundaryDiff/issues/42)).
+- The exposure of a Gateway API route is always unknown, a route is taken as
+  accepted by each Gateway it names, and `TCPRoute`, `TLSRoute`, and
+  `UDPRoute` are coverage gaps
+  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+- Exposure kinds of other projects, such as an OpenShift `Route` or an Istio
+  `VirtualService`, are coverage gaps and are not evaluated. Only the kinds
+  listed under
+  [Exposure kinds of other projects](#exposure-kinds-of-other-projects) are
+  recognized.
+- The `network_exposure_rule` signal is decided from the words `ingress` and
+  `egress` in the reason of a relationship, so a name that holds one of them,
+  such as an environment variable `EGRESS_PROXY`, adds a point to a call
+  ([#47](https://github.com/will-bates11/BoundaryDiff/issues/47)).
 - A sensitive destination is still read from a name when the node is not a
   datastore, so a workload named `orders-db` is one whatever it runs. See
   [Name matching](#name-matching).

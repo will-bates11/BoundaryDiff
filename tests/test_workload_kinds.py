@@ -639,9 +639,7 @@ def test_api_version_that_is_not_text_is_not_knative(tmp_path, api):
     assert _types(graph) == {"workload:shop:ledger": NodeType.WORKLOAD}
 
 
-@pytest.mark.parametrize(
-    "kind", ["Gateway", "GRPCRoute", "HTTPRoute", "TCPRoute", "TLSRoute", "UDPRoute"]
-)
+@pytest.mark.parametrize("kind", ["TCPRoute", "TLSRoute", "UDPRoute"])
 def test_gateway_api_kinds_stay_gaps(tmp_path, kind):
     doc = {
         "apiVersion": "gateway.networking.k8s.io/v1",

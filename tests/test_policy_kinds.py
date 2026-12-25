@@ -286,7 +286,7 @@ def test_network_policy_of_a_built_in_group_is_evaluated(tmp_path, api):
         ("Role", "example.invalid/v1"),
         ("Service", "serving.knative.dev/v1"),
         ("Ingress", "example.invalid/v1"),
-        ("HTTPRoute", "gateway.networking.k8s.io/v1"),
+        ("TCPRoute", "gateway.networking.k8s.io/v1alpha2"),
         ("Rollout", "argoproj.io/v1alpha1"),
     ],
 )

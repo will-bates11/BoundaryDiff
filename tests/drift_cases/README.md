@@ -59,6 +59,11 @@ public ingress and any added medium-or-higher risk finding.
   kind has the name of the built-in one and belongs to another API group, so
   it is not read as a Kubernetes NetworkPolicy, no relationship or isolation
   is inferred, and the coverage gap blocks.
+- `gateway-route` adds an `HTTPRoute` that publishes the `admin` Service
+  under a new hostname through a Gateway. The route is an endpoint that calls
+  the Service. Its exposure is unknown, because the class of the Gateway does
+  not establish it, so the public ingress rule blocks it. Both sides are
+  incomplete for the same reason.
 - `unevaluated-policy` adds a `CiliumNetworkPolicy` that admits the internet
   to a namespace under a default-deny NetworkPolicy. Both sides already hold
   a Cilium policy for another namespace, so both are incomplete. The scan

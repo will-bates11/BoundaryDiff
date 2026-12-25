@@ -196,6 +196,17 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report
         assert "Passed." in report
+    if name == "gateway-route":
+        assert (
+            "rule `no_new_public_ingress`: Unknown ingress exposure: "
+            "endpoint:admin.example.test -&gt; workload:prod:admin "
+            "(Gateway class or address scope not established)"
+        ) in report
+        assert (
+            "HTTPRoute ingress path /console (PathPrefix) to port 8080; "
+            "Gateway prod/edge class nginx"
+        ) in report
+        assert "rule `require_complete_coverage`" in report
     if name == "unevaluated-policy":
         assert "rule `require_complete_coverage`" in report
         assert "Resource kind CiliumNetworkPolicy of cilium.io is not modeled" in report

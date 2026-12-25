@@ -7,6 +7,39 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- Gateway API routes are read like Ingress rules
+  ([#42](https://github.com/will-bates11/BoundaryDiff/issues/42)).
+  Each hostname of an `HTTPRoute` or `GRPCRoute` is an endpoint, and each
+  Service backend, including the backend of a `RequestMirror` filter, is a
+  `calls` relationship. `Gateway`, `HTTPRoute`, and `GRPCRoute` were coverage
+  gaps and added nothing to the graph.
+  - The exposure of a route is `unknown`, and each Gateway that a route
+    attaches to is a `k8s.gateway_exposure_unknown` gap, so
+    `no_new_public_ingress` blocks a new route by default.
+  - A parent Gateway or backend Service that the scan does not hold, and a
+    backend in another namespace without a `ReferenceGrant`, are gaps:
+    `k8s.route_gateway_unresolved`, `k8s.route_service_unresolved`,
+    `k8s.route_reference_not_granted`. A backend that is not a Service and a
+    parent that is not a Gateway are `k8s.route_backend_unmodeled` and
+    `k8s.route_parent_unmodeled`.
+  - A scan that holds Gateway API resources gains nodes and relationships
+    and has other gap codes, so regenerate both sides of a comparison.
+
+### Changed
+
+- Kinds of other projects that publish a Service are
+  `k8s.resource_kind_unmodeled` coverage gaps that name their group: an
+  OpenShift or Knative `Route`, an Istio `VirtualService`, a Traefik
+  `IngressRoute`, `IngressRouteTCP`, and `IngressRouteUDP`, a Contour
+  `HTTPProxy`, an NGINX `VirtualServer` and `TransportServer`, an Emissary
+  `Mapping` and `TCPMapping`, an `ApisixRoute`, a `TargetGroupBinding`, and
+  a `MultiClusterIngress`. Such a resource left no gap, so a scan that held
+  one was complete while a Service was published through it.
+- A `Gateway` of another API group, such as the Istio one, is a gap that
+  names its group instead of one by name.
+
 ## 0.18.0 - 2026-12-25
 
 ### Changed
