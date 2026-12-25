@@ -5,7 +5,12 @@ from typing import Any, Dict, List
 import yaml
 
 from boundarydiff.diff.diff import Diff
-from boundarydiff.diff.risk import SEVERITY_RANK, assess_diff_risk, compare_severity
+from boundarydiff.diff.risk import (
+    SEVERITY_RANK,
+    assess_diff_risk,
+    compare_severity,
+    matches_marker,
+)
 from boundarydiff.model.boundary import EdgeType, ExposureState
 
 EDGE_TYPES = {edge_type.value for edge_type in EdgeType}
@@ -94,11 +99,6 @@ def _list_setting(value: Any) -> List[str]:
     return value if isinstance(value, list) else [value]
 
 
-def _is_public_source(node_id: str, markers: List[str]) -> bool:
-    node_lower = node_id.lower()
-    return any(marker.lower() in node_lower for marker in markers)
-
-
 def _violation(
     rule: str,
     message: str,
@@ -178,7 +178,7 @@ def check_policy(
                             warnings.warn(message, stacklevel=2)
                     if state != ExposureState.PUBLIC:
                         continue
-                elif not _is_public_source(edge.from_node, markers):
+                elif not matches_marker(edge.from_node, markers):
                     continue
                 finding = risk_by_edge.get(
                     (edge.from_node, edge.to_node, edge.type.value, edge.reason), {}

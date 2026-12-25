@@ -68,6 +68,50 @@ def _add_node(
         nodes_by_id[node_id].evidence.append(evidence)
 
 
+# Images that run a datastore. Compared with the last path component of an
+# image reference, so the registry and organization do not matter and an
+# exporter, client or proxy image does not match.
+DATASTORE_IMAGES = frozenset(
+    {
+        "cassandra",
+        "clickhouse-server",
+        "cockroach",
+        "couchdb",
+        "elasticsearch",
+        "etcd",
+        "influxdb",
+        "keydb",
+        "mariadb",
+        "memcached",
+        "minio",
+        "mongo",
+        "mongodb",
+        "mysql",
+        "neo4j",
+        "opensearch",
+        "percona",
+        "postgis",
+        "postgres",
+        "postgresql",
+        "redis",
+        "scylla",
+        "timescaledb",
+        "valkey",
+    }
+)
+
+
+def _runs_datastore(containers: Any) -> bool:
+    for container in containers if isinstance(containers, list) else []:
+        image = container.get("image") if isinstance(container, dict) else None
+        if not isinstance(image, str):
+            continue
+        repository = image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+        if repository.strip().lower() in DATASTORE_IMAGES:
+            return True
+    return False
+
+
 CLUSTER_SCOPED_KINDS = {
     "ClusterRole",
     "ClusterRoleBinding",
@@ -102,6 +146,8 @@ def _parse_k8s_manifests(
     namespaces: dict[str, dict[str, str]] = {}
     ingress_controllers: dict[str, str] = {}
     service_ids = set()
+    service_selectors: list[tuple[str, str, dict]] = []
+    datastore_pods: list[tuple[str, dict]] = []
 
     # Store resources for 2nd pass
     policies: List[Dict[str, Any]] = []
@@ -199,6 +245,8 @@ def _parse_k8s_manifests(
                     selector = doc.get("spec", {}).get("selector", {})
                     if selector:
                         workloads.append(Workload(node_id, namespace, selector, False))
+                    if selector and isinstance(selector, dict):
+                        service_selectors.append((node_id, namespace, selector))
                     sources, exposed, unresolved = service_exposure(
                         doc, namespace, name, str(file_path)
                     )
@@ -227,6 +275,10 @@ def _parse_k8s_manifests(
                         Workload(node_id, namespace, selector, labels is not None)
                     )
                     pod_spec = template.get("spec", {})
+                    if _runs_datastore(pod_spec.get("containers")):
+                        nodes_by_id[node_id].type = NodeType.DATASTORE
+                        if isinstance(labels, dict):
+                            datastore_pods.append((namespace, labels))
                     deployments.append(
                         {
                             "id": node_id,
@@ -319,6 +371,16 @@ def _parse_k8s_manifests(
                     )
         except (AttributeError, TypeError, ValueError) as exc:
             raise ValueError(f"{file_path}: invalid Kubernetes resource shape") from exc
+
+    # A Service is the address of the pods it selects, so a call to a Service
+    # in front of a datastore reaches the datastore.
+    for node_id, namespace, selector in service_selectors:
+        if any(
+            namespace == pod_namespace
+            and all(labels.get(key) == value for key, value in selector.items())
+            for pod_namespace, labels in datastore_pods
+        ):
+            nodes_by_id[node_id].type = NodeType.DATASTORE
 
     def find_service_node(service_name: str, namespace: str) -> str:
         target_id = f"workload:{namespace}:{service_name}"

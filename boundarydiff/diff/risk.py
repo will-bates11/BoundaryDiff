@@ -1,5 +1,6 @@
+import re
 from dataclasses import asdict
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
 
 from boundarydiff.diff.diff import Diff
 from boundarydiff.model.boundary import (
@@ -33,14 +34,18 @@ SENSITIVE_MARKERS = (
     "redis",
     "rds",
     "postgres",
+    "postgresql",
     "mysql",
     "mongo",
+    "mongodb",
     "sql",
     "s3",
     "bucket",
     "secret",
+    "secrets",
     "kms",
 )
+WORD = re.compile(r"[a-z0-9]+")
 
 
 # Added to a workload's score when it loses NetworkPolicy isolation. Ingress
@@ -128,21 +133,33 @@ def severity_from_score(score: int) -> str:
     return "low"
 
 
-def _is_public_identifier(identifier: str) -> bool:
-    candidate = (identifier or "").lower()
-    return any(marker in candidate for marker in PUBLIC_MARKERS)
+def matches_marker(identifier: str, markers: Iterable[str]) -> bool:
+    """Whether the name at the end of a node ID carries one of the markers.
 
-
-def _is_sensitive_identifier(identifier: str) -> bool:
+    A marker of letters and digits has to be a whole word of the name, so
+    "db" matches orders-db and not feedback. Any other marker, such as a
+    CIDR, has to be the whole name. The Kubernetes namespace or Terraform
+    directory in front of the name says where a resource is declared, not
+    what it is, and is not matched.
+    """
     candidate = (identifier or "").lower()
-    return any(marker in candidate for marker in SENSITIVE_MARKERS)
+    name = candidate.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
+    words = set(WORD.findall(name))
+    for marker in markers:
+        marker = marker.strip().lower()
+        if WORD.fullmatch(marker):
+            if marker in words:
+                return True
+        elif candidate == marker or candidate.endswith((f":{marker}", f"/{marker}")):
+            return True
+    return False
 
 
 def _is_sensitive_destination(node_id: str, node_lookup: Dict[str, Node]) -> bool:
     node = node_lookup.get(node_id)
     if node and node.type == NodeType.DATASTORE:
         return True
-    return _is_sensitive_identifier(node_id)
+    return matches_marker(node_id, SENSITIVE_MARKERS)
 
 
 def score_edge(edge: Edge, node_lookup: Dict[str, Node]) -> Tuple[int, List[str]]:
@@ -153,7 +170,7 @@ def score_edge(edge: Edge, node_lookup: Dict[str, Node]) -> Tuple[int, List[str]
         signals.append(f"exposure={edge.exposure.state.value}")
         public_source = edge.exposure.state == ExposureState.PUBLIC
     else:
-        public_source = _is_public_identifier(edge.from_node)
+        public_source = matches_marker(edge.from_node, PUBLIC_MARKERS)
     if public_source:
         score += 4
         signals.append("public_source")
@@ -223,7 +240,8 @@ def score_node(
         public_endpoint = (
             ExposureState.PUBLIC in exposure_states
             if exposure_states
-            else _is_public_identifier(node.id) or _is_public_identifier(node.name)
+            else matches_marker(node.id, PUBLIC_MARKERS)
+            or matches_marker(node.name, PUBLIC_MARKERS)
         )
         if public_endpoint:
             score += 3
