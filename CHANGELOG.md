@@ -7,7 +7,7 @@ and such changes are called out below.
 
 ## Unreleased
 
-## 0.1.0 - 2026-12-24
+## 0.1.0 - 2026-12-25
 
 First tagged release.
 
