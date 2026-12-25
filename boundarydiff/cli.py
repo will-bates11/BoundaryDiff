@@ -1,8 +1,6 @@
 import json
 import os
-import shutil
 import subprocess
-import tarfile
 import tempfile
 from enum import Enum
 from pathlib import Path, PureWindowsPath
@@ -45,6 +43,8 @@ class OutputFormat(str, Enum):
     HTML = "html"
     ALL = "all"
 
+
+MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024
 
 app = typer.Typer()
 
@@ -109,32 +109,58 @@ def _resolve_first_ref(repo_path: str, candidates: List[str]) -> Optional[str]:
     return None
 
 
-def _write_git_archive(repo_path: str, commit: str, archive_path: Path) -> None:
-    limit = 128 * 1024 * 1024
-    size = 0
-    with (
-        subprocess.Popen(
-            ["git", "-C", repo_path, "archive", "--format=tar", commit],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        ) as proc,
-        archive_path.open("xb") as output,
-    ):
-        assert proc.stdout is not None
-        deadline = Timer(30, proc.kill)
-        deadline.start()
+def _snapshot_entries(repo_path: str, commit: str) -> List[Tuple[str, str]]:
+    """List the regular files of a commit as (object ID, relative path)."""
+    listing = subprocess.run(
+        [
+            "git",
+            "-C",
+            repo_path,
+            "ls-tree",
+            "-r",
+            "-z",
+            "--long",
+            "--full-tree",
+            commit,
+        ],
+        capture_output=True,
+        timeout=30,
+    )
+    if listing.returncode != 0:
+        raise RuntimeError("Git snapshot export failed")
+    entries = []
+    total = 0
+    for record in listing.stdout.split(b"\0"):
+        if not record:
+            continue
+        header, separator, raw_path = record.partition(b"\t")
+        fields = header.split()
+        if not separator or len(fields) != 4:
+            raise RuntimeError("Git snapshot listing is malformed")
+        mode, kind, object_id, size = (field.decode("ascii") for field in fields)
+        if kind == "commit":
+            # A submodule has no content in this repository to scan.
+            continue
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ValueError("Git snapshot contains an unsupported entry")
         try:
-            for block in iter(lambda: proc.stdout.read(1024 * 1024), b""):
-                size += len(block)
-                if size > limit:
-                    raise ValueError("Git snapshot exceeds 128 MiB")
-                output.write(block)
-            if proc.wait() != 0:
-                raise RuntimeError("Git snapshot export failed or timed out")
-        finally:
-            deadline.cancel()
-            if proc.poll() is None:
-                proc.kill()
+            name = raw_path.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Git snapshot contains an unsupported path") from exc
+        if any(
+            not part
+            or part.endswith((".", " "))
+            or ":" in part
+            or "\\" in part
+            or PureWindowsPath(part).is_reserved()
+            for part in name.split("/")
+        ):
+            raise ValueError("Git snapshot contains an unsupported path")
+        total += int(size)
+        if total > MAX_SNAPSHOT_BYTES:
+            raise ValueError("Git snapshot exceeds 128 MiB")
+        entries.append((object_id, name))
+    return entries
 
 
 def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
@@ -143,35 +169,46 @@ def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
     )
     if resolved.returncode != 0:
         raise RuntimeError("Cannot resolve Git ref to a commit")
-    with tempfile.TemporaryDirectory(prefix="boundarydiff-archive-") as temporary:
-        archive_path = Path(temporary) / "snapshot.tar"
-        _write_git_archive(repo_path, resolved.stdout.strip(), archive_path)
-        root = Path(destination)
-        with tarfile.open(archive_path, mode="r:") as archive:
-            for member in archive:
-                name = member.name.rstrip("/")
-                parts = name.split("/")
-                if any(
-                    not part
-                    or part.endswith((".", " "))
-                    or ":" in part
-                    or "\\" in part
-                    or PureWindowsPath(part).is_reserved()
-                    for part in parts
-                ) or not (member.isdir() or member.isfile()):
-                    raise ValueError(
-                        "Git snapshot contains an unsupported archive member"
-                    )
-                target = root.joinpath(*parts)
-                if member.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                source = archive.extractfile(member)
-                if source is None:
-                    raise ValueError("Cannot read Git snapshot member")
-                with source, target.open("xb") as output:
-                    shutil.copyfileobj(source, output)
+    entries = _snapshot_entries(repo_path, resolved.stdout.strip())
+    root = Path(destination)
+    # Blobs are read directly so the snapshot is exactly the committed content.
+    # git archive would apply the commit's own .gitattributes, and an
+    # export-ignore entry there could hide a changed file from the scan.
+    with tempfile.TemporaryFile() as requests:
+        requests.write("".join(f"{object_id}\n" for object_id, _ in entries).encode())
+        requests.seek(0)
+        with subprocess.Popen(
+            ["git", "-C", repo_path, "cat-file", "--batch"],
+            stdin=requests,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            assert proc.stdout is not None
+            deadline = Timer(60, proc.kill)
+            deadline.start()
+            try:
+                for object_id, name in entries:
+                    header = proc.stdout.readline().split()
+                    if len(header) != 3 or header[0].decode("ascii") != object_id:
+                        raise RuntimeError("Git snapshot export failed or timed out")
+                    remaining = int(header[2])
+                    target = root.joinpath(*name.split("/"))
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("xb") as output:
+                        while remaining:
+                            block = proc.stdout.read(min(remaining, 1024 * 1024))
+                            if not block:
+                                raise RuntimeError(
+                                    "Git snapshot export failed or timed out"
+                                )
+                            output.write(block)
+                            remaining -= len(block)
+                    if proc.stdout.read(1) != b"\n":
+                        raise RuntimeError("Git snapshot export failed or timed out")
+            finally:
+                deadline.cancel()
+                if proc.poll() is None:
+                    proc.kill()
 
 
 def _scan_graph(path: str, ref: Optional[str] = None) -> BoundaryGraph:
