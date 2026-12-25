@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-25
+
 ### Changed
 
 - Terraform node IDs changed, so regenerate both sides of a comparison with
