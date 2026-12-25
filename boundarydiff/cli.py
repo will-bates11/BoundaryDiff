@@ -104,6 +104,7 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
             (item for report in reports for item in report.inputs),
             [*(gap for report in reports for gap in report.gaps), *collisions],
             (origin for report in reports for origin in report.origins),
+            sum(report.unmodeled_resources for report in reports),
         )
         if len(reports) == len(graphs)
         else None

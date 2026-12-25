@@ -1,0 +1,545 @@
+"""Coverage says which Terraform resources were evaluated and which were not."""
+
+import json
+import textwrap
+
+import pytest
+from typer.testing import CliRunner
+
+from boundarydiff.cli import app
+from boundarydiff.model.artifacts import read_coverage
+from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.terraform import parse_terraform_files
+from boundarydiff.parsers.terraform_plan import parse_terraform_plan
+from boundarydiff.render.json import coverage_to_dict
+from boundarydiff.render.review import coverage_summary
+
+UNMODELED = "terraform.resource_type_unmodeled"
+
+
+def _write(root, files):
+    for relative, source in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(textwrap.dedent(source).encode("utf-8"))
+    return root
+
+
+def _terraform(tmp_path, source):
+    return parse_terraform_files(str(_write(tmp_path, {"main.tf": source})))
+
+
+def _resource(resource_type):
+    return f'resource "{resource_type}" "x" {{\n}}\n'
+
+
+def _gaps(graph, code=UNMODELED):
+    return sorted(
+        (gap.file, gap.resource) for gap in graph.coverage.gaps if gap.code == code
+    )
+
+
+def test_unevaluated_access_resources_are_not_complete_coverage(tmp_path):
+    graph = _terraform(
+        tmp_path,
+        """
+        resource "google_compute_firewall" "open" {
+          name          = "open"
+          network       = "default"
+          source_ranges = ["0.0.0.0/0"]
+          allow {
+            protocol = "tcp"
+            ports    = ["22"]
+          }
+        }
+
+        resource "aws_db_instance" "db" {
+          identifier          = "db"
+          publicly_accessible = true
+        }
+        """,
+    )
+
+    assert graph.coverage.status == "incomplete"
+    assert _gaps(graph) == [
+        ("main.tf", "aws_db_instance.db"),
+        ("main.tf", "google_compute_firewall.open"),
+    ]
+    assert graph.coverage.unmodeled_resources == 2
+
+
+def test_require_complete_refuses_unevaluated_access_resources(tmp_path):
+    _write(tmp_path / "src", {"main.tf": _resource("aws_db_instance")})
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "scan",
+            "--path",
+            str(tmp_path / "src"),
+            "--out",
+            str(tmp_path / "out"),
+            "--require-complete",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert (
+        "Scan coverage: incomplete (1 inputs, 1 gaps, 1 resource not modeled)"
+        in result.output
+    )
+
+
+@pytest.mark.parametrize(
+    "resource_type",
+    [
+        # Network access rules.
+        "aws_default_security_group",
+        "aws_network_acl",
+        "aws_network_acl_rule",
+        # Endpoints that can be reachable from the internet.
+        "aws_elb",
+        "aws_api_gateway_rest_api",
+        "aws_apigatewayv2_api",
+        "aws_lambda_function_url",
+        "aws_cloudfront_distribution",
+        "aws_rds_cluster",
+        "aws_redshift_cluster",
+        "aws_opensearch_domain",
+        "aws_eks_cluster",
+        # Grants.
+        "aws_iam_user_policy",
+        "aws_iam_policy_attachment",
+        "aws_iam_group_policy_attachment",
+        "aws_lambda_permission",
+        "aws_s3_bucket_policy",
+        "aws_s3_bucket_acl",
+        "aws_s3_bucket_public_access_block",
+        "aws_kms_key_policy",
+        "aws_sqs_queue_policy",
+        "aws_eks_access_entry",
+        # Workloads that carry an identity.
+        "aws_launch_template",
+        "aws_eks_node_group",
+        # Other providers are not modeled at all.
+        "google_compute_firewall",
+        "google_project_iam_member",
+        "azurerm_network_security_rule",
+        "azurerm_role_assignment",
+        "azurerm_public_ip",
+        "azurerm_lb",
+        "digitalocean_loadbalancer",
+        "cloudflare_access_policy",
+        # Providers that deploy workloads and their access rules.
+        "kubernetes_deployment",
+        "kubernetes_cluster_role_binding",
+        "kubectl_manifest",
+        "helm_release",
+    ],
+)
+def test_access_relevant_unmodeled_type_is_a_coverage_gap(tmp_path, resource_type):
+    graph = _terraform(tmp_path, _resource(resource_type))
+
+    assert _gaps(graph) == [("main.tf", f"{resource_type}.x")]
+    assert graph.coverage.status == "incomplete"
+    assert graph.nodes == []
+
+
+@pytest.mark.parametrize(
+    "resource_type",
+    [
+        "aws_cloudwatch_log_group",
+        "aws_s3_bucket",
+        "aws_s3_bucket_versioning",
+        "aws_lb_listener",
+        "aws_lb_target_group",
+        "aws_autoscaling_policy",
+        "aws_route53_record",
+        "aws_dynamodb_table",
+        "random_id",
+        "null_resource",
+        "datadog_monitor",
+        "github_repository",
+        "google_storage_bucket",
+        "azurerm_resource_group",
+    ],
+)
+def test_other_unmodeled_type_is_counted_without_a_gap(tmp_path, resource_type):
+    graph = _terraform(tmp_path, _resource(resource_type))
+
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.status == "complete"
+    assert graph.coverage.unmodeled_resources == 1
+
+
+def test_evaluated_types_are_not_counted_as_unmodeled(tmp_path):
+    graph = _terraform(
+        tmp_path,
+        """
+        resource "aws_security_group" "web" {
+          name = "web"
+        }
+        resource "aws_security_group_rule" "in" {
+          type              = "ingress"
+          from_port         = 443
+          to_port           = 443
+          protocol          = "tcp"
+          cidr_blocks       = ["0.0.0.0/0"]
+          security_group_id = aws_security_group.web.id
+        }
+        resource "aws_lb" "edge" {
+          internal = true
+        }
+        resource "aws_alb" "legacy" {
+          internal = true
+        }
+        resource "aws_iam_role" "app" {
+          name = "app"
+        }
+        resource "aws_iam_policy" "p" {
+          name   = "p"
+          policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:GetObject", Resource = "*" }] })
+        }
+        resource "aws_iam_role_policy_attachment" "p" {
+          role       = aws_iam_role.app.name
+          policy_arn = aws_iam_policy.p.arn
+        }
+        resource "aws_iam_role_policy" "inline" {
+          role   = aws_iam_role.app.id
+          policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:GetObject", Resource = "*" }] })
+        }
+        resource "aws_iam_instance_profile" "app" {
+          role = aws_iam_role.app.name
+        }
+        resource "aws_instance" "vm" {
+          iam_instance_profile = aws_iam_instance_profile.app.name
+        }
+        resource "aws_lambda_function" "fn" {
+          role = aws_iam_role.app.arn
+        }
+        resource "aws_ecs_task_definition" "task" {
+          task_role_arn = aws_iam_role.app.arn
+        }
+        """,
+    )
+
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.unmodeled_resources == 0
+
+
+def test_rule_resources_with_their_own_gap_are_not_reported_twice(tmp_path):
+    graph = _terraform(tmp_path, _resource("aws_vpc_security_group_ingress_rule"))
+
+    assert sorted(gap.code for gap in graph.coverage.gaps) == [
+        "terraform.security_group_rule_unmodeled"
+    ]
+    assert graph.coverage.unmodeled_resources == 1
+
+
+def test_data_sources_are_not_counted(tmp_path):
+    graph = _terraform(
+        tmp_path,
+        """
+        data "aws_caller_identity" "current" {}
+        data "google_iam_policy" "admin" {}
+        """,
+    )
+
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.unmodeled_resources == 0
+
+
+def test_unmodeled_resources_are_counted_across_files_and_directories(tmp_path):
+    graph = parse_terraform_files(
+        str(
+            _write(
+                tmp_path,
+                {
+                    "main.tf": _resource("aws_s3_bucket")
+                    + 'resource "aws_s3_bucket" "y" {\n}\n',
+                    "prod/main.tf": _resource("aws_db_instance"),
+                },
+            )
+        )
+    )
+
+    assert graph.coverage.unmodeled_resources == 3
+    assert _gaps(graph) == [("prod/main.tf", "aws_db_instance.x")]
+
+
+@pytest.mark.parametrize(
+    ("count", "gaps", "expected"),
+    [
+        (0, 0, "complete (1 inputs, 0 gaps)"),
+        (1, 0, "complete (1 inputs, 0 gaps, 1 resource not modeled)"),
+        (12, 0, "complete (1 inputs, 0 gaps, 12 resources not modeled)"),
+        (3, 1, "incomplete (1 inputs, 1 gaps, 3 resources not modeled)"),
+    ],
+)
+def test_coverage_summary_reports_unmodeled_resources(count, gaps, expected):
+    report = ScanCoverage.collect(
+        ["main.tf"],
+        [CoverageGap(UNMODELED, "main.tf", "aws_elb.x", "m")] * gaps,
+        unmodeled_resources=count,
+    )
+
+    assert coverage_summary(report) == expected
+
+
+def test_unmodeled_count_round_trips_through_an_artifact():
+    report = ScanCoverage.collect(["main.tf"], [], ["terraform-source"], 4)
+
+    record = coverage_to_dict(report)
+
+    assert record["unmodeled_resources"] == 4
+    assert read_coverage(record) == report
+
+
+def test_artifact_without_a_count_reads_as_zero_and_writes_no_key():
+    report = read_coverage({"status": "complete", "inputs": ["main.tf"], "gaps": []})
+
+    assert report.unmodeled_resources == 0
+    assert "unmodeled_resources" not in coverage_to_dict(report)
+
+
+@pytest.mark.parametrize("value", [-1, True, "3", 1.5, None, [2]])
+def test_artifact_with_an_invalid_count_is_rejected(value):
+    with pytest.raises(ValueError, match="unmodeled_resources"):
+        read_coverage(
+            {
+                "status": "complete",
+                "inputs": ["main.tf"],
+                "gaps": [],
+                "unmodeled_resources": value,
+            }
+        )
+
+
+def test_snapshot_and_diff_carry_the_count_through_the_policy_gate(tmp_path):
+    runner = CliRunner()
+    _write(tmp_path / "base", {"main.tf": _resource("aws_s3_bucket")})
+    _write(
+        tmp_path / "head",
+        {"main.tf": _resource("aws_s3_bucket") + _resource("aws_dynamodb_table")},
+    )
+    policy = tmp_path / "policy.yaml"
+    policy.write_text("rules:\n  - type: require_complete_coverage\n", "utf-8")
+    for side in ("base", "head"):
+        scan = runner.invoke(
+            app,
+            ["scan", "--path", str(tmp_path / side), "--out", str(tmp_path / side[0])],
+        )
+        assert scan.exit_code == 0, scan.output
+
+    diff = runner.invoke(
+        app,
+        [
+            "diff",
+            "--base",
+            str(tmp_path / "b"),
+            "--head",
+            str(tmp_path / "h"),
+            "--out",
+            str(tmp_path / "d"),
+        ],
+    )
+    assert diff.exit_code == 0, diff.output
+    assert (
+        "Scan coverage: base complete (1 inputs, 0 gaps, 1 resource not modeled); "
+        "head complete (1 inputs, 0 gaps, 2 resources not modeled)" in diff.output
+    )
+    data = json.loads((tmp_path / "d" / "diff.json").read_text("utf-8"))
+    assert data["coverage"]["head"]["unmodeled_resources"] == 2
+
+    result = runner.invoke(
+        app,
+        [
+            "policy",
+            "--diff",
+            str(tmp_path / "d" / "diff.json"),
+            "--policy",
+            str(policy),
+            "--base-snapshot",
+            str(tmp_path / "b" / "boundaries.json"),
+            "--head-snapshot",
+            str(tmp_path / "h" / "boundaries.json"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "2 resources not modeled" in (tmp_path / "d" / "diff.md").read_text("utf-8")
+
+
+def test_diff_with_a_tampered_count_does_not_match_its_snapshots(tmp_path):
+    runner = CliRunner()
+    for side in ("base", "head"):
+        _write(tmp_path / side, {"main.tf": _resource("aws_s3_bucket")})
+        runner.invoke(
+            app,
+            ["scan", "--path", str(tmp_path / side), "--out", str(tmp_path / side[0])],
+        )
+    runner.invoke(
+        app,
+        [
+            "diff",
+            "--base",
+            str(tmp_path / "b"),
+            "--head",
+            str(tmp_path / "h"),
+            "--out",
+            str(tmp_path / "d"),
+        ],
+    )
+    path = tmp_path / "d" / "diff.json"
+    data = json.loads(path.read_text("utf-8"))
+    del data["coverage"]["head"]["unmodeled_resources"]
+    path.write_text(json.dumps(data), "utf-8")
+    policy = tmp_path / "policy.yaml"
+    policy.write_text("rules:\n  - type: require_complete_coverage\n", "utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "policy",
+            "--diff",
+            str(path),
+            "--policy",
+            str(policy),
+            "--base-snapshot",
+            str(tmp_path / "b" / "boundaries.json"),
+            "--head-snapshot",
+            str(tmp_path / "h" / "boundaries.json"),
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "coverage does not match" in result.output
+
+
+def test_kubernetes_and_terraform_coverage_are_merged_with_the_count(tmp_path):
+    _write(
+        tmp_path / "src",
+        {
+            "main.tf": _resource("aws_s3_bucket"),
+            "sa.yaml": """
+            apiVersion: v1
+            kind: ServiceAccount
+            metadata:
+              name: app
+              namespace: shop
+            """,
+        },
+    )
+
+    result = CliRunner().invoke(
+        app, ["scan", "--path", str(tmp_path / "src"), "--out", str(tmp_path / "out")]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "Scan coverage: complete (2 inputs, 0 gaps, 1 resource not modeled)"
+        in result.output
+    )
+
+
+@pytest.mark.parametrize("name", ["main.tf.json", "main.tofu", "net/extra.tofu.json"])
+def test_terraform_file_in_an_unread_format_is_a_coverage_gap(tmp_path, name):
+    graph = parse_terraform_files(str(_write(tmp_path, {name: "{}\n"})))
+
+    assert _gaps(graph, "terraform.file_format_unsupported") == [(name, name)]
+    assert graph.coverage.status == "incomplete"
+    # The file was not evaluated, so it is not an input.
+    assert graph.coverage.inputs == ()
+
+
+@pytest.mark.parametrize("name", ["package.json", "terraform.tfvars", "notes.tofu.md"])
+def test_unrelated_file_is_not_a_coverage_gap(tmp_path, name):
+    graph = parse_terraform_files(str(_write(tmp_path, {name: "{}\n"})))
+
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.status == "empty"
+
+
+def test_unread_format_content_is_never_read(tmp_path):
+    # An unreadable or oversized file in a format that is not parsed must not
+    # fail the scan.
+    (tmp_path / "main.tf.json").write_bytes(b"\xff\xfe not utf-8")
+
+    graph = parse_terraform_files(str(tmp_path))
+
+    assert _gaps(graph, "terraform.file_format_unsupported") == [
+        ("main.tf.json", "main.tf.json")
+    ]
+
+
+def _plan(tmp_path, resources):
+    plan = {
+        "format_version": "1.2",
+        "complete": True,
+        "planned_values": {"root_module": {"resources": resources}},
+        "resource_changes": [
+            {"address": item["address"], "change": {"actions": ["create"]}}
+            for item in resources
+            if item["mode"] == "managed"
+        ],
+    }
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan), encoding="utf-8")
+    return parse_terraform_plan(path)
+
+
+def _planned(resource_type, mode="managed"):
+    prefix = "data." if mode == "data" else ""
+    return {
+        "address": f"{prefix}{resource_type}.x",
+        "mode": mode,
+        "type": resource_type,
+        "name": "x",
+        "values": {},
+    }
+
+
+def test_plan_reports_unevaluated_access_resources(tmp_path):
+    graph = _plan(
+        tmp_path,
+        [
+            _planned("aws_db_instance"),
+            _planned("google_compute_firewall"),
+            _planned("aws_s3_bucket"),
+            _planned("aws_caller_identity", mode="data"),
+        ],
+    )
+
+    assert _gaps(graph) == [
+        ("plan.json", "aws_db_instance.x"),
+        ("plan.json", "google_compute_firewall.x"),
+    ]
+    assert graph.coverage.unmodeled_resources == 3
+    assert graph.coverage.status == "incomplete"
+
+
+def test_plan_keeps_its_own_gap_for_types_that_source_mode_evaluates(tmp_path):
+    graph = _plan(tmp_path, [_planned("aws_iam_role"), _planned("aws_instance")])
+
+    assert sorted(gap.code for gap in graph.coverage.gaps) == [
+        "terraform.plan_resource_unmodeled",
+        "terraform.plan_resource_unmodeled",
+    ]
+    assert graph.coverage.unmodeled_resources == 2
+
+
+def test_plan_with_only_evaluated_types_counts_nothing(tmp_path):
+    graph = _plan(
+        tmp_path,
+        [
+            {
+                "address": "aws_security_group.x",
+                "mode": "managed",
+                "type": "aws_security_group",
+                "name": "x",
+                "values": {"id": "sg-1", "ingress": [], "egress": []},
+            }
+        ],
+    )
+
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.unmodeled_resources == 0

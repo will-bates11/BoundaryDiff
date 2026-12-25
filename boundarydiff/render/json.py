@@ -50,6 +50,8 @@ def coverage_to_dict(coverage: ScanCoverage | None):
     }
     if coverage.origins:
         record["origins"] = list(coverage.origins)
+    if coverage.unmodeled_resources:
+        record["unmodeled_resources"] = coverage.unmodeled_resources
     return record
 
 

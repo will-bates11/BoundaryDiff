@@ -10,8 +10,7 @@ def _raise_walk_error(error: OSError) -> None:
     raise ValueError("Cannot enumerate the scan directory") from error
 
 
-def source_files(root: str, suffixes: Tuple[str, ...]) -> Iterator[Tuple[str, str]]:
-    """Read bounded, regular manifest files and retain relative evidence paths."""
+def _scan_paths(root: str) -> Iterator[Tuple[Path, str]]:
     if not Path(root).is_dir():
         raise ValueError("Scan input must be a directory")
 
@@ -28,10 +27,21 @@ def source_files(root: str, suffixes: Tuple[str, ...]) -> Iterator[Tuple[str, st
                 raise ValueError(f"{relative}: symlink directory in scan input")
         for name in sorted(files):
             path = directory / name
-            if path.suffix not in suffixes:
-                continue
-            relative = path.relative_to(root_path).as_posix()
+            yield path, path.relative_to(root_path).as_posix()
+
+
+def source_files(root: str, suffixes: Tuple[str, ...]) -> Iterator[Tuple[str, str]]:
+    """Read bounded, regular manifest files and retain relative evidence paths."""
+    for path, relative in _scan_paths(root):
+        if path.suffix in suffixes:
             yield relative, _read_regular(path, relative)
+
+
+def source_names(root: str, endings: Tuple[str, ...]) -> Iterator[str]:
+    """Relative paths of files whose names end as given, without reading them."""
+    for path, relative in _scan_paths(root):
+        if path.name.endswith(endings):
+            yield relative
 
 
 def source_file(path: Path, suffixes: Tuple[str, ...]) -> Tuple[str, str]:

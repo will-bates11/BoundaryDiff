@@ -17,6 +17,9 @@ class ScanCoverage:
     inputs: tuple[str, ...] = ()
     gaps: tuple[CoverageGap, ...] = ()
     origins: tuple[str, ...] = ()
+    # Terraform resources of a type that is not evaluated. Those that can
+    # grant access or expose an endpoint are also reported as gaps.
+    unmodeled_resources: int = 0
 
     @classmethod
     def collect(
@@ -24,11 +27,13 @@ class ScanCoverage:
         inputs: Iterable[str],
         gaps: Iterable[CoverageGap],
         origins: Iterable[str] = (),
+        unmodeled_resources: int = 0,
     ) -> ScanCoverage:
         return cls(
             tuple(sorted(set(inputs))),
             tuple(sorted(set(gaps))),
             tuple(sorted(set(origins))),
+            unmodeled_resources,
         )
 
     @property

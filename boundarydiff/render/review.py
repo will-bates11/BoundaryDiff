@@ -18,7 +18,11 @@ def markdown_text(value) -> str:
 def coverage_summary(report: ScanCoverage | None) -> str:
     if report is None:
         return "unavailable"
-    return f"{report.status} ({len(report.inputs)} inputs, {len(report.gaps)} gaps)"
+    counts = f"{len(report.inputs)} inputs, {len(report.gaps)} gaps"
+    if report.unmodeled_resources:
+        noun = "resource" if report.unmodeled_resources == 1 else "resources"
+        counts += f", {report.unmodeled_resources} {noun} not modeled"
+    return f"{report.status} ({counts})"
 
 
 def _identifier(value: str) -> str:

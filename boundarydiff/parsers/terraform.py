@@ -22,7 +22,8 @@ from boundarydiff.parsers.iam_policy import (
     data_policy_document,
     policy_metadata,
 )
-from boundarydiff.parsers.source import source_files
+from boundarydiff.parsers.source import source_files, source_names
+from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
 
 HCL_OPTIONS = SerializationOptions(
     strip_string_quotes=True, explicit_blocks=False, with_comments=False
@@ -173,6 +174,7 @@ def _parse_hcl_object(expression: str) -> Any:
 
 
 LOAD_BALANCER_TYPES = ("aws_lb", "aws_alb")
+UNREAD_FORMATS = (".tf.json", ".tofu", ".tofu.json")
 
 
 def load_balancer_scheme(internal: Any, kind: Any) -> str:
@@ -350,12 +352,14 @@ def security_group_edges(
 
 def _parse_module(
     parsed: list[tuple[str, dict]], scope: str
-) -> tuple[list[Node], list[Edge], list[CoverageGap], list[tuple[str, str, str]]]:
+) -> tuple[list[Node], list[Edge], list[CoverageGap], list[tuple[str, str, str]], int]:
     """Read the files of one directory, the unit Terraform evaluates.
 
     References resolve within the directory only. Returns its nodes, edges,
-    coverage gaps, and one (node ID, file, address) record per declaration.
+    coverage gaps, one (node ID, file, address) record per declaration, and
+    the number of resources whose type is not evaluated.
     """
+    unmodeled = 0
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
     gaps: list[CoverageGap] = []
@@ -431,6 +435,17 @@ def _parse_module(
                     for resource_name, resource in resources.items():
                         if not isinstance(resource, dict):
                             raise ValueError("expected a resource body mapping")
+                        if resource_type not in SOURCE_TYPES:
+                            unmodeled += 1
+                            if access_relevant(resource_type):
+                                gaps.append(
+                                    CoverageGap(
+                                        "terraform.resource_type_unmodeled",
+                                        file_path,
+                                        f"{resource_type}.{resource_name}",
+                                        "This resource type can grant access or expose an endpoint and is not evaluated",
+                                    )
+                                )
                         if resource_type in {
                             "aws_vpc_security_group_ingress_rule",
                             "aws_vpc_security_group_egress_rule",
@@ -842,7 +857,7 @@ def _parse_module(
     deduped_edges = list(
         {(e.from_node, e.to_node, e.type, e.reason): e for e in edges}.values()
     )
-    return list(nodes_by_id.values()), deduped_edges, gaps, declarations
+    return list(nodes_by_id.values()), deduped_edges, gaps, declarations, unmodeled
 
 
 def parse_terraform_files(path: str) -> BoundaryGraph:
@@ -866,10 +881,22 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
     edges: Dict[tuple, Edge] = {}
     gaps: list[CoverageGap] = []
     declared: Dict[str, list[tuple[str, str]]] = {}
+    unmodeled = 0
+    # Listed by name only. Their content is never read.
+    for file_path in source_names(path, UNREAD_FORMATS):
+        gaps.append(
+            CoverageGap(
+                "terraform.file_format_unsupported",
+                file_path,
+                file_path,
+                "Terraform JSON and OpenTofu files are not read",
+            )
+        )
     for scope in sorted(modules):
-        nodes, module_edges, module_gaps, declarations = _parse_module(
+        nodes, module_edges, module_gaps, declarations, count = _parse_module(
             modules[scope], scope
         )
+        unmodeled += count
         for node in nodes:
             existing = nodes_by_id.get(node.id)
             # A declaration takes precedence over a node that another
@@ -902,6 +929,6 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
         nodes=list(nodes_by_id.values()),
         edges=list(edges.values()),
         coverage=ScanCoverage.collect(
-            inputs, gaps, ("terraform-source",) if inputs else ()
+            inputs, gaps, ("terraform-source",) if inputs else (), unmodeled
         ),
     )

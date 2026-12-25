@@ -11,6 +11,7 @@ from boundarydiff.parsers.terraform import (
     load_balancer_scheme,
     security_group_edges,
 )
+from boundarydiff.parsers.terraform_types import PLAN_TYPES, access_relevant
 
 RULE_TYPES = {
     "aws_security_group_rule": None,
@@ -127,6 +128,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
     ids: dict[str, set[str]] = {}
     rules: list[dict] = []
     lb_edges: list[Edge] = []
+    unmodeled = 0
     if data.get("complete") is False or data.get("deferred_changes"):
         gaps.append(
             CoverageGap(
@@ -155,11 +157,8 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         if address in addresses:
             raise ValueError("Duplicate Terraform planned resource address")
         addresses.add(address)
-        if resource_type not in {
-            "aws_security_group",
-            *LOAD_BALANCER_TYPES,
-            *RULE_TYPES,
-        }:
+        if resource_type not in PLAN_TYPES:
+            unmodeled += 1
             if resource_type.startswith(("aws_iam_", "aws_vpc_security_group_")) or (
                 resource_type
                 in {"aws_instance", "aws_lambda_function", "aws_ecs_task_definition"}
@@ -168,6 +167,12 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                     address,
                     "terraform.plan_resource_unmodeled",
                     "This resource type is outside the resolved network analysis scope",
+                )
+            elif access_relevant(resource_type):
+                record_gap(
+                    address,
+                    "terraform.resource_type_unmodeled",
+                    "This resource type can grant access or expose an endpoint and is not evaluated",
                 )
             continue
 
@@ -288,7 +293,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         return next(iter(matches)) if len(matches) == 1 else ""
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
-    coverage = ScanCoverage.collect((path.name,), gaps, origins=("terraform-plan",))
+    coverage = ScanCoverage.collect((path.name,), gaps, ("terraform-plan",), unmodeled)
     return BoundaryGraph(
         list(nodes.values()),
         list({edge_key(edge): edge for edge in edges}.values()),

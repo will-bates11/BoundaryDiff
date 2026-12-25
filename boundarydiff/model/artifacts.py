@@ -160,7 +160,10 @@ def read_coverage(value: Any) -> ScanCoverage | None:
         isinstance(origin, str) and origin for origin in origins
     ):
         raise ValueError("coverage origins must be an array of strings")
-    report = ScanCoverage.collect(inputs, gaps, origins)
+    unmodeled = value.get("unmodeled_resources", 0)
+    if type(unmodeled) is not int or unmodeled < 0:
+        raise ValueError("coverage unmodeled_resources must be a whole number")
+    report = ScanCoverage.collect(inputs, gaps, origins, unmodeled)
     if value.get("status") != report.status:
         raise ValueError("coverage status disagrees with its diagnostics")
     return report
