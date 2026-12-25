@@ -43,6 +43,11 @@ SENSITIVE_MARKERS = (
 )
 
 
+# Added to a workload's score when it loses NetworkPolicy isolation. Ingress
+# weighs more because every peer can then reach the workload.
+ISOLATION_LOSS_SCORE = {"ingress": 6, "egress": 3}
+
+
 def severity_from_score(score: int) -> str:
     if score >= 9:
         return "critical"
@@ -99,8 +104,33 @@ def score_edge(edge: Edge, node_lookup: Dict[str, Node]) -> Tuple[int, List[str]
     return min(score, 10), signals
 
 
+def _network_isolation(node: Node | None) -> Dict[str, Any]:
+    state = (node.metadata or {}).get("network_isolation") if node else None
+    return state if isinstance(state, dict) else {}
+
+
+def lost_isolation(previous: Node | None, node: Node) -> List[Tuple[str, str]]:
+    """Directions in which a node was isolated before and is not now.
+
+    Artifacts are untrusted input. A head state that is missing or malformed
+    is reported as unknown and counts as lost, so it cannot hide a removal.
+    """
+    before = _network_isolation(previous)
+    after = _network_isolation(node)
+    return [
+        (
+            direction,
+            "unrestricted" if after.get(direction) == "unrestricted" else "unknown",
+        )
+        for direction in ISOLATION_LOSS_SCORE
+        if before.get(direction) == "isolated" and after.get(direction) != "isolated"
+    ]
+
+
 def score_node(
-    node: Node, exposure_states: set[ExposureState] | None = None
+    node: Node,
+    exposure_states: set[ExposureState] | None = None,
+    previous: Node | None = None,
 ) -> Tuple[int, List[str]]:
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -122,6 +152,10 @@ def score_node(
     elif node.type == NodeType.BOUNDARY:
         score = 3
         signals.append("new_boundary")
+
+    for direction, _ in lost_isolation(previous, node):
+        score += ISOLATION_LOSS_SCORE[direction]
+        signals.append(f"network_isolation_removed={direction}")
 
     return min(score, 10), signals
 
@@ -146,6 +180,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         if edge.exposure is not None:
             exposure_by_node.setdefault(edge.from_node, set()).add(edge.exposure.state)
 
+    previous_nodes = {node.id: node for node in diff.removed_nodes}
     findings: List[Dict[str, Any]] = []
 
     for edge in diff.added_edges:
@@ -168,7 +203,9 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             findings[-1]["exposure"] = asdict(edge.exposure)
 
     for node in diff.added_nodes:
-        score, signals = score_node(node, exposure_by_node.get(node.id))
+        previous = previous_nodes.get(node.id)
+        score, signals = score_node(node, exposure_by_node.get(node.id), previous)
+        lost = lost_isolation(previous, node)
         findings.append(
             {
                 "kind": "node",
@@ -178,7 +215,14 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 "score": score,
                 "severity": severity_from_score(score),
                 "signals": signals,
-                "reason": "new node introduced",
+                "reason": (
+                    "NetworkPolicy isolation removed: "
+                    + ", ".join(
+                        f"{direction} is now {state}" for direction, state in lost
+                    )
+                    if lost
+                    else "new node introduced"
+                ),
             }
         )
 

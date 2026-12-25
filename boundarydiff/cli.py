@@ -559,16 +559,17 @@ def explain(
         for finding in findings[:10]:
             severity = str(finding.get("severity", "low")).upper()
             score = finding.get("score", 0)
+            reason = f": {finding['reason']}" if finding.get("reason") else ""
             if finding.get("kind") == "edge":
                 typer.echo(
                     f"[{severity} score={score}] "
                     f"{finding.get('from_node')} -> {finding.get('to_node')} "
-                    f"({finding.get('edge_type')})"
+                    f"({finding.get('edge_type')}){reason}"
                 )
             else:
                 typer.echo(
                     f"[{severity} score={score}] "
-                    f"{finding.get('id')} ({finding.get('node_type')})"
+                    f"{finding.get('id')} ({finding.get('node_type')}){reason}"
                 )
     else:
         typer.echo("No risk findings.")

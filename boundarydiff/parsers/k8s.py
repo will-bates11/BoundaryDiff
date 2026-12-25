@@ -16,7 +16,11 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
-from boundarydiff.parsers.network_policy import Workload, network_policy_graph
+from boundarydiff.parsers.network_policy import (
+    Workload,
+    isolation_states,
+    network_policy_graph,
+)
 from boundarydiff.parsers.source import source_file, source_files
 
 
@@ -514,6 +518,10 @@ def _parse_k8s_manifests(
         edges.extend(graph.edges)
         if graph.coverage is not None:
             gaps.extend(graph.coverage.gaps)
+    # Recorded on the node so that losing isolation shows up in a diff even
+    # though it adds no relationship.
+    for node_id, isolation in isolation_states(policies, workloads).items():
+        nodes_by_id[node_id].metadata["network_isolation"] = isolation
 
     # 2d. RBAC bindings
     for binding in role_bindings:

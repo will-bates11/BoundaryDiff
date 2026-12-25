@@ -66,6 +66,12 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 )
                 if details:
                     file.write(f"{indent}- Permission: {details}\n")
+        if isinstance(isolation := item.metadata.get("network_isolation"), dict):
+            states = ", ".join(
+                f"{direction} {markdown_text(isolation.get(direction, 'unknown'))}"
+                for direction in ("ingress", "egress")
+            )
+            file.write(f"{indent}- Network isolation: {states}\n")
         for key in ("declared_scheme", "policy_sha256"):
             if key in item.metadata:
                 file.write(f"{indent}- {key}: {markdown_text(item.metadata[key])}\n")
@@ -200,6 +206,9 @@ def write_review(
         file.write("\n## Risk Findings\n\n")
         for finding in risk["findings"]:
             severity = str(finding["severity"]).upper()
+            reason = finding.get("reason")
             file.write(
-                f"- [{severity} score={finding['score']}] {markdown_text(finding['id'])}\n"
+                f"- [{severity} score={finding['score']}] {markdown_text(finding['id'])}"
+                + (f": {markdown_text(reason)}" if reason else "")
+                + "\n"
             )

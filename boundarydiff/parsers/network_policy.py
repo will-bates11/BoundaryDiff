@@ -129,6 +129,57 @@ def _cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
     )
 
 
+def _policy_types(spec: dict) -> list[str]:
+    policy_types = spec.get("policyTypes")
+    if policy_types is None:
+        policy_types = ["Ingress", "Egress"] if spec.get("egress") else ["Ingress"]
+    return policy_types
+
+
+def _targets(policy: dict, workloads: list[Workload]) -> tuple[list[str], set[str]]:
+    """Workloads a policy selects, and those whose selection is undetermined."""
+    selector = policy["doc"]["spec"]["podSelector"]
+    selected = []
+    undetermined = set()
+    for workload in workloads:
+        if workload.namespace != policy["namespace"]:
+            continue
+        match = _matches(workload.labels, selector, workload.complete_labels)
+        if match is None:
+            undetermined.add(workload.id)
+        elif match:
+            selected.append(workload.id)
+    return selected, undetermined - set(selected)
+
+
+def isolation_states(
+    policies: list[dict], workloads: list[Workload]
+) -> dict[str, dict[str, str]]:
+    """Whether any NetworkPolicy isolates each workload, per direction.
+
+    Kubernetes isolates a pod in a direction as soon as one policy of that
+    type selects it, whatever the policy allows, and leaves it open to every
+    peer otherwise. Removing the last selecting policy therefore widens access
+    without adding a relationship, so the state itself has to be recorded.
+    """
+    states = {
+        workload.id: {"ingress": "unrestricted", "egress": "unrestricted"}
+        for workload in workloads
+    }
+    for policy in policies:
+        selected, undetermined = _targets(policy, workloads)
+        for policy_type in _policy_types(policy["doc"]["spec"]):
+            direction = str(policy_type).lower()
+            if direction not in ("ingress", "egress"):
+                continue
+            for workload_id in undetermined:
+                if states[workload_id][direction] != "isolated":
+                    states[workload_id][direction] = "unknown"
+            for workload_id in selected:
+                states[workload_id][direction] = "isolated"
+    return states
+
+
 def network_policy_graph(
     policy: dict,
     workloads: list[Workload],
@@ -140,21 +191,13 @@ def network_policy_graph(
     nodes: dict[str, Node] = {}
     edges = []
     diagnostics: set[str] = set()
-    targets = []
-    for workload in workloads:
-        if workload.namespace != namespace:
-            continue
-        match = _matches(workload.labels, spec["podSelector"], workload.complete_labels)
-        if match is None:
-            diagnostics.add("target selector has incomplete pod labels")
-        elif match:
-            targets.append(workload.id)
+    targets, undetermined = _targets(policy, workloads)
+    if undetermined:
+        diagnostics.add("target selector has incomplete pod labels")
     if not targets:
         diagnostics.add("target selector matched no modeled workloads")
 
-    policy_types = spec.get("policyTypes")
-    if policy_types is None:
-        policy_types = ["Ingress", "Egress"] if spec.get("egress") else ["Ingress"]
+    policy_types = _policy_types(spec)
     for direction, key in (("Ingress", "from"), ("Egress", "to")):
         if direction not in policy_types:
             continue
