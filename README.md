@@ -18,6 +18,8 @@ rules may change before 1.0.
     name a Service, including `<service>.<namespace>` cluster DNS names
   - Workload identity assumptions (`Deployment -> ServiceAccount`) and RBAC grant edges
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
+  - Deployments that run a known datastore image, and the Services that select
+    them, typed as datastores
 - Terraform (`.tf`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
   - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
@@ -129,10 +131,45 @@ Each finding lists its signals in `diff.json` and in the Markdown reports.
 
 A source is public when the relationship carries `public` exposure evidence.
 A relationship without exposure evidence falls back to name matching: the
-source is public when its ID contains one of `public`, `internet`, `0.0.0.0/0`,
-or `::/0`. A destination is sensitive when its ID contains a datastore or
-secret marker such as `db`, `redis`, `s3`, or `secret`. Name matching is
-approximate; see [Known limitations](#known-limitations).
+source is public when its name matches one of `public`, `internet`,
+`0.0.0.0/0`, or `::/0`.
+
+A destination is sensitive when its node type is `datastore`, or when its name
+matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
+`mysql`, `mongo`, `mongodb`, `sql`, `s3`, `bucket`, `secret`, `secrets`, or
+`kms`.
+
+#### Datastores
+
+A Kubernetes Deployment is a `datastore` node when one of its containers runs
+one of these images: `cassandra`, `clickhouse-server`, `cockroach`, `couchdb`,
+`elasticsearch`, `etcd`, `influxdb`, `keydb`, `mariadb`, `memcached`, `minio`,
+`mongo`, `mongodb`, `mysql`, `neo4j`, `opensearch`, `percona`, `postgis`,
+`postgres`, `postgresql`, `redis`, `scylla`, `timescaledb`, or `valkey`. The
+image is the last path component of the reference without its tag or digest,
+so `registry.example.com/bitnami/postgresql:16` is a datastore and
+`postgres-exporter` is not. A Service whose selector matches the pod labels of
+such a Deployment in the same namespace is a datastore as well. The node ID
+keeps its `workload:` prefix, and the type is recorded in `boundaries.json`.
+No Terraform resource is typed as a datastore.
+
+#### Name matching
+
+A marker is compared with the resource's own name, which is the last part of
+the node ID. The Kubernetes namespace and the Terraform directory in front of
+it are not matched, so `kube-public` and a directory named `public-zone` or
+`rds` change nothing.
+
+- A marker made of letters and digits has to be a whole word of the name.
+  Words are separated by any other character: `db` matches `orders-db` and
+  `user_db`, and does not match `feedback`.
+- Any other marker, such as a CIDR, has to be the whole name: `0.0.0.0/0`
+  matches `endpoint:cidr:0.0.0.0/0` and does not match `10.0.0.0/0`.
+- Matching ignores case.
+
+The `public_markers` of the `no_new_public_ingress` rule are matched the same
+way. A name is a convention and not evidence; see
+[Known limitations](#known-limitations).
 
 ## Example Output Files
 
@@ -274,7 +311,8 @@ scheme annotations are unrecognized or contradictory, when a
 networking. The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
 blocking or `unknown_exposure: allow` to permit it. `public_markers` apply only to
-relationships without structured exposure evidence. Those are relationships
+relationships without structured exposure evidence, and follow the rules under
+[Name matching](#name-matching). Those are relationships
 from older artifacts and the relationship kinds that carry no exposure, such as
 security-group-to-security-group rules, env-inferred calls, and RBAC bindings.
 Re-scan both sides with the same version when adopting these classifications.
@@ -303,8 +341,8 @@ if OPA is unavailable, an evaluation fails, or a policy reports a violation.
 The scan records the source-relative paths it evaluated for modeled resources.
 The JSON and Markdown diff reports show coverage for the base and head
 independently, even if the change set is empty. Known gaps include unresolved
-security-group references, unexpanded or unmodeled Terraform rules, unresolved
-load-balancer schemes, IAM policy documents that are not written out in the
+security-group, role, and policy references, unexpanded or unmodeled Terraform
+rules, unresolved load-balancer schemes, IAM policy documents that are not written out in the
 scanned source, Terraform resource types that are not evaluated, resources
 that share a node ID, unavailable Ingress evidence, unestablished Service
 exposure, and incomplete NetworkPolicy selectors. Each diagnostic has a
@@ -321,6 +359,34 @@ To block known gaps and unavailable coverage, add this rule to a YAML policy:
 rules:
   - type: require_complete_coverage
 ```
+
+### Terraform references
+
+In source mode a reference to a security group, role, policy, or instance
+profile resolves in two cases:
+
+- It names a resource that the same directory declares, such as
+  `aws_iam_role.app.arn`. An index selects an instance of that resource, so
+  `aws_iam_role.app[0].arn` and `aws_iam_role.app["blue"].arn` resolve to the
+  same node.
+- For a role or policy, it is a literal name or ARN, such as `"deploy"` or
+  `"arn:aws:iam::aws:policy/ReadOnlyAccess"`. An ARN may interpolate its
+  account or partition, as long as the name after `role/` or `policy/` is
+  literal.
+
+Anything else is unknown until Terraform evaluates it: a variable, a local, a
+module output, a data source, a function call, a conditional, or a name built
+by interpolation. No node or relationship is created for it, and the scan is
+incomplete:
+
+| Code | Reported when |
+| --- | --- |
+| `terraform.workload_role_unresolved` | The role or instance profile of an EC2 instance, Lambda function, or ECS task definition does not resolve. |
+| `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment` does not resolve. Each unresolved end is one gap. |
+| `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` does not resolve. |
+
+Security-group references that do not resolve are reported with the
+`terraform.security_group_*_unresolved` codes.
 
 ### Terraform resource types
 
@@ -422,10 +488,14 @@ Detection:
   ([#21](https://github.com/will-bates11/BoundaryDiff/issues/21)).
 - Only `Deployment` pod templates are modeled as workloads
   ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
-- Name-based public and sensitive markers match substrings of the node ID, so
-  names such as `feedback` or `republic` change scores, and so does the name
-  of a directory that holds Terraform resources
-  ([#13](https://github.com/will-bates11/BoundaryDiff/issues/13)).
+- Public sources and sensitive destinations are still read from names where a
+  relationship has no exposure evidence and the destination is not typed as a
+  datastore, so a workload named `public-holidays-api` counts as a public
+  source ([#26](https://github.com/will-bates11/BoundaryDiff/issues/26)).
+- Datastores are recognized only as Kubernetes Deployments that run a known
+  image. Terraform datastores such as `aws_db_instance` and `aws_s3_bucket`,
+  and StatefulSets, are not typed
+  ([#27](https://github.com/will-bates11/BoundaryDiff/issues/27)).
 - A modified node is described as a new node in risk findings
   ([#14](https://github.com/will-bates11/BoundaryDiff/issues/14)).
 
@@ -433,9 +503,10 @@ Coverage and identity:
 
 - Terraform JSON and OpenTofu files are reported as a coverage gap and are not
   read ([#24](https://github.com/will-bates11/BoundaryDiff/issues/24)).
-- A Terraform role or policy reference to a variable, module output, or data
-  source becomes a node named after the expression instead of a coverage gap
-  ([#11](https://github.com/will-bates11/BoundaryDiff/issues/11)).
+- A Terraform role or policy reference through a variable, local, module
+  output, or data source is not resolved. It is a coverage gap, so code that
+  wires IAM through modules cannot reach complete coverage in source mode
+  ([#25](https://github.com/will-bates11/BoundaryDiff/issues/25)).
 - Several Kubernetes environments or overlays cannot be scanned in one run.
   The repeated resources are a coverage gap, so scan each environment with its
   own `--path`

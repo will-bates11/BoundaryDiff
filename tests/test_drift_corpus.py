@@ -90,6 +90,12 @@ def test_labeled_drift_cases(tmp_path, name, expected):
             "ingress is now unrestricted"
         ) in report
         assert "Network isolation: ingress isolated, egress unrestricted" in report
+    if name == "unresolved-role":
+        assert "IAM policy attachment role is unresolved" in report
+        assert "Workload IAM role or instance profile is unresolved" in report
+    if name == "datastore-call":
+        assert "[MEDIUM score=5]" in report
+        assert "sensitive\\_destination" in report
     if name == "unresolved-reference":
         assert "rule `require_complete_coverage`" in report
         assert "security group is absent or unresolved" in report

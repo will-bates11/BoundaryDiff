@@ -97,5 +97,38 @@
     "coverage_codes": ["terraform.security_group_target_unresolved"],
     "exit": 1,
     "decision": "rule require_complete_coverage"
+  },
+  "unresolved-role": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [
+      "terraform.iam_attachment_unresolved",
+      "terraform.workload_role_unresolved"
+    ],
+    "exit": 1,
+    "decision": "rule require_complete_coverage"
+  },
+  "ordinary-names": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [
+      ["workload:default:republic-api", "workload:default:feedback", "calls"],
+      ["workload:default:republic-api", "workload:default:keyboards", "calls"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
+  "datastore-call": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [["workload:default:web", "workload:default:ledger", "calls"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
   }
 }

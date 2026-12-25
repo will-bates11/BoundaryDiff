@@ -7,6 +7,48 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- A Terraform role or policy reference that is an expression is a coverage gap
+  instead of a node named after the expression. A scan that was complete can
+  become incomplete, and nodes such as `identity:iam_role:var.role_arn` are no
+  longer produced. This applies to a variable, a local, a module output, a
+  data source, a function call, a conditional, and a name built by
+  interpolation. A literal name or ARN resolves as before.
+- `terraform.iam_attachment_unresolved` is recorded once for each unresolved
+  end of an attachment, with the message `IAM policy attachment role is
+  unresolved` or `IAM policy attachment policy is unresolved`. An attachment
+  with an unresolved end adds no node for its other end.
+- Name markers match whole words of a resource's own name instead of
+  substrings of the node ID. The Kubernetes namespace and the Terraform
+  directory are not matched, and a marker that is not made of letters and
+  digits, such as a CIDR, has to be the whole name. The `public_markers` of
+  `no_new_public_ingress` follow the same rules, so a policy that relied on a
+  partial word needs the whole word. The sensitive markers gain `postgresql`,
+  `mongodb`, and `secrets`.
+- A Kubernetes Deployment that runs a known datastore image, and a Service
+  that selects it, has the node type `datastore` and is a sensitive
+  destination whatever its name. Compared with an artifact of an earlier
+  version such a node is reported as removed and added, so regenerate both
+  sides of a comparison with the same version.
+
+### Fixed
+
+- Ordinary names no longer change scores. `feedback` and `keyboards` were
+  sensitive destinations and `republic-api` was a public source, because the
+  markers `db`, `rds`, and `public` matched inside the words. A Terraform
+  directory named `public-zone` raised a rule between two security groups from
+  5 to 9.
+- A Terraform reference to an instance of a declared resource, such as
+  `aws_iam_role.app[0].arn` or `aws_security_group.app["a"].id`, resolves to
+  that resource. It was a coverage gap for security groups and a node named
+  after the expression for roles and policies.
+- An expression that only mentions a resource, such as a conditional, no
+  longer resolves to the first resource it names, and a quoted string that
+  reads like a reference is no longer treated as one.
+- An AWS managed administrator policy whose ARN interpolates the partition
+  carries the `aws_managed_admin` flag.
+
 ## 0.4.0 - 2026-12-25
 
 ### Changed

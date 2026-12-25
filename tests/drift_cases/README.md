@@ -22,6 +22,15 @@ public ingress and any added medium-or-higher risk finding.
   is not evaluated, so no relationship is inferred and the coverage gap blocks.
 - `unresolved-reference` keeps the same unresolved Terraform rule on both
   sides. No relationship is inferred, and missing coverage still blocks the gate.
+- `unresolved-role` attaches the AWS managed administrator policy to a role
+  that is passed in as a variable. The role is unknown, so no grant is
+  inferred, and missing coverage blocks the gate.
+- `ordinary-names` adds calls from `republic-api` to `feedback` and
+  `keyboards`. The names contain `public`, `db`, and `rds` inside longer words,
+  and the calls stay low risk.
+- `datastore-call` adds a call from `web` to `ledger`, a Deployment that runs
+  the `postgres` image. The destination is a datastore, so the call is a
+  medium finding and blocks.
 
 To add a case, record what changed and what should stay stable in the label.
 Keep evaluation local and use only synthetic or sanitized inputs.

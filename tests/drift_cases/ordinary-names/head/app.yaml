@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: feedback
+spec:
+  selector: {app: feedback}
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feedback
+spec:
+  selector:
+    matchLabels: {app: feedback}
+  template:
+    metadata:
+      labels: {app: feedback}
+    spec:
+      containers:
+        - name: feedback
+          image: example.invalid/feedback:1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keyboards
+spec:
+  selector: {app: keyboards}
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keyboards
+spec:
+  selector:
+    matchLabels: {app: keyboards}
+  template:
+    metadata:
+      labels: {app: keyboards}
+    spec:
+      containers:
+        - name: keyboards
+          image: example.invalid/keyboards:1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: republic-api
+spec:
+  selector:
+    matchLabels: {app: republic-api}
+  template:
+    metadata:
+      labels: {app: republic-api}
+    spec:
+      containers:
+        - name: republic-api
+          image: example.invalid/republic-api:1
+          env:
+            - name: FEEDBACK_HOST
+              value: feedback
+            - name: KEYBOARDS_HOST
+              value: keyboards
