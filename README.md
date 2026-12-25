@@ -507,8 +507,10 @@ relative to the scan path, and its label. `aws_security_group.web` is
 - Both sides of a comparison have to be scanned with the same path.
 
 A load balancer ID carries its resource type, as in `endpoint:aws_lb:web`, which
-keeps it apart from `endpoint:public`, the node that stands for the internet. An
-inline role policy is identified by its resource label, not by its `name`.
+keeps it apart from two reserved nodes: `endpoint:public`, which stands for the
+internet, and `endpoint:private`, which stands for the network around a
+cluster. An inline role policy is identified by its resource label, not by its
+`name`.
 
 A Kubernetes resource is identified by kind, namespace, and name, wherever its
 manifest is. Scan one rendered environment at a time. Overlays of several
@@ -520,7 +522,7 @@ A merge is never silent. The scan records a coverage gap, which
 
 | Code | Recorded when |
 | --- | --- |
-| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, or an Ingress host is `public` or contains a colon. |
+| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, or an Ingress host is `public`, is `private`, or contains a colon. |
 | `terraform.node_id_collision` | One directory declares a resource twice, for example in an override file, or two declarations otherwise produce one ID. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one ID, for example a namespace named `lambda`. |
 
@@ -587,13 +589,34 @@ default, and a value that is not a literal boolean is unknown exposure and a
 coverage gap. A load balancer of type `gateway` is never internet-facing.
 
 A Kubernetes Service of type `LoadBalancer` is public exposure unless a
-recognized AWS, Azure, or GKE annotation declares it internal, in which case
-it adds no relationship. `loadBalancerSourceRanges` replace the public source
-with the listed CIDRs. Exposure is unknown, with a coverage gap, when the
-scheme annotations are unrecognized or contradictory, when a
-`loadBalancerClass` or an external AWS controller chooses the default, and for
-`type: NodePort` and `externalIPs`, whose reachability depends on node
-networking. The `no_new_public_ingress` rule
+recognized AWS, Azure, or GKE annotation declares it internal. An internal
+load balancer is private exposure from `endpoint:private`, the network around
+the cluster, so a Service that becomes one is a visible change: a new endpoint
+is a medium finding and the relationship a low one, which the example policy
+allows. `loadBalancerSourceRanges` replace the source with the listed CIDRs.
+On an internal load balancer every range is private exposure, because the
+balancer has no public address, and a range of every address is
+`endpoint:private`. Exposure is unknown, with a coverage gap, when the scheme
+annotations are unrecognized or contradictory, when a `loadBalancerClass` or
+an external AWS controller chooses the default, and for `type: NodePort` and
+`externalIPs`, whose reachability depends on node networking.
+
+A manifest does not say which provider its cluster runs on, and a provider
+ignores the annotations of the others. Without further input the scan takes an
+internal annotation of any of the three providers at its word. Name the
+provider with `--kubernetes-provider aws`, `azure`, or `gke`, on `scan` and on
+`pr-diff`, to read only its annotations:
+
+```bash
+boundarydiff scan --path . --out out --kubernetes-provider aws --require-complete
+```
+
+An internal annotation of another provider is then unknown exposure and a
+`k8s.service_exposure_unknown` coverage gap, since the cluster ignores it and
+creates the balancer that its default calls for. Scan both sides of a
+comparison with the same provider.
+
+The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
 blocking or `unknown_exposure: allow` to permit it. `public_markers` apply only to
 relationships without structured exposure evidence, and follow the rules under
@@ -793,10 +816,9 @@ Detection:
   is a plain `Allow` with literal values. A change to a `Deny`, a condition,
   or a statement with a reference keeps the head score, even when it narrows
   access.
-- Service exposure is read from annotations without knowing the cluster's
-  provider, so an internal annotation of another provider is accepted, and an
-  internal load balancer adds nothing to the graph
-  ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)).
+- An internal Terraform load balancer is a node with no relationship that
+  says what reaches it, unlike an internal Kubernetes Service load balancer
+  ([#38](https://github.com/will-bates11/BoundaryDiff/issues/38)).
 - An aggregated ClusterRole takes no flag from a ClusterRole that exists only
   in the cluster.
 - A policy that is attached by ARN without being declared in the scan is

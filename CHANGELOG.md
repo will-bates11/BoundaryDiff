@@ -7,7 +7,32 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `scan` and `pr-diff` accept `--kubernetes-provider` (`aws`, `azure`, or
+  `gke`), the provider of the target cluster
+  ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)). Only that
+  provider's annotations then decide whether a Service load balancer is
+  internal. An internal annotation of another provider, which the cluster
+  ignores, is unknown exposure and a `k8s.service_exposure_unknown` coverage
+  gap. Without the option an internal annotation of any provider is accepted,
+  as before.
+
 ### Changed
+
+- An internal Kubernetes Service load balancer is private exposure from the
+  new node `endpoint:private`, which stands for the network around the cluster
+  ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)). It added
+  nothing to the graph, so a Service that changed from `ClusterIP` to an
+  internal `LoadBalancer` produced an empty diff. The endpoint is a medium
+  finding (score 3) when a change adds the first internal load balancer, and
+  each relationship is a low finding (score 2, more for a sensitive
+  destination).
+  The example policy still allows the change. Source ranges on an internal
+  load balancer are private exposure from their CIDR nodes. A snapshot from
+  0.12.0 lacks these nodes and relationships, so regenerate both sides before
+  comparing. An Ingress host named `private` is now a
+  `k8s.node_id_collision` coverage gap, like one named `public`.
 
 - Unquoted values in a manifest are read by the rules Kubernetes uses to
   convert YAML to JSON

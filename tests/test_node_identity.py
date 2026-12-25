@@ -658,3 +658,31 @@ def test_shared_endpoints_of_both_parsers_are_not_collisions(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "Scan coverage: complete (2 inputs, 0 gaps)" in result.output
+
+
+def test_ingress_host_named_private_is_a_coverage_gap(tmp_path):
+    """endpoint:private stands for the network around the cluster."""
+    graph = _kubernetes(
+        tmp_path,
+        {"ingress.yaml": """
+            apiVersion: networking.k8s.io/v1
+            kind: Ingress
+            metadata:
+              name: site
+              namespace: shop
+            spec:
+              rules:
+                - host: private
+                  http:
+                    paths:
+                      - path: /
+                        pathType: Prefix
+                        backend:
+                          service:
+                            name: web
+                            port:
+                              number: 80
+            """},
+    )
+
+    assert _gaps(graph, "k8s.node_id_collision") == [("ingress.yaml", "site")]

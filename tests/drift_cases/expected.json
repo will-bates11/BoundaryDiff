@@ -142,6 +142,15 @@
     "exit": 1,
     "decision": "rule no_new_public_ingress"
   },
+  "service-internal-load-balancer": {
+    "added_nodes": ["endpoint:private"],
+    "removed_nodes": [],
+    "added_edges": [["endpoint:private", "workload:prod:admin", "calls"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "rbac-anonymous-admin": {
     "added_nodes": [
       "boundary:rbac_cluster_role:cluster-admin",

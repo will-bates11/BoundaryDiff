@@ -39,6 +39,12 @@ class Renderer(str, Enum):
     KUSTOMIZE = "kustomize"
 
 
+class KubernetesProvider(str, Enum):
+    AWS = "aws"
+    AZURE = "azure"
+    GKE = "gke"
+
+
 class OutputFormat(str, Enum):
     JSON = "json"
     DOT = "dot"
@@ -121,8 +127,24 @@ AGGREGATION_LABEL_KEY_HELP = (
 )
 
 
-def _build_graph(scan_path: str, label_keys: Tuple[str, ...] = ()) -> BoundaryGraph:
-    k8s_graph = parse_k8s_manifests(scan_path, aggregation_label_keys=label_keys)
+KUBERNETES_PROVIDER_HELP = (
+    "Cloud provider of the target cluster. Only its annotations then decide "
+    "whether a Service load balancer is internal."
+)
+
+
+def _provider(provider: Optional[KubernetesProvider]) -> Optional[str]:
+    return provider.value if provider is not None else None
+
+
+def _build_graph(
+    scan_path: str,
+    label_keys: Tuple[str, ...] = (),
+    provider: Optional[str] = None,
+) -> BoundaryGraph:
+    k8s_graph = parse_k8s_manifests(
+        scan_path, aggregation_label_keys=label_keys, provider=provider
+    )
     tf_graph = parse_terraform_files(scan_path)
     return merge_graphs([k8s_graph, tf_graph])
 
@@ -259,17 +281,20 @@ def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
 
 
 def _scan_graph(
-    path: str, ref: Optional[str] = None, label_keys: Tuple[str, ...] = ()
+    path: str,
+    ref: Optional[str] = None,
+    label_keys: Tuple[str, ...] = (),
+    provider: Optional[str] = None,
 ) -> BoundaryGraph:
     if not ref:
-        return _build_graph(path, label_keys)
+        return _build_graph(path, label_keys, provider)
 
     if not _is_git_repo(path):
         raise RuntimeError(f"Path '{path}' is not a git repository, cannot use --ref")
 
     with tempfile.TemporaryDirectory(prefix="boundarydiff-ref-") as temp_dir:
         _export_git_ref(path, ref, temp_dir)
-        return _build_graph(temp_dir, label_keys)
+        return _build_graph(temp_dir, label_keys, provider)
 
 
 def _detect_pr_refs(
@@ -436,6 +461,12 @@ def scan(
     aggregation_label_key: Optional[List[str]] = typer.Option(
         None, "--aggregation-label-key", help=AGGREGATION_LABEL_KEY_HELP
     ),
+    kubernetes_provider: Optional[KubernetesProvider] = typer.Option(
+        None,
+        "--kubernetes-provider",
+        help=KUBERNETES_PROVIDER_HELP,
+        case_sensitive=False,
+    ),
 ):
     """Scan source or explicitly selected resolved inputs for trust boundaries."""
     try:
@@ -450,7 +481,12 @@ def scan(
         if path is not None:
             if not Path(path).is_dir():
                 raise ValueError("Scan input must be a directory")
-            graph = _scan_graph(path=path, ref=ref, label_keys=label_keys)
+            graph = _scan_graph(
+                path=path,
+                ref=ref,
+                label_keys=label_keys,
+                provider=_provider(kubernetes_provider),
+            )
         else:
             graphs = []
             if terraform_plan is not None:
@@ -461,6 +497,7 @@ def scan(
                         str(rendered_kubernetes),
                         rendered_by=rendered_by.value,
                         aggregation_label_keys=label_keys,
+                        provider=_provider(kubernetes_provider),
                     )
                 )
             if not graphs:
@@ -543,6 +580,12 @@ def pr_diff(
     aggregation_label_key: Optional[List[str]] = typer.Option(
         None, "--aggregation-label-key", help=AGGREGATION_LABEL_KEY_HELP
     ),
+    kubernetes_provider: Optional[KubernetesProvider] = typer.Option(
+        None,
+        "--kubernetes-provider",
+        help=KUBERNETES_PROVIDER_HELP,
+        case_sensitive=False,
+    ),
 ):
     """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
     if not os.path.exists(repo):
@@ -554,8 +597,9 @@ def pr_diff(
             raise RuntimeError("Path is not a Git repository")
         resolved_base, resolved_head = _detect_pr_refs(repo, base_ref, head_ref)
         label_keys = named_label_keys(aggregation_label_key or [])
-        base_graph = _scan_graph(repo, resolved_base, label_keys)
-        head_graph = _scan_graph(repo, resolved_head, label_keys)
+        provider = _provider(kubernetes_provider)
+        base_graph = _scan_graph(repo, resolved_base, label_keys, provider)
+        head_graph = _scan_graph(repo, resolved_head, label_keys, provider)
 
         if keep_scan_outputs:
             base_out = Path(out) / "base"

@@ -171,6 +171,13 @@ def test_labeled_drift_cases(tmp_path, name, expected):
     if name == "unresolved-role":
         assert "IAM policy attachment role is unresolved" in report
         assert "Workload IAM role or instance profile is unresolved" in report
+    if name == "service-internal-load-balancer":
+        assert "[MEDIUM score=3] endpoint:private: new node introduced" in report
+        assert (
+            "Exposure: private (Service type LoadBalancer with an internal scheme)"
+        ) in report
+        assert "exposure=private" in report
+        assert "public" not in report
     if name == "datastore-call":
         assert "[MEDIUM score=5]" in report
         assert "sensitive\\_destination" in report

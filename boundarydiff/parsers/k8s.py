@@ -29,7 +29,7 @@ from boundarydiff.parsers.rbac_aggregation import (
     named_label_keys,
     selector_keys,
 )
-from boundarydiff.parsers.service_exposure import service_exposure
+from boundarydiff.parsers.service_exposure import PROVIDERS, service_exposure
 from boundarydiff.parsers.source import source_file, source_files
 
 
@@ -148,14 +148,22 @@ def parse_k8s_manifests(
     *,
     rendered_by: str | None = None,
     aggregation_label_keys: Iterable[str] = (),
+    provider: str | None = None,
 ) -> BoundaryGraph:
+    """Scan manifests. provider is the cloud provider of the target cluster."""
     # The relationship pass reports the manifest it was reading when a resource
     # has an unexpected shape, so the failure names a file instead of surfacing
     # a Python attribute or type error.
     current_file = [""]
     label_keys = named_label_keys(aggregation_label_keys)
+    if provider is not None and provider not in PROVIDERS:
+        raise ValueError(
+            "Unknown Kubernetes provider. Use one of " + ", ".join(PROVIDERS)
+        )
     try:
-        return _parse_k8s_manifests(path, rendered_by, current_file, label_keys)
+        return _parse_k8s_manifests(
+            path, rendered_by, current_file, label_keys, provider
+        )
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(
             f"{current_file[0]}: invalid Kubernetes resource shape"
@@ -167,6 +175,7 @@ def _parse_k8s_manifests(
     rendered_by: str | None,
     current_file: List[str],
     label_keys: Tuple[str, ...] = (),
+    provider: str | None = None,
 ) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
@@ -288,7 +297,7 @@ def _parse_k8s_manifests(
                     if selector and isinstance(selector, dict):
                         service_selectors.append((node_id, namespace, selector))
                     sources, exposed, unresolved = service_exposure(
-                        doc, namespace, name, str(file_path)
+                        doc, namespace, name, str(file_path), provider
                     )
                     for source_id, source_name in sources:
                         _add_node(
@@ -517,9 +526,10 @@ def _parse_k8s_manifests(
         for rule in rules:
             host = rule.get("host") or "*"
             endpoint_id = f"endpoint:{host}"
-            if str(host) == "public" or ":" in str(host):
+            if str(host) in ("public", "private") or ":" in str(host):
                 # Not a DNS name. The endpoint would merge with a node that
-                # stands for the internet, a CIDR, or another resource.
+                # stands for the internet, the network around the cluster, a
+                # CIDR, or another resource.
                 gaps.append(
                     CoverageGap(
                         "k8s.node_id_collision",

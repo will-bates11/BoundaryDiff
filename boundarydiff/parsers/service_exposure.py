@@ -1,6 +1,6 @@
 """Exposure of a Kubernetes Service outside its cluster."""
 
-from typing import Any
+from typing import Any, Iterable
 
 from boundarydiff.model.boundary import (
     Edge,
@@ -13,51 +13,88 @@ from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers.network_policy import cidr_peer
 
 AWS = "service.beta.kubernetes.io/aws-load-balancer-"
-# Annotation -> the values that declare an internal and an external balancer.
+# Provider -> annotation -> the values that declare an internal and an
+# external balancer. A provider reads its own annotations and no others.
 SCHEME_ANNOTATIONS = {
-    AWS + "scheme": ({"internal"}, {"internet-facing"}),
-    AWS + "internal": ({"true"}, {"false"}),
-    "service.beta.kubernetes.io/azure-load-balancer-internal": ({"true"}, {"false"}),
-    "networking.gke.io/load-balancer-type": ({"internal"}, {"external"}),
-    "cloud.google.com/load-balancer-type": ({"internal"}, {"external"}),
+    "aws": {
+        AWS + "scheme": ({"internal"}, {"internet-facing"}),
+        AWS + "internal": ({"true"}, {"false"}),
+    },
+    "azure": {
+        "service.beta.kubernetes.io/azure-load-balancer-internal": (
+            {"true"},
+            {"false"},
+        ),
+    },
+    "gke": {
+        "networking.gke.io/load-balancer-type": ({"internal"}, {"external"}),
+        "cloud.google.com/load-balancer-type": ({"internal"}, {"external"}),
+    },
 }
+PROVIDERS = tuple(SCHEME_ANNOTATIONS)
 PUBLIC = ("endpoint:public", "public")
+# The network around the cluster, which reaches an internal load balancer.
+PRIVATE = ("endpoint:private", "private")
 
 
-def _load_balancer_scheme(spec: dict, annotations: dict) -> str:
+def _declared(annotations: dict, providers: Iterable[str]) -> set[str]:
+    """The schemes that the annotations of these providers declare."""
     declared = set()
-    for annotation, (internal, external) in SCHEME_ANNOTATIONS.items():
-        if annotation not in annotations:
-            continue
-        value = str(annotations[annotation]).strip().lower()
-        declared.add(
-            "internal"
-            if value in internal
-            else "internet-facing" if value in external else "unknown"
-        )
+    for provider in providers:
+        for annotation, (internal, external) in SCHEME_ANNOTATIONS[provider].items():
+            if annotation not in annotations:
+                continue
+            value = str(annotations[annotation]).strip().lower()
+            declared.add(
+                "internal"
+                if value in internal
+                else "internet-facing" if value in external else "unknown"
+            )
+    return declared
+
+
+def _load_balancer_scheme(spec: dict, annotations: dict, provider: str | None) -> str:
+    """internal, internet-facing, unknown, or unread.
+
+    Without a provider, an annotation of any provider is taken at its word.
+    With one, an internal annotation of another provider is unread: the
+    cluster ignores it and creates the balancer that its default calls for,
+    which is not what the manifest asks for.
+    """
+    declared = _declared(annotations, [provider] if provider else PROVIDERS)
     if len(declared) == 1:
         return declared.pop()
     if declared:
         # Contradictory declarations do not establish a scheme.
         return "unknown"
+    # Nothing that the cluster reads declares a scheme, so a declaration that
+    # is left belongs to another provider.
+    if "internal" in _declared(annotations, PROVIDERS):
+        return "unread"
     # A dedicated controller chooses its own default, which for the AWS Load
     # Balancer Controller is internal. Without one, cloud providers create an
     # external balancer.
-    if spec.get("loadBalancerClass") or str(
+    aws_controller = provider in (None, "aws") and str(
         annotations.get(AWS + "type", "")
-    ).lower() in ("external", "nlb-ip"):
+    ).lower() in ("external", "nlb-ip")
+    if spec.get("loadBalancerClass") or aws_controller:
         return "unknown"
     return "internet-facing"
 
 
 def service_exposure(
-    doc: dict[str, Any], namespace: str, name: str, file_path: str
+    doc: dict[str, Any],
+    namespace: str,
+    name: str,
+    file_path: str,
+    provider: str | None = None,
 ) -> tuple[list[tuple[str, str]], list[Edge], list[CoverageGap]]:
     """Relationships that reach a Service from outside the cluster.
 
     Returns the source endpoints as (node ID, name), the relationships, and
     coverage gaps. Exposure that the manifest does not establish is reported
     as unknown instead of being assumed private, so a policy can refuse it.
+    provider is the cloud provider of the cluster, if it is known.
     """
     spec = doc.get("spec") or {}
     annotations = (doc.get("metadata") or {}).get("annotations") or {}
@@ -92,25 +129,66 @@ def service_exposure(
     service_type = spec.get("type") or "ClusterIP"
     if service_type == "LoadBalancer":
         description = "Service type LoadBalancer"
-        scheme = _load_balancer_scheme(spec, annotations)
+        scheme = _load_balancer_scheme(spec, annotations, provider)
+        internal = scheme == "internal"
         ranges = spec.get("loadBalancerSourceRanges") or []
-        if scheme == "unknown":
+        if scheme == "unread":
+            unknown(
+                description,
+                "Service declares an internal load balancer with an annotation "
+                f"that provider {provider} does not read",
+            )
+        elif scheme == "unknown":
             unknown(description, "Service load balancer scheme is not established")
-        elif scheme == "internet-facing" and ranges:
+        elif ranges:
+            # An internal balancer has no public address. A range admits only
+            # what reaches it through the network around the cluster, and a
+            # range of every address admits that whole network.
+            everywhere = []
             for cidr in ranges:
                 if not isinstance(cidr, str):
                     raise ValueError("Service loadBalancerSourceRanges must be CIDRs")
                 peer = cidr_peer({"cidr": cidr})
-                if peer is not None:
-                    node, scope, exposure = peer
+                if peer is None:
+                    continue
+                node, scope, exposure = peer
+                basis = f"Service loadBalancerSourceRanges {scope}"
+                if not internal:
+                    expose(
+                        (node.id, node.name),
+                        Exposure(exposure.state, basis),
+                        description,
+                    )
+                elif exposure.state == ExposureState.PUBLIC:
+                    everywhere.append(scope)
+                else:
                     expose(
                         (node.id, node.name),
                         Exposure(
-                            exposure.state, f"Service loadBalancerSourceRanges {scope}"
+                            ExposureState.PRIVATE, f"{basis} with an internal scheme"
                         ),
                         description,
                     )
-        elif scheme == "internet-facing":
+            if everywhere:
+                expose(
+                    PRIVATE,
+                    Exposure(
+                        ExposureState.PRIVATE,
+                        f"Service loadBalancerSourceRanges {', '.join(everywhere)} "
+                        "with an internal scheme",
+                    ),
+                    description,
+                )
+        elif internal:
+            expose(
+                PRIVATE,
+                Exposure(
+                    ExposureState.PRIVATE,
+                    "Service type LoadBalancer with an internal scheme",
+                ),
+                description,
+            )
+        else:
             expose(
                 PUBLIC,
                 Exposure(

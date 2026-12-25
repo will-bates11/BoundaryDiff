@@ -39,6 +39,9 @@ public ingress and any added medium-or-higher risk finding.
 - `network-policy-removed` deletes the only NetworkPolicy that isolates a
   workload. Only a relationship is removed, and the lost isolation still blocks.
 - `service-load-balancer` changes a ClusterIP Service to type LoadBalancer.
+- `service-internal-load-balancer` changes a ClusterIP Service to an internal
+  load balancer. Nothing public is added, and the new private exposure is a
+  medium finding.
 - `rbac-anonymous-admin` binds the built-in `cluster-admin` role to
   unauthenticated users.
 - `harmless-move` renames the manifest containing a Deployment and Service.
