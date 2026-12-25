@@ -1,0 +1,43 @@
+{
+  "format_version": "1.2",
+  "complete": true,
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_security_group.frontend",
+          "mode": "managed",
+          "type": "aws_security_group",
+          "name": "frontend",
+          "values": {
+            "ingress": [
+              {"from_port": 443, "to_port": 443, "cidr_blocks": ["0.0.0.0/0"]}
+            ]
+          }
+        },
+        {
+          "address": "aws_security_group.review",
+          "mode": "managed",
+          "type": "aws_security_group",
+          "name": "review",
+          "values": {
+            "ingress": [
+              {"protocol": "fixture-sensitive-value", "cidr_blocks": ["0.0.0.0/0"]}
+            ]
+          },
+          "sensitive_values": {"ingress": [{"protocol": true}]}
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_security_group.frontend",
+      "change": {
+        "actions": ["create"],
+        "after_unknown": {"ingress": [{"protocol": true}]},
+        "after_sensitive": {}
+      }
+    }
+  ]
+}

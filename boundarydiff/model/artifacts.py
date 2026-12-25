@@ -1,0 +1,195 @@
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+from boundarydiff.diff.diff import Diff, edge_key
+from boundarydiff.model.boundary import (
+    BoundaryGraph,
+    Edge,
+    EdgeType,
+    Evidence,
+    Exposure,
+    ExposureState,
+    Node,
+    NodeType,
+)
+from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+
+
+def load_object(path: Path) -> Dict[str, Any]:
+    with path.open("rb") as file:
+        payload = file.read(MAX_ARTIFACT_BYTES + 1)
+    if len(payload) > MAX_ARTIFACT_BYTES:
+        raise ValueError(f"{path.name} exceeds the 64 MiB artifact limit")
+    try:
+        data = json.loads(
+            payload.decode("utf-8"),
+            parse_constant=_invalid_constant,
+            object_pairs_hook=_unique_object,
+        )
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError(f"{path.name} is not valid UTF-8 JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} must contain a JSON object")
+    return data
+
+
+def _unique_object(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("Duplicate JSON object field")
+        record[key] = value
+    return record
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError("Expected a finite JSON number")
+
+
+def _records(data: Dict[str, Any], field: str) -> List[Dict[str, Any]]:
+    records = data.get(field)
+    if not isinstance(records, list) or not all(
+        isinstance(record, dict) for record in records
+    ):
+        raise ValueError(f"{field} must be an array of objects")
+    return records
+
+
+def _string(record: Dict[str, Any], field: str) -> str:
+    value = record.get(field)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be a nonempty string")
+    return value
+
+
+def _optional_string(record: Dict[str, Any], field: str):
+    value = record.get(field)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{field} must be a string or null")
+    return value
+
+
+def _evidence(record: Dict[str, Any]) -> list[Evidence]:
+    return [
+        Evidence(
+            file=_optional_string(item, "file") or "",
+            line_range=_optional_string(item, "line_range"),
+            resource_name=_optional_string(item, "resource_name") or "",
+        )
+        for item in _records(record, "evidence")
+    ]
+
+
+def _nodes(data: Dict[str, Any], field: str) -> List[Node]:
+    nodes = []
+    seen = set()
+    for record in _records(data, field):
+        node_id = _string(record, "id")
+        if node_id in seen:
+            raise ValueError(f"{field} contains duplicate node IDs")
+        seen.add(node_id)
+        metadata = record.get("metadata")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("metadata must be an object or null")
+        nodes.append(
+            Node(
+                node_id,
+                NodeType(_string(record, "type")),
+                _string(record, "name"),
+                metadata,
+                _evidence(record) if "evidence" in record else [],
+            )
+        )
+    return nodes
+
+
+def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
+    edges = []
+    seen = set()
+    for record in _records(data, field):
+        exposure = None
+        if "exposure" in record:
+            entry = record["exposure"]
+            if not isinstance(entry, dict) or set(entry) != {"state", "basis"}:
+                raise ValueError("exposure must include state and basis")
+            exposure = Exposure(
+                ExposureState(_string(entry, "state")), _string(entry, "basis")
+            )
+        edge = Edge(
+            _string(record, "from_node"),
+            _string(record, "to_node"),
+            EdgeType(_string(record, "type")),
+            _evidence(record),
+            _optional_string(record, "from_boundary"),
+            _optional_string(record, "to_boundary"),
+            _optional_string(record, "reason"),
+            exposure,
+        )
+        key = edge_key(edge)
+        if key in seen:
+            raise ValueError(f"{field} contains duplicate relationships")
+        seen.add(key)
+        edges.append(edge)
+    return edges
+
+
+def read_coverage(value: Any) -> ScanCoverage | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("coverage must be an object")
+    inputs = value.get("inputs")
+    if not isinstance(inputs, list) or not all(
+        isinstance(name, str) and name for name in inputs
+    ):
+        raise ValueError("coverage inputs must be an array of source paths")
+    gaps = [
+        CoverageGap(
+            _string(item, "code"),
+            _string(item, "file"),
+            _string(item, "resource"),
+            _string(item, "message"),
+        )
+        for item in _records(value, "gaps")
+    ]
+    origins = value.get("origins", [])
+    if not isinstance(origins, list) or not all(
+        isinstance(origin, str) and origin for origin in origins
+    ):
+        raise ValueError("coverage origins must be an array of strings")
+    report = ScanCoverage.collect(inputs, gaps, origins)
+    if value.get("status") != report.status:
+        raise ValueError("coverage status disagrees with its diagnostics")
+    return report
+
+
+def read_graph(path: Path) -> BoundaryGraph:
+    data = load_object(path)
+    version = data.get("version", "1.0")
+    if version != "1.0":
+        raise ValueError("Unsupported boundary graph version")
+    return BoundaryGraph(
+        _nodes(data, "nodes"),
+        _edges(data, "edges"),
+        version,
+        read_coverage(data.get("coverage")),
+    )
+
+
+def read_diff(data: Dict[str, Any]) -> Diff:
+    coverage = data.get("coverage", {})
+    if not isinstance(coverage, dict):
+        raise ValueError("diff coverage must be an object")
+    if "coverage" in data and set(coverage) != {"base", "head"}:
+        raise ValueError("diff coverage requires base and head")
+    return Diff(
+        _nodes(data, "added_nodes"),
+        _nodes(data, "removed_nodes"),
+        _edges(data, "added_edges"),
+        _edges(data, "removed_edges"),
+        read_coverage(coverage.get("base")),
+        read_coverage(coverage.get("head")),
+    )

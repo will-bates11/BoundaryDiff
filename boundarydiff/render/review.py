@@ -1,0 +1,200 @@
+import re
+from collections import defaultdict
+from html import escape
+from pathlib import Path
+from typing import TextIO
+
+from boundarydiff.diff.diff import Diff
+from boundarydiff.model.boundary import Edge, Node
+from boundarydiff.model.coverage import ScanCoverage
+
+
+def _text(value) -> str:
+    text = " ".join(str(value).split())
+    return re.sub(r"([\\`*_\[\]|])", r"\\\1", escape(text, quote=False))
+
+
+def coverage_summary(report: ScanCoverage | None) -> str:
+    if report is None:
+        return "unavailable"
+    return f"{report.status} ({len(report.inputs)} inputs, {len(report.gaps)} gaps)"
+
+
+def _identifier(value: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_.-]+", value):
+        return f"`{value}`"
+    return _text(value)
+
+
+def _identity(item: Node | Edge) -> str:
+    if isinstance(item, Node):
+        return f"{item.type.value} {_text(item.name)} ({_text(item.id)})"
+    return f"{_text(item.from_node)} -> {_text(item.to_node)} ({item.type.value})"
+
+
+def _describe(item: Node | Edge) -> str:
+    label = _identity(item)
+    return (
+        f"{label}: {_text(item.reason)}"
+        if isinstance(item, Edge) and item.reason
+        else label
+    )
+
+
+def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
+    if isinstance(item, Edge) and item.exposure:
+        file.write(
+            f"{indent}- Exposure: {item.exposure.state.value} ({_text(item.exposure.basis)})\n"
+        )
+    if isinstance(item, Node) and item.metadata:
+        if isinstance(rules := item.metadata.get("rules"), list):
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    continue
+                keys = (
+                    "apiGroups",
+                    "resources",
+                    "resourceNames",
+                    "verbs",
+                    "nonResourceURLs",
+                )
+                details = ", ".join(
+                    f"{key}={_text(rule[key])}" for key in keys if key in rule
+                )
+                if details:
+                    file.write(f"{indent}- Permission: {details}\n")
+        for key in ("declared_scheme", "policy_sha256"):
+            if key in item.metadata:
+                file.write(f"{indent}- {key}: {_text(item.metadata[key])}\n")
+    for evidence in item.evidence:
+        where = _text(evidence.file)
+        if evidence.line_range:
+            where += ":" + _text(evidence.line_range)
+        resource = (
+            f" ({_text(evidence.resource_name)})" if evidence.resource_name else ""
+        )
+        file.write(f"{indent}- Source: {where}{resource}\n")
+    if not item.evidence:
+        file.write(f"{indent}- Source: unavailable\n")
+
+
+def _change_groups(before: list, after: list, key):
+    old = defaultdict(list)
+    new = defaultdict(list)
+    for item in before:
+        old[key(item)].append(item)
+    for item in after:
+        new[key(item)].append(item)
+    for name in dict.fromkeys([*old, *new]):
+        if len(old[name]) == len(new[name]) == 1:
+            yield old[name][0], new[name][0]
+        else:
+            yield from ((item, None) for item in old[name])
+            yield from ((None, item) for item in new[name])
+
+
+def _write_changes(file: TextIO, title: str, groups) -> None:
+    file.write(f"\n## {title}\n\n")
+    for before, after in groups:
+        if before is not None and after is not None:
+            file.write(f"- Modified {_identity(after)}\n")
+        else:
+            file.write("- Added\n" if after is not None else "- Removed\n")
+        for side, item in (("Before", before), ("After", after)):
+            if item is None:
+                file.write(f"  - {side}: none\n")
+            else:
+                file.write(f"  - {side}: {_describe(item)}\n")
+                _details(file, item, "    ")
+
+
+def write_review(
+    path: Path,
+    diff: Diff,
+    risk: dict,
+    violations: list[dict] | None = None,
+    notices: list[dict] | None = None,
+) -> None:
+    with path.open("w", encoding="utf-8") as file:
+        file.write(
+            "# Boundary Diff\n\n"
+            if violations is None
+            else "# Boundary Policy Review\n\n"
+        )
+        if violations is not None:
+            file.write("## Policy Decision\n\n")
+            file.write("Blocked.\n\n" if violations else "Passed.\n\n")
+            for label, decisions in (("Block", violations), ("Warning", notices or [])):
+                for decision in decisions:
+                    file.write(
+                        f"- {label}, rule {_identifier(decision['rule'])}: {_text(decision['message'])}\n"
+                    )
+                    for item in decision.get("context", {}).get("evidence", []):
+                        where = _text(item["file"])
+                        if item.get("line_range"):
+                            where += ":" + _text(item["line_range"])
+                        resource = (
+                            f" ({_text(item['resource_name'])})"
+                            if item.get("resource_name")
+                            else ""
+                        )
+                        file.write(f"  - Source: {where}{resource}\n")
+                    for finding in decision.get("context", {}).get("findings", []):
+                        file.write(
+                            f"  - Finding: {_text(finding['id'])} ({_text(finding['severity'])})\n"
+                        )
+
+        summary = risk["summary"]
+        file.write("## Risk Summary\n\n")
+        file.write(f"- Total risk score: {summary['total_score']}\n")
+        file.write(f"- Max severity: {summary['max_severity']}\n")
+        file.write(f"- Findings: {summary['added_findings']}\n")
+        counts = summary["counts"]
+        file.write(
+            "- Severity counts: "
+            + ", ".join(
+                f"{label}={counts[label]}"
+                for label in ("critical", "high", "medium", "low")
+            )
+            + "\n"
+        )
+
+        file.write("\n## Scan Coverage\n\n")
+        for side, report in (
+            ("Base", diff.base_coverage),
+            ("Head", diff.head_coverage),
+        ):
+            file.write(f"- {side}: {coverage_summary(report)}\n")
+            if report is not None:
+                if report.origins:
+                    file.write(
+                        "  - Input origin: "
+                        + ", ".join(map(_text, report.origins))
+                        + "\n"
+                    )
+                for gap in report.gaps:
+                    file.write(
+                        f"  - {_identifier(gap.code)} in {_text(gap.file)} ({_text(gap.resource)}): {_text(gap.message)}\n"
+                    )
+
+        _write_changes(
+            file,
+            "Node Changes",
+            _change_groups(diff.removed_nodes, diff.added_nodes, lambda node: node.id),
+        )
+        _write_changes(
+            file,
+            "Relationship Changes",
+            _change_groups(
+                diff.removed_edges,
+                diff.added_edges,
+                lambda edge: (edge.from_node, edge.to_node, edge.type),
+            ),
+        )
+
+        file.write("\n## Risk Findings\n\n")
+        for finding in risk["findings"]:
+            severity = str(finding["severity"]).upper()
+            file.write(
+                f"- [{severity} score={finding['score']}] {_text(finding['id'])}\n"
+            )

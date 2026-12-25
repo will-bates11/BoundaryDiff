@@ -1,0 +1,65 @@
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from boundarydiff.model.boundary import BoundaryGraph
+from boundarydiff.model.coverage import ScanCoverage
+
+
+def node_to_dict(node):
+    record = {
+        "id": node.id,
+        "type": node.type.value,
+        "name": node.name,
+        "metadata": node.metadata,
+    }
+    if node.evidence:
+        record["evidence"] = [asdict(item) for item in node.evidence]
+    return record
+
+
+def edge_to_dict(edge):
+    record = {
+        "from_node": edge.from_node,
+        "to_node": edge.to_node,
+        "type": edge.type.value,
+        "evidence": [
+            {
+                "file": e.file,
+                "line_range": e.line_range,
+                "resource_name": e.resource_name,
+            }
+            for e in edge.evidence
+        ],
+        "from_boundary": edge.from_boundary,
+        "to_boundary": edge.to_boundary,
+        "reason": edge.reason,
+    }
+    if edge.exposure is not None:
+        record["exposure"] = asdict(edge.exposure)
+    return record
+
+
+def coverage_to_dict(coverage: ScanCoverage | None):
+    if coverage is None:
+        return None
+    record = {
+        "status": coverage.status,
+        "inputs": list(coverage.inputs),
+        "gaps": [asdict(gap) for gap in coverage.gaps],
+    }
+    if coverage.origins:
+        record["origins"] = list(coverage.origins)
+    return record
+
+
+def render_json(graph: BoundaryGraph, out_dir: str):
+    data = {
+        "nodes": [node_to_dict(n) for n in graph.nodes],
+        "edges": [edge_to_dict(e) for e in graph.edges],
+        "version": graph.version,
+    }
+    if graph.coverage is not None:
+        data["coverage"] = coverage_to_dict(graph.coverage)
+    with open(Path(out_dir) / "boundaries.json", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)

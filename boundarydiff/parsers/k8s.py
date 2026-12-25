@@ -1,0 +1,575 @@
+from pathlib import Path
+from typing import Any, Dict, List
+from urllib.parse import urlparse
+
+import yaml
+
+from boundarydiff.diff.diff import edge_key
+from boundarydiff.model.boundary import (
+    BoundaryGraph,
+    Edge,
+    EdgeType,
+    Evidence,
+    Exposure,
+    ExposureState,
+    Node,
+    NodeType,
+)
+from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.network_policy import Workload, network_policy_graph
+from boundarydiff.parsers.source import source_file, source_files
+
+
+def _service_name_candidates(value: str) -> List[str]:
+    value = (value or "").strip()
+    if not value:
+        return []
+
+    candidates = [value]
+
+    # Support env values like "http://backend-svc" and "backend-svc.default.svc.cluster.local".
+    parse_value = value if "://" in value else f"//{value}"
+    host = urlparse(parse_value).hostname
+    if host:
+        candidates.append(host)
+        candidates.append(host.split(".")[0])
+
+    return list(dict.fromkeys(candidates))
+
+
+def _add_node(
+    nodes_by_id: Dict[str, Node],
+    node_id: str,
+    node_type: NodeType,
+    name: str,
+    metadata: Dict[str, Any] = None,
+    evidence: Evidence | None = None,
+) -> None:
+    if node_id not in nodes_by_id:
+        nodes_by_id[node_id] = Node(
+            id=node_id, type=node_type, name=name, metadata=metadata or {}
+        )
+    if evidence is not None and evidence not in nodes_by_id[node_id].evidence:
+        nodes_by_id[node_id].evidence.append(evidence)
+
+
+def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> BoundaryGraph:
+    nodes_by_id: Dict[str, Node] = {}
+    edges: List[Edge] = []
+    inputs: set[str] = set()
+    gaps: list[CoverageGap] = []
+
+    # Store workloads and their selectors for resolution
+    workloads: list[Workload] = []
+    namespaces: dict[str, dict[str, str]] = {}
+    ingress_controllers: dict[str, str] = {}
+    service_ids = set()
+
+    # Store resources for 2nd pass
+    policies: List[Dict[str, Any]] = []
+    ingresses: List[Dict[str, Any]] = []
+    deployments: List[Dict[str, Any]] = []
+    role_bindings: List[Dict[str, Any]] = []
+    cluster_role_bindings: List[Dict[str, Any]] = []
+
+    unmodeled_kinds = {
+        "CronJob",
+        "DaemonSet",
+        "Gateway",
+        "GRPCRoute",
+        "HTTPRoute",
+        "Job",
+        "List",
+        "Pod",
+        "StatefulSet",
+        "TCPRoute",
+        "TLSRoute",
+        "UDPRoute",
+    }
+
+    # Pass 1: Collect Nodes and raw resources
+    suffixes = (".yaml", ".yml")
+    if rendered_by and not Path(path).is_dir():
+        manifests = (source_file(Path(path), suffixes),)
+    else:
+        manifests = source_files(path, suffixes)
+    for file_path, source in manifests:
+        try:
+            docs = list(yaml.safe_load_all(source))
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            line = f":{mark.line + 1}" if mark is not None else ""
+            raise ValueError(f"{file_path}{line}: invalid YAML") from exc
+
+        try:
+            for doc in docs:
+                if not doc or not isinstance(doc, dict):
+                    continue
+
+                kind = doc.get("kind")
+                if isinstance(kind, str) and kind in unmodeled_kinds:
+                    inputs.add(file_path)
+                    name = (doc.get("metadata") or {}).get("name") or kind
+                    gaps.append(
+                        CoverageGap(
+                            "k8s.resource_kind_unmodeled",
+                            file_path,
+                            str(name),
+                            f"Resource kind {kind} is not modeled",
+                        )
+                    )
+                    continue
+                if kind not in (
+                    "Service",
+                    "Deployment",
+                    "Ingress",
+                    "NetworkPolicy",
+                    "Namespace",
+                    "IngressClass",
+                    "ServiceAccount",
+                    "Role",
+                    "ClusterRole",
+                    "RoleBinding",
+                    "ClusterRoleBinding",
+                ):
+                    continue
+                inputs.add(file_path)
+                name = doc.get("metadata", {}).get("name", "")
+                namespace = doc.get("metadata", {}).get("namespace", "default")
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or not isinstance(namespace, str)
+                ):
+                    raise ValueError("expected a resource name and namespace")
+                if not isinstance(doc.get("spec", {}), dict):
+                    raise ValueError("expected a resource spec mapping")
+
+                evidence = Evidence(file=file_path, resource_name=name)
+                if kind == "Service":
+                    node_id = f"workload:{namespace}:{name}"
+                    service_ids.add(node_id)
+                    _add_node(
+                        nodes_by_id, node_id, NodeType.WORKLOAD, name, evidence=evidence
+                    )
+
+                    selector = doc.get("spec", {}).get("selector", {})
+                    if selector:
+                        workloads.append(Workload(node_id, namespace, selector, False))
+
+                elif kind == "Deployment":
+                    node_id = f"workload:{namespace}:{name}"
+                    _add_node(
+                        nodes_by_id, node_id, NodeType.WORKLOAD, name, evidence=evidence
+                    )
+
+                    spec = doc.get("spec", {})
+                    template = spec.get("template", {})
+                    labels = template.get("metadata", {}).get("labels")
+                    selector = (
+                        labels
+                        if labels is not None
+                        else spec.get("selector", {}).get("matchLabels", {})
+                    )
+                    workloads.append(
+                        Workload(node_id, namespace, selector, labels is not None)
+                    )
+                    pod_spec = template.get("spec", {})
+                    deployments.append(
+                        {
+                            "id": node_id,
+                            "namespace": namespace,
+                            "name": name,
+                            "doc": doc,
+                            "file": str(file_path),
+                            "service_account_name": pod_spec.get("serviceAccountName")
+                            or "default",
+                        }
+                    )
+
+                elif kind == "Ingress":
+                    ingresses.append(
+                        {
+                            "doc": doc,
+                            "file": str(file_path),
+                            "name": name,
+                            "namespace": namespace,
+                        }
+                    )
+
+                elif kind == "NetworkPolicy":
+                    policies.append(
+                        {
+                            "doc": doc,
+                            "file": str(file_path),
+                            "name": name,
+                            "namespace": namespace,
+                        }
+                    )
+
+                elif kind == "Namespace":
+                    namespaces[name] = doc["metadata"].get("labels") or {}
+                elif kind == "IngressClass":
+                    ingress_controllers[name] = doc.get("spec", {}).get(
+                        "controller", ""
+                    )
+
+                elif kind == "ServiceAccount":
+                    sa_node_id = f"identity:sa:{namespace}:{name}"
+                    _add_node(
+                        nodes_by_id,
+                        sa_node_id,
+                        NodeType.IDENTITY,
+                        name,
+                        evidence=evidence,
+                    )
+
+                elif kind == "Role":
+                    role_node_id = f"boundary:rbac_role:{namespace}:{name}"
+                    _add_node(
+                        nodes_by_id,
+                        role_node_id,
+                        NodeType.BOUNDARY,
+                        name,
+                        {"rules": doc.get("rules", [])},
+                        evidence=evidence,
+                    )
+
+                elif kind == "ClusterRole":
+                    role_node_id = f"boundary:rbac_cluster_role:{name}"
+                    _add_node(
+                        nodes_by_id,
+                        role_node_id,
+                        NodeType.BOUNDARY,
+                        name,
+                        {"rules": doc.get("rules", [])},
+                        evidence=evidence,
+                    )
+
+                elif kind == "RoleBinding":
+                    role_bindings.append(
+                        {
+                            "doc": doc,
+                            "file": str(file_path),
+                            "name": name,
+                            "namespace": namespace,
+                        }
+                    )
+
+                elif kind == "ClusterRoleBinding":
+                    cluster_role_bindings.append(
+                        {
+                            "doc": doc,
+                            "file": str(file_path),
+                            "name": name,
+                            "namespace": namespace,
+                        }
+                    )
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError(f"{file_path}: invalid Kubernetes resource shape") from exc
+
+    def find_service_node(service_name: str, namespace: str) -> str:
+        target_id = f"workload:{namespace}:{service_name}"
+        if target_id in service_ids:
+            return target_id
+        return ""
+
+    def role_ref_to_node_id(binding_namespace: str, role_ref: Dict[str, Any]) -> str:
+        role_name = role_ref.get("name", "")
+        role_kind = role_ref.get("kind", "")
+        if not role_name:
+            return ""
+
+        if role_kind == "Role":
+            role_node_id = f"boundary:rbac_role:{binding_namespace}:{role_name}"
+        else:
+            role_node_id = f"boundary:rbac_cluster_role:{role_name}"
+
+        _add_node(nodes_by_id, role_node_id, NodeType.BOUNDARY, role_name)
+        return role_node_id
+
+    # Pass 2: Process Edges
+    # 2a. Ingresses
+    for ingress in ingresses:
+        doc = ingress["doc"]
+        namespace = ingress["namespace"]
+        spec = doc.get("spec", {})
+        rules = spec.get("rules", [])
+        annotations = doc.get("metadata", {}).get("annotations") or {}
+        ingress_class = spec.get("ingressClassName") or annotations.get(
+            "kubernetes.io/ingress.class", "unspecified"
+        )
+        scheme = annotations.get("alb.ingress.kubernetes.io/scheme")
+        declared_scheme = (
+            scheme if scheme in ("internet-facing", "internal") else "unknown"
+        )
+
+        controller = ingress_controllers.get(ingress_class)
+        legacy_alb = not spec.get("ingressClassName") and ingress_class == "alb"
+        if controller == "ingress.k8s.aws/alb" or (controller is None and legacy_alb):
+            exposure = Exposure(
+                {
+                    "internet-facing": ExposureState.PUBLIC,
+                    "internal": ExposureState.PRIVATE,
+                }.get(declared_scheme, ExposureState.UNKNOWN),
+                f"ALB ingress scheme {declared_scheme}",
+            )
+        else:
+            exposure = Exposure(
+                ExposureState.UNKNOWN, "Ingress controller or scheme not established"
+            )
+
+        if exposure.state == ExposureState.UNKNOWN:
+            gaps.append(
+                CoverageGap(
+                    "k8s.ingress_exposure_unknown",
+                    ingress["file"],
+                    ingress["name"],
+                    exposure.basis,
+                )
+            )
+        # A default backend does not establish a hostname.
+        default_backend_service = (
+            doc.get("spec", {}).get("defaultBackend", {}).get("service", {}).get("name")
+        )
+        if spec.get("defaultBackend") and not default_backend_service:
+            gaps.append(
+                CoverageGap(
+                    "k8s.ingress_backend_unmodeled",
+                    ingress["file"],
+                    ingress["name"],
+                    "Ingress default backend does not reference a Service",
+                )
+            )
+        if default_backend_service:
+            rules = [
+                *rules,
+                {
+                    "host": "*",
+                    "http": {
+                        "paths": [
+                            {
+                                "backend": doc["spec"]["defaultBackend"],
+                                "path": "<default>",
+                            }
+                        ]
+                    },
+                },
+            ]
+
+        for rule in rules:
+            host = rule.get("host") or "*"
+            endpoint_id = f"endpoint:{host}"
+            _add_node(
+                nodes_by_id,
+                endpoint_id,
+                NodeType.ENDPOINT,
+                host,
+                evidence=Evidence(file=ingress["file"], resource_name=ingress["name"]),
+            )
+            for path_rule in rule.get("http", {}).get("paths", []):
+                backend = path_rule.get("backend", {}).get("service", {})
+                service_name = backend.get("name", "")
+                service_port = backend.get("port", {})
+                port = service_port.get("number", service_port.get("name"))
+                route = path_rule.get("path", "/")
+                path_type = path_rule.get("pathType", "unspecified")
+                if not service_name:
+                    gaps.append(
+                        CoverageGap(
+                            "k8s.ingress_backend_unmodeled",
+                            ingress["file"],
+                            ingress["name"],
+                            "Ingress path backend does not reference a Service",
+                        )
+                    )
+                    continue
+                if not find_service_node(service_name, namespace):
+                    gaps.append(
+                        CoverageGap(
+                            "k8s.ingress_service_unresolved",
+                            ingress["file"],
+                            ingress["name"],
+                            "Ingress backend Service is absent from the scan input",
+                        )
+                    )
+                edges.append(
+                    Edge(
+                        from_node=endpoint_id,
+                        to_node=f"workload:{namespace}:{service_name}",
+                        type=EdgeType.CALLS,
+                        evidence=[
+                            Evidence(
+                                file=ingress["file"], resource_name=ingress["name"]
+                            )
+                        ],
+                        reason=(
+                            f"Ingress route {route} ({path_type}) to port {port}; "
+                            f"class {ingress_class}; declared ALB scheme {declared_scheme}"
+                        ),
+                        exposure=exposure,
+                    )
+                )
+
+    # 2b. Deployments
+    for deployment in deployments:
+        doc = deployment["doc"]
+        containers = (
+            doc.get("spec", {})
+            .get("template", {})
+            .get("spec", {})
+            .get("containers", [])
+        )
+
+        # Workload assumes service account identity
+        service_account_name = deployment["service_account_name"]
+        service_account_node = (
+            f"identity:sa:{deployment['namespace']}:{service_account_name}"
+        )
+        _add_node(
+            nodes_by_id,
+            service_account_node,
+            NodeType.IDENTITY,
+            service_account_name,
+        )
+        edges.append(
+            Edge(
+                from_node=deployment["id"],
+                to_node=service_account_node,
+                type=EdgeType.ASSUMES_IDENTITY,
+                evidence=[
+                    Evidence(file=deployment["file"], resource_name=deployment["name"])
+                ],
+                reason=f"Deployment uses ServiceAccount {service_account_name}",
+            )
+        )
+
+        # Implicit app-to-app calls inferred from env vars
+        for container in containers:
+            for env in container.get("env", []):
+                value = env.get("value", "")
+                if not isinstance(value, str) or not value:
+                    continue
+
+                for candidate in _service_name_candidates(value):
+                    target_id = find_service_node(candidate, deployment["namespace"])
+                    if target_id and target_id != deployment["id"]:
+                        edges.append(
+                            Edge(
+                                from_node=deployment["id"],
+                                to_node=target_id,
+                                type=EdgeType.CALLS,
+                                evidence=[
+                                    Evidence(
+                                        file=deployment["file"],
+                                        resource_name=deployment["name"],
+                                    )
+                                ],
+                                reason=(
+                                    f"Env var {env.get('name', '')} points to Service "
+                                    f"{candidate}"
+                                ),
+                            )
+                        )
+                        break
+
+    # 2c. NetworkPolicies
+    for policy in policies:
+        try:
+            graph = network_policy_graph(policy, workloads, namespaces)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{policy['file']}: invalid NetworkPolicy {policy['name']}"
+            ) from exc
+        for node in graph.nodes:
+            nodes_by_id.setdefault(node.id, node)
+        edges.extend(graph.edges)
+        if graph.coverage is not None:
+            gaps.extend(graph.coverage.gaps)
+
+    # 2d. RBAC bindings
+    for binding in role_bindings:
+        doc = binding["doc"]
+        namespace = binding["namespace"]
+        role_node_id = role_ref_to_node_id(namespace, doc.get("roleRef", {}))
+        if not role_node_id:
+            continue
+
+        for subject in doc.get("subjects", []):
+            subject_kind = subject.get("kind", "")
+            subject_name = subject.get("name", "")
+            subject_namespace = subject.get("namespace") or namespace
+            if not subject_name:
+                continue
+
+            if subject_kind == "ServiceAccount":
+                subject_node_id = f"identity:sa:{subject_namespace}:{subject_name}"
+            elif subject_kind == "User":
+                subject_node_id = f"identity:user:{subject_name}"
+            elif subject_kind == "Group":
+                subject_node_id = f"identity:group:{subject_name}"
+            else:
+                continue
+
+            _add_node(nodes_by_id, subject_node_id, NodeType.IDENTITY, subject_name)
+            edges.append(
+                Edge(
+                    from_node=subject_node_id,
+                    to_node=role_node_id,
+                    type=EdgeType.CROSSES_BOUNDARY,
+                    evidence=[
+                        Evidence(file=binding["file"], resource_name=binding["name"])
+                    ],
+                    reason="RoleBinding grants permissions",
+                )
+            )
+
+    for binding in cluster_role_bindings:
+        doc = binding["doc"]
+        role_node_id = role_ref_to_node_id("cluster", doc.get("roleRef", {}))
+        if not role_node_id:
+            continue
+
+        for subject in doc.get("subjects", []):
+            subject_kind = subject.get("kind", "")
+            subject_name = subject.get("name", "")
+            subject_namespace = subject.get("namespace") or "default"
+            if not subject_name:
+                continue
+
+            if subject_kind == "ServiceAccount":
+                subject_node_id = f"identity:sa:{subject_namespace}:{subject_name}"
+            elif subject_kind == "User":
+                subject_node_id = f"identity:user:{subject_name}"
+            elif subject_kind == "Group":
+                subject_node_id = f"identity:group:{subject_name}"
+            else:
+                continue
+
+            _add_node(nodes_by_id, subject_node_id, NodeType.IDENTITY, subject_name)
+            edges.append(
+                Edge(
+                    from_node=subject_node_id,
+                    to_node=role_node_id,
+                    type=EdgeType.CROSSES_BOUNDARY,
+                    evidence=[
+                        Evidence(file=binding["file"], resource_name=binding["name"])
+                    ],
+                    reason="ClusterRoleBinding grants permissions",
+                )
+            )
+
+    deduped_edges = list({edge_key(edge): edge for edge in edges}.values())
+    return BoundaryGraph(
+        nodes=list(nodes_by_id.values()),
+        edges=deduped_edges,
+        coverage=ScanCoverage.collect(
+            inputs,
+            gaps,
+            (
+                (f"kubernetes-rendered:{rendered_by}",)
+                if rendered_by
+                else (("kubernetes-source",) if inputs else ())
+            ),
+        ),
+    )

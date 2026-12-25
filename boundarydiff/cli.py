@@ -1,0 +1,647 @@
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from enum import Enum
+from pathlib import Path, PureWindowsPath
+from threading import Timer
+from typing import Any, Dict, List, Optional, Tuple
+
+import typer
+
+from boundarydiff.diff.diff import Diff, compute_diff, edge_key
+from boundarydiff.diff.risk import assess_diff_risk
+from boundarydiff.model.artifacts import load_object, read_diff, read_graph
+from boundarydiff.model.boundary import BoundaryGraph
+from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.parsers.k8s import parse_k8s_manifests
+from boundarydiff.parsers.terraform import parse_terraform_files
+from boundarydiff.parsers.terraform_plan import parse_terraform_plan
+from boundarydiff.policy.opa import check_policy_opa
+from boundarydiff.policy.policy import check_policy
+from boundarydiff.render.dot import render_dot
+from boundarydiff.render.html import render_html
+from boundarydiff.render.json import (
+    coverage_to_dict,
+    edge_to_dict,
+    node_to_dict,
+    render_json,
+)
+from boundarydiff.render.md import render_md
+from boundarydiff.render.review import coverage_summary, write_review
+
+
+class Renderer(str, Enum):
+    HELM = "helm"
+    KUSTOMIZE = "kustomize"
+
+
+class OutputFormat(str, Enum):
+    JSON = "json"
+    DOT = "dot"
+    MD = "md"
+    HTML = "html"
+    ALL = "all"
+
+
+app = typer.Typer()
+
+
+def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
+    all_nodes = []
+    all_edges = []
+    for g in graphs:
+        all_nodes.extend(g.nodes)
+        all_edges.extend(g.edges)
+    # Dedup nodes by id
+    nodes_dict = {n.id: n for n in all_nodes}
+    nodes = list(nodes_dict.values())
+    # Dedup edges by (from, to, type, reason)
+    edges_dict = {edge_key(e): e for e in all_edges}
+    edges = list(edges_dict.values())
+    reports = [graph.coverage for graph in graphs if graph.coverage is not None]
+    coverage = (
+        ScanCoverage.collect(
+            (item for report in reports for item in report.inputs),
+            (gap for report in reports for gap in report.gaps),
+            (origin for report in reports for origin in report.origins),
+        )
+        if len(reports) == len(graphs)
+        else None
+    )
+    return BoundaryGraph(nodes=nodes, edges=edges, coverage=coverage)
+
+
+def _build_graph(scan_path: str) -> BoundaryGraph:
+    k8s_graph = parse_k8s_manifests(scan_path)
+    tf_graph = parse_terraform_files(scan_path)
+    return merge_graphs([k8s_graph, tf_graph])
+
+
+def _run_git(
+    repo_path: str, args: List[str], text: bool = True
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", repo_path] + args,
+        capture_output=True,
+        text=text,
+        timeout=30,
+    )
+
+
+def _is_git_repo(path: str) -> bool:
+    result = _run_git(path, ["rev-parse", "--is-inside-work-tree"])
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def _resolve_first_ref(repo_path: str, candidates: List[str]) -> Optional[str]:
+    for candidate in candidates:
+        if not candidate:
+            continue
+        result = _run_git(
+            repo_path,
+            ["rev-parse", "--verify", "--end-of-options", f"{candidate}^{{commit}}"],
+        )
+        if result.returncode == 0:
+            return candidate
+    return None
+
+
+def _write_git_archive(repo_path: str, commit: str, archive_path: Path) -> None:
+    limit = 128 * 1024 * 1024
+    size = 0
+    with (
+        subprocess.Popen(
+            ["git", "-C", repo_path, "archive", "--format=tar", commit],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as proc,
+        archive_path.open("xb") as output,
+    ):
+        assert proc.stdout is not None
+        deadline = Timer(30, proc.kill)
+        deadline.start()
+        try:
+            for block in iter(lambda: proc.stdout.read(1024 * 1024), b""):
+                size += len(block)
+                if size > limit:
+                    raise ValueError("Git snapshot exceeds 128 MiB")
+                output.write(block)
+            if proc.wait() != 0:
+                raise RuntimeError("Git snapshot export failed or timed out")
+        finally:
+            deadline.cancel()
+            if proc.poll() is None:
+                proc.kill()
+
+
+def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
+    resolved = _run_git(
+        repo_path, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]
+    )
+    if resolved.returncode != 0:
+        raise RuntimeError("Cannot resolve Git ref to a commit")
+    with tempfile.TemporaryDirectory(prefix="boundarydiff-archive-") as temporary:
+        archive_path = Path(temporary) / "snapshot.tar"
+        _write_git_archive(repo_path, resolved.stdout.strip(), archive_path)
+        root = Path(destination)
+        with tarfile.open(archive_path, mode="r:") as archive:
+            for member in archive:
+                name = member.name.rstrip("/")
+                parts = name.split("/")
+                if any(
+                    not part
+                    or part.endswith((".", " "))
+                    or ":" in part
+                    or "\\" in part
+                    or PureWindowsPath(part).is_reserved()
+                    for part in parts
+                ) or not (member.isdir() or member.isfile()):
+                    raise ValueError(
+                        "Git snapshot contains an unsupported archive member"
+                    )
+                target = root.joinpath(*parts)
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                if source is None:
+                    raise ValueError("Cannot read Git snapshot member")
+                with source, target.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+
+
+def _scan_graph(path: str, ref: Optional[str] = None) -> BoundaryGraph:
+    if not ref:
+        return _build_graph(path)
+
+    if not _is_git_repo(path):
+        raise RuntimeError(f"Path '{path}' is not a git repository, cannot use --ref")
+
+    with tempfile.TemporaryDirectory(prefix="boundarydiff-ref-") as temp_dir:
+        _export_git_ref(path, ref, temp_dir)
+        return _build_graph(temp_dir)
+
+
+def _detect_pr_refs(
+    repo_path: str, base_ref: Optional[str], head_ref: Optional[str]
+) -> Tuple[str, str]:
+    resolved_base = base_ref
+    resolved_head = head_ref
+
+    if not resolved_base:
+        env_base = os.getenv("GITHUB_BASE_REF") or os.getenv(
+            "CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+        )
+        if env_base:
+            resolved_base = _resolve_first_ref(
+                repo_path, [f"origin/{env_base}", env_base]
+            )
+
+    if not resolved_base:
+        resolved_base = _resolve_first_ref(
+            repo_path, ["origin/main", "main", "origin/master", "master"]
+        )
+
+    if not resolved_head:
+        env_head = (
+            os.getenv("GITHUB_SHA")
+            or os.getenv("CI_COMMIT_SHA")
+            or os.getenv("GITHUB_HEAD_REF")
+            or os.getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME")
+        )
+        if env_head:
+            resolved_head = _resolve_first_ref(
+                repo_path, [env_head, f"origin/{env_head}", f"refs/heads/{env_head}"]
+            )
+
+    if not resolved_head:
+        resolved_head = _resolve_first_ref(repo_path, ["HEAD"])
+
+    if not resolved_base:
+        raise RuntimeError(
+            "Could not determine base ref automatically. Provide --base-ref explicitly."
+        )
+    if not resolved_head:
+        raise RuntimeError(
+            "Could not determine head ref automatically. Provide --head-ref explicitly."
+        )
+
+    return resolved_base, resolved_head
+
+
+def _diff_payload(diff_result: Diff, risk_report: Dict[str, Any]) -> Dict[str, Any]:
+    findings = risk_report.get("findings", [])
+    edge_risk = {}
+    node_risk = {}
+    for finding in findings:
+        if finding.get("kind") == "edge":
+            edge_risk.setdefault(
+                (
+                    finding.get("from_node"),
+                    finding.get("to_node"),
+                    finding.get("edge_type"),
+                    finding.get("reason"),
+                ),
+                [],
+            ).append(finding)
+        elif finding.get("kind") == "node":
+            node_risk[finding.get("id")] = finding
+
+    added_nodes = []
+    for node in diff_result.added_nodes:
+        node_data = node_to_dict(node)
+        finding = node_risk.get(node.id)
+        if finding:
+            node_data["risk_score"] = finding.get("score")
+            node_data["severity"] = finding.get("severity")
+            node_data["signals"] = finding.get("signals", [])
+        added_nodes.append(node_data)
+
+    removed_nodes = [node_to_dict(n) for n in diff_result.removed_nodes]
+
+    added_edges = []
+    for edge in diff_result.added_edges:
+        edge_data = edge_to_dict(edge)
+        matches = edge_risk.get(
+            (edge.from_node, edge.to_node, edge.type.value, edge.reason), []
+        )
+        finding = matches.pop() if matches else None
+        if finding:
+            edge_data["risk_score"] = finding.get("score")
+            edge_data["severity"] = finding.get("severity")
+            edge_data["signals"] = finding.get("signals", [])
+        added_edges.append(edge_data)
+
+    removed_edges = [edge_to_dict(e) for e in diff_result.removed_edges]
+
+    data = {
+        "added_nodes": added_nodes,
+        "removed_nodes": removed_nodes,
+        "added_edges": added_edges,
+        "removed_edges": removed_edges,
+        "risk": risk_report,
+    }
+    if diff_result.base_coverage is not None or diff_result.head_coverage is not None:
+        data["coverage"] = {
+            "base": coverage_to_dict(diff_result.base_coverage),
+            "head": coverage_to_dict(diff_result.head_coverage),
+        }
+    return data
+
+
+def _write_diff_output(
+    diff_result: Diff, out_dir: str, risk_report: Dict[str, Any]
+) -> None:
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    diff_data = _diff_payload(diff_result, risk_report)
+
+    with open(Path(out_dir) / "diff.json", "w", encoding="utf-8") as file_obj:
+        json.dump(diff_data, file_obj, indent=2, sort_keys=True)
+
+    write_review(Path(out_dir) / "diff.md", diff_result, risk_report)
+
+
+def _compute_and_write_diff(
+    base_graph: BoundaryGraph, head_graph: BoundaryGraph, out: str
+) -> Dict[str, Any]:
+    diff_result = compute_diff(base_graph, head_graph)
+    risk_report = assess_diff_risk(diff_result, head_graph=head_graph)
+    _write_diff_output(diff_result, out, risk_report)
+    typer.echo(
+        f"Scan coverage: base {coverage_summary(diff_result.base_coverage)}; "
+        f"head {coverage_summary(diff_result.head_coverage)}"
+    )
+    return risk_report
+
+
+@app.command()
+def scan(
+    path: Optional[str] = typer.Option(None, "--path", help="Path to the repository"),
+    terraform_plan: Optional[Path] = typer.Option(
+        None, "--terraform-plan", help="Explicit Terraform show -json plan"
+    ),
+    rendered_kubernetes: Optional[Path] = typer.Option(
+        None, "--rendered-kubernetes", help="Rendered YAML file or directory"
+    ),
+    rendered_by: Optional[Renderer] = typer.Option(
+        None, "--rendered-by", help="Producer of the rendered Kubernetes manifests"
+    ),
+    require_complete: bool = typer.Option(
+        False,
+        "--require-complete",
+        help="Exit nonzero after writing an incomplete scan",
+    ),
+    out: str = typer.Option(..., "--out", help="Output directory"),
+    ref: Optional[str] = typer.Option(
+        None,
+        "--ref",
+        help="Optional git reference (e.g. HEAD~1, origin/main).",
+    ),
+    format: OutputFormat = typer.Option(
+        OutputFormat.JSON,
+        "--format",
+        help="Output format: json, dot, md, html, all",
+        case_sensitive=False,
+    ),
+):
+    """Scan source or explicitly selected resolved inputs for trust boundaries."""
+    try:
+        resolved = terraform_plan is not None or rendered_kubernetes is not None
+        if path is not None and resolved:
+            raise ValueError("Choose source --path or explicit resolved inputs")
+        if ref and path is None:
+            raise ValueError("--ref requires a source --path")
+        if (rendered_kubernetes is None) != (rendered_by is None):
+            raise ValueError("Supply both --rendered-kubernetes and --rendered-by")
+        if path is not None:
+            if not Path(path).is_dir():
+                raise ValueError("Scan input must be a directory")
+            graph = _scan_graph(path=path, ref=ref)
+        else:
+            graphs = []
+            if terraform_plan is not None:
+                graphs.append(parse_terraform_plan(terraform_plan))
+            if rendered_kubernetes is not None and rendered_by is not None:
+                graphs.append(
+                    parse_k8s_manifests(
+                        str(rendered_kubernetes), rendered_by=rendered_by.value
+                    )
+                )
+            if not graphs:
+                raise ValueError("Supply --path or at least one resolved input")
+            graph = merge_graphs(graphs)
+    except Exception as e:
+        typer.secho(f"Error scanning source: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    try:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        if format in [OutputFormat.JSON, OutputFormat.ALL]:
+            render_json(graph, out)
+        if format in [OutputFormat.DOT, OutputFormat.ALL]:
+            render_dot(graph, out)
+        if format in [OutputFormat.MD, OutputFormat.ALL]:
+            render_md(graph, out)
+        if format in [OutputFormat.HTML, OutputFormat.ALL]:
+            render_html(graph, out)
+    except Exception as e:
+        typer.secho(f"Error rendering output: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.echo(f"Scan coverage: {coverage_summary(graph.coverage)}")
+    if path is not None:
+        source = f"{path}@{ref}" if ref else path
+        typer.echo(f"Scanned {source} and output to {out}")
+    else:
+        typer.echo(f"Scanned resolved inputs and output to {out}")
+    if require_complete and (graph.coverage is None or graph.coverage.gaps):
+        typer.secho(
+            "Error scanning source: coverage is incomplete or unavailable",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def diff(
+    base: str = typer.Option(..., "--base", help="Base scan output directory"),
+    head: str = typer.Option(..., "--head", help="Head scan output directory"),
+    out: str = typer.Option(..., "--out", help="Output directory"),
+):
+    """Diff two boundary graphs."""
+    try:
+        base_graph = read_graph(Path(base) / "boundaries.json")
+        head_graph = read_graph(Path(head) / "boundaries.json")
+    except (OSError, RecursionError, ValueError) as exc:
+        typer.secho(f"Error loading scan output: {exc}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    try:
+        risk_report = _compute_and_write_diff(base_graph, head_graph, out)
+    except Exception as e:
+        typer.secho(f"Error writing diff output: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.echo(
+        f"Diffed {base} vs {head} and output to {out} "
+        f"(risk score={risk_report['summary']['total_score']}, "
+        f"max severity={risk_report['summary']['max_severity']})"
+    )
+
+
+@app.command("pr-diff")
+def pr_diff(
+    out: str = typer.Option(..., "--out", help="Output directory for diff artifacts"),
+    repo: str = typer.Option(".", "--repo", help="Path to git repository"),
+    base_ref: Optional[str] = typer.Option(
+        None, "--base-ref", help="Base git ref (defaults to detected PR base or main)"
+    ),
+    head_ref: Optional[str] = typer.Option(
+        None, "--head-ref", help="Head git ref (defaults to detected PR head or HEAD)"
+    ),
+    keep_scan_outputs: bool = typer.Option(
+        False,
+        "--keep-scan-outputs",
+        help="Write base/head boundaries.json snapshots under the output directory.",
+    ),
+):
+    """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
+    if not os.path.exists(repo):
+        typer.secho(f"Error: Path {repo} does not exist", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    try:
+        if not _is_git_repo(repo):
+            raise RuntimeError("Path is not a Git repository")
+        resolved_base, resolved_head = _detect_pr_refs(repo, base_ref, head_ref)
+        base_graph = _scan_graph(repo, resolved_base)
+        head_graph = _scan_graph(repo, resolved_head)
+
+        if keep_scan_outputs:
+            base_out = Path(out) / "base"
+            head_out = Path(out) / "head"
+            base_out.mkdir(parents=True, exist_ok=True)
+            head_out.mkdir(parents=True, exist_ok=True)
+            render_json(base_graph, str(base_out))
+            render_json(head_graph, str(head_out))
+
+        risk_report = _compute_and_write_diff(base_graph, head_graph, out)
+    except Exception as e:
+        typer.secho(f"Error running pr-diff: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.echo(
+        f"Diffed {resolved_base} vs {resolved_head} and output to {out} "
+        f"(risk score={risk_report['summary']['total_score']}, "
+        f"max severity={risk_report['summary']['max_severity']})"
+    )
+
+
+@app.command()
+def explain(
+    diff: str = typer.Option(..., "--diff", help="Path to diff.json"),
+):
+    """Explain the diff in risk-oriented terms."""
+    if not os.path.exists(diff):
+        typer.secho(f"Error: {diff} not found", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    try:
+        diff_data = load_object(Path(diff))
+        findings = assess_diff_risk(read_diff(diff_data))["findings"]
+    except (OSError, RecursionError, ValueError) as e:
+        typer.secho(f"Error reading diff file: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.echo("Risk-oriented explanation:")
+    if findings:
+        for finding in findings[:10]:
+            severity = str(finding.get("severity", "low")).upper()
+            score = finding.get("score", 0)
+            if finding.get("kind") == "edge":
+                typer.echo(
+                    f"[{severity} score={score}] "
+                    f"{finding.get('from_node')} -> {finding.get('to_node')} "
+                    f"({finding.get('edge_type')})"
+                )
+            else:
+                typer.echo(
+                    f"[{severity} score={score}] "
+                    f"{finding.get('id')} ({finding.get('node_type')})"
+                )
+        return
+
+
+def _policy_input(
+    diff_data: Dict[str, Any],
+    base_snapshot: Optional[Path],
+    head_snapshot: Optional[Path],
+) -> Tuple[Diff, Dict[str, Any]]:
+    artifact_diff = read_diff(diff_data)
+    if (base_snapshot is None) != (head_snapshot is None):
+        raise ValueError("Supply both --base-snapshot and --head-snapshot")
+    if base_snapshot is None or head_snapshot is None:
+        return artifact_diff, assess_diff_risk(artifact_diff)
+
+    head_graph = read_graph(head_snapshot)
+    verified_diff = compute_diff(read_graph(base_snapshot), head_graph)
+    for field in ("added_nodes", "removed_nodes"):
+        emitted = {node.id: node for node in getattr(artifact_diff, field)}
+        verified = {node.id: node for node in getattr(verified_diff, field)}
+        if emitted != verified:
+            raise ValueError(f"Diff {field} does not match the supplied snapshots")
+    for field in ("added_edges", "removed_edges"):
+        emitted = {edge_key(edge) for edge in getattr(artifact_diff, field)}
+        verified = {edge_key(edge) for edge in getattr(verified_diff, field)}
+        if emitted != verified:
+            raise ValueError(f"Diff {field} does not match the supplied snapshots")
+    if "coverage" in diff_data and (
+        artifact_diff.base_coverage != verified_diff.base_coverage
+        or artifact_diff.head_coverage != verified_diff.head_coverage
+    ):
+        raise ValueError("Diff coverage does not match the supplied snapshots")
+    return verified_diff, assess_diff_risk(verified_diff, head_graph=head_graph)
+
+
+@app.command()
+def policy(
+    diff: str = typer.Option(..., "--diff", help="Path to diff.json"),
+    policy: str = typer.Option(..., "--policy", help="Path to YAML or Rego policy"),
+    base_snapshot: Optional[Path] = typer.Option(
+        None, "--base-snapshot", help="Trusted base boundaries.json"
+    ),
+    head_snapshot: Optional[Path] = typer.Option(
+        None, "--head-snapshot", help="Trusted head boundaries.json"
+    ),
+    report: Optional[Path] = typer.Option(
+        None, "--report", help="Write a Markdown decision report"
+    ),
+):
+    """Check diff against policy."""
+    if not os.path.exists(diff):
+        typer.secho(f"Error: {diff} not found", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+    if not os.path.exists(policy):
+        typer.secho(f"Error: {policy} not found", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    try:
+        if report is not None and report.resolve() in {
+            path.resolve()
+            for path in (Path(diff), Path(policy), base_snapshot, head_snapshot)
+            if path is not None
+        }:
+            raise ValueError("The policy report cannot overwrite an input path")
+        diff_data = load_object(Path(diff))
+        diff_obj, risk_report = _policy_input(diff_data, base_snapshot, head_snapshot)
+        if "risk" in diff_data and json.dumps(
+            diff_data["risk"], sort_keys=True
+        ) != json.dumps(risk_report, sort_keys=True):
+            raise ValueError("Risk report does not match the validated diff")
+        diff_data = _diff_payload(diff_obj, risk_report)
+    except (OSError, RecursionError, ValueError) as exc:
+        typer.secho(f"Error checking policy: {exc}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    notices: list[dict[str, Any]] = []
+    rego = policy.endswith(".rego")
+    try:
+        if rego:
+            violations = [
+                {
+                    "rule": "data.boundarydiff.deny",
+                    "message": message,
+                    "severity": "high",
+                    "score": 0,
+                }
+                for message in check_policy_opa(diff_data, policy)
+            ]
+        else:
+            violations = check_policy(
+                diff_obj, policy, risk_report=risk_report, notices=notices
+            )
+        if report is not None:
+            report.parent.mkdir(parents=True, exist_ok=True)
+            write_review(report, diff_obj, risk_report, violations, notices)
+    except Exception as e:
+        operation = "running OPA policy" if rego else "checking policy"
+        typer.secho(f"Error {operation}: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    if violations:
+        for violation in violations:
+            severity = str(violation.get("severity", "high")).upper()
+            score = int(violation.get("score", 0))
+            message = violation.get("message", "Policy violation")
+            if rego:
+                typer.secho(f"Violation: {message}", fg=typer.colors.RED)
+            else:
+                typer.secho(
+                    f"Violation [{severity} score={score}] {message} (rule {violation['rule']})",
+                    fg=typer.colors.RED,
+                )
+        raise typer.Exit(code=1)
+
+    if rego:
+        typer.secho("No policy violations (OPA)", fg=typer.colors.GREEN)
+        return
+
+    summary = risk_report.get("summary", {})
+    typer.secho(
+        "No policy violations "
+        f"(risk score={summary.get('total_score', 0)}, "
+        f"max severity={summary.get('max_severity', 'low')})",
+        fg=typer.colors.GREEN,
+    )
+
+
+def main():
+    app()
+
+
+if __name__ == "__main__":
+    main()

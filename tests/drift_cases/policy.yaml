@@ -1,0 +1,6 @@
+rules:
+  - type: require_complete_coverage
+  - type: no_new_public_ingress
+  - type: max_findings_at_or_above
+    severity: medium
+    count: 0

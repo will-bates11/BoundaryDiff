@@ -1,0 +1,12 @@
+# Python bytecode and packaging output
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.tools/
+
+# Local environments and tool caches
+.venv/
+.pytest_cache/
+.ruff_cache/

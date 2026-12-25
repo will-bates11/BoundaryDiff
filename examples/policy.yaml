@@ -1,0 +1,12 @@
+rules:
+  - type: no_new_public_ingress
+    description: Block public or unresolved ingress
+    unknown_exposure: block
+    edge_types: ["calls", "crosses_boundary"]
+    public_markers: ["public", "internet", "0.0.0.0/0", "::/0"]
+  - type: max_total_risk_score
+    description: Fail if total diff risk score exceeds threshold
+    threshold: 20
+  - type: block_severity_at_or_above
+    description: Fail on high or critical findings
+    severity: high

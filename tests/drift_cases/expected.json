@@ -1,0 +1,38 @@
+{
+  "rbac-expanded": {
+    "added_nodes": ["boundary:rbac_role:default:reader"],
+    "removed_nodes": ["boundary:rbac_role:default:reader"],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
+  "terraform-public": {
+    "added_nodes": ["endpoint:public"],
+    "removed_nodes": [],
+    "added_edges": [["endpoint:public", "boundary:frontend", "crosses_boundary"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
+  "harmless-move": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
+  "unresolved-reference": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": ["terraform.security_group_target_unresolved"],
+    "exit": 1,
+    "decision": "rule require_complete_coverage"
+  }
+}

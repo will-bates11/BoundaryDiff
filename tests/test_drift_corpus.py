@@ -1,0 +1,107 @@
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from boundarydiff.cli import app
+
+CORPUS = Path(__file__).parent / "drift_cases"
+EXPECTED = json.loads((CORPUS / "expected.json").read_text(encoding="utf-8"))
+
+
+def _invoke(*args, expected=0):
+    result = CliRunner().invoke(app, list(map(str, args)))
+    assert result.exit_code == expected, result.output
+    return result.output
+
+
+@pytest.mark.parametrize("name,expected", EXPECTED.items())
+def test_labeled_drift_cases(tmp_path, name, expected):
+    for side in ("base", "head"):
+        _invoke("scan", "--path", CORPUS / name / side, "--out", tmp_path / side)
+    out = tmp_path / "diff"
+    output = _invoke(
+        "diff",
+        "--base",
+        tmp_path / "base",
+        "--head",
+        tmp_path / "head",
+        "--out",
+        out,
+    )
+    artifact = out / "diff.json"
+    diff = json.loads(artifact.read_text(encoding="utf-8"))
+    for key in ("added_nodes", "removed_nodes"):
+        assert sorted(node["id"] for node in diff[key]) == expected[key]
+    for key in ("added_edges", "removed_edges"):
+        assert (
+            sorted(
+                [edge["from_node"], edge["to_node"], edge["type"]] for edge in diff[key]
+            )
+            == expected[key]
+        )
+    for side in ("base", "head"):
+        coverage = diff["coverage"][side]
+        assert coverage["inputs"]
+        assert (
+            sorted({gap["code"] for gap in coverage["gaps"]})
+            == expected["coverage_codes"]
+        )
+        assert coverage["status"] == (
+            "incomplete" if expected["coverage_codes"] else "complete"
+        )
+
+    if expected["coverage_codes"]:
+        assert "head incomplete" in output
+        assert expected["coverage_codes"][0] in (out / "diff.md").read_text(
+            encoding="utf-8"
+        )
+    policy_result = _invoke(
+        "policy",
+        "--diff",
+        artifact,
+        "--policy",
+        CORPUS / "policy.yaml",
+        "--base-snapshot",
+        tmp_path / "base" / "boundaries.json",
+        "--head-snapshot",
+        tmp_path / "head" / "boundaries.json",
+        "--report",
+        out / "policy.md",
+        expected=expected["exit"],
+    )
+    assert expected["decision"] in policy_result
+    report = (out / "policy.md").read_text(encoding="utf-8")
+    assert "## Policy Decision" in report
+    if name == "rbac-expanded":
+        assert report.count("Source: role.yaml (reader)") == 2
+        assert (
+            "Before: boundary reader" in report and "After: boundary reader" in report
+        )
+        assert "Permission:" in report and "'list'" in report
+        assert "rule `max_findings_at_or_above`" in report
+    if name == "unresolved-reference":
+        assert "rule `require_complete_coverage`" in report
+        assert "security group is absent or unresolved" in report
+        assert "Source: main.tf (frontend)" in report
+
+
+def test_coverage_required_on_both_sides_of_legacy_diff(tmp_path):
+    artifact = tmp_path / "legacy.json"
+    artifact.write_text(
+        json.dumps(
+            {
+                "added_nodes": [],
+                "removed_nodes": [],
+                "added_edges": [],
+                "removed_edges": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = _invoke(
+        "policy", "--diff", artifact, "--policy", CORPUS / "policy.yaml", expected=1
+    )
+    assert "Scan coverage unavailable for base" in output
+    assert "Scan coverage unavailable for head" in output

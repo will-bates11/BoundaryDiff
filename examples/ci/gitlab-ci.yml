@@ -1,0 +1,29 @@
+boundary_scan:
+  image: python:3.12
+  stage: test
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - python -m pip install .
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
+        base_sha="${CI_MERGE_REQUEST_DIFF_BASE_SHA:?Missing merge request diff base}"
+        head_sha="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      else
+        base_sha="${CI_COMMIT_BEFORE_SHA:?Missing prior push commit}"
+        head_sha="${CI_COMMIT_SHA:?Missing pushed commit}"
+      fi
+      git rev-parse --verify --end-of-options "${base_sha}^{commit}" >/dev/null
+      git rev-parse --verify --end-of-options "${head_sha}^{commit}" >/dev/null
+      boundarydiff pr-diff --repo . --base-ref "$base_sha" --head-ref "$head_sha" --out artifacts --keep-scan-outputs
+    - boundarydiff policy --diff artifacts/diff.json --policy examples/policy.yaml --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
+  artifacts:
+    when: always
+    paths:
+      - artifacts/diff.json
+      - artifacts/diff.md
+      - artifacts/policy.md
+    expire_in: 1 week

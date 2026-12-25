@@ -1,0 +1,713 @@
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from typing import Any, Dict, List
+
+import hcl2
+from hcl2.utils import SerializationOptions
+
+from boundarydiff.model.boundary import (
+    BoundaryGraph,
+    Edge,
+    EdgeType,
+    Evidence,
+    Exposure,
+    ExposureState,
+    Node,
+    NodeType,
+)
+from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.source import source_files
+
+HCL_OPTIONS = SerializationOptions(
+    strip_string_quotes=True, explicit_blocks=False, with_comments=False
+)
+
+PUBLIC_CIDRS = {"0.0.0.0/0", "::/0"}
+ROLE_ARN_PATTERN = re.compile(r":role/(.+)$")
+POLICY_ARN_PATTERN = re.compile(r":policy/(.+)$")
+
+
+def _as_list(value: Any) -> List[Any]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _add_node(
+    nodes_by_id: Dict[str, Node],
+    node_id: str,
+    node_type: NodeType,
+    name: str,
+    metadata: Dict[str, Any] = None,
+) -> None:
+    if node_id not in nodes_by_id:
+        nodes_by_id[node_id] = Node(
+            id=node_id, type=node_type, name=name, metadata=metadata or {}
+        )
+
+
+def _resolve_ref(ref_value: Any, resource_map: Dict[str, str]) -> str:
+    if not isinstance(ref_value, str):
+        return ""
+
+    clean = ref_value.strip()
+    if clean.startswith("${") and clean.endswith("}"):
+        clean = clean[2:-1]
+
+    parts = clean.split(".")
+    if len(parts) >= 2:
+        key = f"{parts[0]}.{parts[1]}"
+        return resource_map.get(key, "")
+    return ""
+
+
+def _extract_role_name(value: str) -> str:
+    if not isinstance(value, str):
+        return ""
+
+    arn_match = ROLE_ARN_PATTERN.search(value)
+    if arn_match:
+        return arn_match.group(1).split("/")[-1]
+
+    stripped = value.strip("${} ")
+    if stripped.startswith("aws_iam_role."):
+        parts = stripped.split(".")
+        if len(parts) >= 2:
+            return parts[1]
+
+    if "/" in stripped:
+        stripped = stripped.rsplit("/", 1)[-1]
+
+    if ":" in stripped:
+        stripped = stripped.rsplit(":", 1)[-1]
+
+    if stripped:
+        return stripped
+    return ""
+
+
+def _extract_policy_name(value: str) -> str:
+    if not isinstance(value, str):
+        return ""
+
+    arn_match = POLICY_ARN_PATTERN.search(value)
+    if arn_match:
+        return arn_match.group(1).split("/")[-1]
+
+    stripped = value.strip("${} ")
+    if stripped.startswith("aws_iam_policy."):
+        parts = stripped.split(".")
+        if len(parts) >= 2:
+            return parts[1]
+
+    if "/" in stripped:
+        stripped = stripped.rsplit("/", 1)[-1]
+
+    if ":" in stripped:
+        stripped = stripped.rsplit(":", 1)[-1]
+
+    if stripped:
+        return stripped
+    return ""
+
+
+def _resolve_role_node_id(
+    role_ref: Any, resource_map: Dict[str, str], nodes_by_id: Dict[str, Node]
+) -> str:
+    resolved = _resolve_ref(role_ref, resource_map)
+    if resolved.startswith("identity:iam_role:"):
+        return resolved
+
+    if isinstance(role_ref, str):
+        role_name = _extract_role_name(role_ref)
+        if role_name:
+            role_node_id = f"identity:iam_role:{role_name}"
+            _add_node(nodes_by_id, role_node_id, NodeType.IDENTITY, role_name)
+            return role_node_id
+
+    return ""
+
+
+def _resolve_policy_node_id(
+    policy_ref: Any, resource_map: Dict[str, str], nodes_by_id: Dict[str, Node]
+) -> str:
+    resolved = _resolve_ref(policy_ref, resource_map)
+    if resolved:
+        return resolved
+
+    if isinstance(policy_ref, str):
+        policy_name = _extract_policy_name(policy_ref)
+        if policy_name:
+            policy_node_id = f"boundary:iam_policy:{policy_name}"
+            _add_node(nodes_by_id, policy_node_id, NodeType.BOUNDARY, policy_name)
+            return policy_node_id
+
+    return ""
+
+
+def _policy_metadata(value: Any) -> Dict[str, str]:
+    if value is None:
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            pass
+    encoded = json.dumps(value, sort_keys=True, ensure_ascii=True).encode("utf-8")
+    return {"policy_sha256": hashlib.sha256(encoded).hexdigest()}
+
+
+def security_group_edges(
+    sg_rules: list[dict[str, Any]],
+    nodes_by_id: dict[str, Node],
+    resolve_sg_node: Callable[[Any], str],
+    gaps: list[CoverageGap],
+) -> list[Edge]:
+    edges: list[Edge] = []
+
+    def evidence_for(rule: Dict[str, Any]) -> List[Evidence]:
+        return [Evidence(file=rule["file"], resource_name=rule["resource_name"])]
+
+    def record_gap(rule: dict[str, Any], code: str, message: str) -> None:
+        gaps.append(CoverageGap(code, rule["file"], rule["resource_name"], message))
+
+    for rule in sg_rules:
+        direction = str(rule.get("type", "")).lower()
+        if direction not in {"ingress", "egress"}:
+            record_gap(
+                rule,
+                "terraform.security_group_direction_unresolved",
+                "Rule direction is unresolved",
+            )
+            continue
+
+        sg_node_id = rule.get("security_group_node_id") or resolve_sg_node(
+            rule.get("security_group_id")
+        )
+        if not sg_node_id:
+            record_gap(
+                rule,
+                "terraform.security_group_target_unresolved",
+                "Rule target security group is absent or unresolved",
+            )
+            continue
+
+        peer_refs = []
+        peer_refs.extend(_as_list(rule.get("peer_security_groups")))
+        peer_refs.extend(_as_list(rule.get("source_security_group_id")))
+        peer_refs.extend(_as_list(rule.get("destination_security_group_id")))
+        peer_refs.extend(_as_list(rule.get("referenced_security_group_id")))
+
+        peer_nodes = []
+        for peer_ref in peer_refs:
+            peer_node = resolve_sg_node(peer_ref)
+            if peer_node:
+                peer_nodes.append(peer_node)
+            else:
+                record_gap(
+                    rule,
+                    "terraform.security_group_peer_unresolved",
+                    "A peer security group is absent or unresolved",
+                )
+
+        cidrs = _as_list(rule.get("cidr_blocks")) + _as_list(
+            rule.get("ipv6_cidr_blocks")
+        )
+        if any(not isinstance(cidr, str) or cidr not in PUBLIC_CIDRS for cidr in cidrs):
+            record_gap(
+                rule,
+                "terraform.security_group_cidr_unmodeled",
+                "Only world CIDRs are modeled for Terraform security groups",
+            )
+        if not cidrs and not peer_refs:
+            record_gap(
+                rule,
+                "terraform.security_group_peer_unmodeled",
+                "Rule has no modeled CIDR or security-group reference",
+            )
+        ports = f"{rule.get('from_port')}-{rule.get('to_port')}"
+        protocol = rule.get("protocol")
+        public_cidrs = ", ".join(
+            sorted(
+                {
+                    cidr
+                    for key in ("cidr_blocks", "ipv6_cidr_blocks")
+                    for cidr in _as_list(rule.get(key))
+                    if isinstance(cidr, str) and cidr in PUBLIC_CIDRS
+                }
+            )
+        )
+        if direction == "ingress":
+            for source_node in peer_nodes:
+                edges.append(
+                    Edge(
+                        from_node=source_node,
+                        to_node=sg_node_id,
+                        type=EdgeType.CROSSES_BOUNDARY,
+                        evidence=evidence_for(rule),
+                        reason=f"Ingress rule ports {ports} protocol {protocol}",
+                    )
+                )
+            if public_cidrs:
+                public_node_id = "endpoint:public"
+                _add_node(nodes_by_id, public_node_id, NodeType.ENDPOINT, "public")
+                edges.append(
+                    Edge(
+                        from_node=public_node_id,
+                        to_node=sg_node_id,
+                        type=EdgeType.CROSSES_BOUNDARY,
+                        evidence=evidence_for(rule),
+                        reason=f"Ingress rule open to public internet ({public_cidrs}) ports {ports} protocol {protocol}",
+                        exposure=Exposure(
+                            ExposureState.PUBLIC, "Terraform ingress world CIDR"
+                        ),
+                    )
+                )
+        else:
+            for destination_node in peer_nodes:
+                edges.append(
+                    Edge(
+                        from_node=sg_node_id,
+                        to_node=destination_node,
+                        type=EdgeType.CROSSES_BOUNDARY,
+                        evidence=evidence_for(rule),
+                        reason=f"Egress rule ports {ports} protocol {protocol}",
+                    )
+                )
+            if public_cidrs:
+                public_node_id = "endpoint:public"
+                _add_node(nodes_by_id, public_node_id, NodeType.ENDPOINT, "public")
+                edges.append(
+                    Edge(
+                        from_node=sg_node_id,
+                        to_node=public_node_id,
+                        type=EdgeType.CROSSES_BOUNDARY,
+                        evidence=evidence_for(rule),
+                        reason=f"Egress rule open to public internet ({public_cidrs}) ports {ports} protocol {protocol}",
+                    )
+                )
+    return edges
+
+
+def parse_terraform_files(path: str) -> BoundaryGraph:
+    nodes_by_id: Dict[str, Node] = {}
+    edges: List[Edge] = []
+    inputs: set[str] = set()
+    gaps: list[CoverageGap] = []
+
+    # Map "resource_type.resource_name" -> Node ID
+    resource_map: Dict[str, str] = {}
+
+    # Secondary processing structures
+    sg_rules: List[Dict[str, Any]] = []
+    workload_role_refs: List[Dict[str, Any]] = []
+    iam_role_policy_attachments: List[Dict[str, Any]] = []
+    iam_inline_policies: List[Dict[str, Any]] = []
+    iam_profile_role_lookup: Dict[str, Any] = {}
+
+    for file_path, source in source_files(path, (".tf",)):
+        inputs.add(file_path)
+        try:
+            content = hcl2.loads(source, serialization_options=HCL_OPTIONS)
+        except Exception as exc:
+            line = getattr(exc, "line", None)
+            location = f":{line}" if isinstance(line, int) and line > 0 else ""
+            raise ValueError(
+                f"{file_path}{location}: cannot parse Terraform input"
+            ) from exc
+
+        if content.get("module"):
+            gaps.append(
+                CoverageGap(
+                    "terraform.module_unresolved",
+                    file_path,
+                    "module",
+                    "Child module relationships are outside source-mode analysis",
+                )
+            )
+        try:
+            resource_block = content.get("resource", [])
+            if not isinstance(resource_block, list):
+                resource_block = [resource_block] if resource_block else []
+
+            for resource_entry in resource_block:
+                for resource_type, resources in resource_entry.items():
+                    for resource_name, resource in resources.items():
+                        if not isinstance(resource, dict):
+                            raise ValueError("expected a resource body mapping")
+                        if resource_type in {
+                            "aws_vpc_security_group_ingress_rule",
+                            "aws_vpc_security_group_egress_rule",
+                        }:
+                            gaps.append(
+                                CoverageGap(
+                                    "terraform.security_group_rule_unmodeled",
+                                    file_path,
+                                    f"{resource_type}.{resource_name}",
+                                    "This security-group rule resource is not modeled in source mode",
+                                )
+                            )
+                        if resource_type == "aws_security_group":
+                            if resource.get("dynamic"):
+                                gaps.append(
+                                    CoverageGap(
+                                        "terraform.security_group_dynamic_rule",
+                                        file_path,
+                                        f"{resource_type}.{resource_name}",
+                                        "Dynamic security-group rules cannot be expanded in source mode",
+                                    )
+                                )
+                            node_id = f"boundary:{resource_name}"
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.BOUNDARY, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+
+                            for direction in ("ingress", "egress"):
+                                for rule in _as_list(resource.get(direction)):
+                                    sg_rules.append(
+                                        {
+                                            "type": direction,
+                                            "security_group_node_id": node_id,
+                                            "peer_security_groups": rule.get(
+                                                "security_groups"
+                                            ),
+                                            "source_security_group_id": rule.get(
+                                                "source_security_group_id"
+                                            ),
+                                            "destination_security_group_id": rule.get(
+                                                "destination_security_group_id"
+                                            ),
+                                            "referenced_security_group_id": rule.get(
+                                                "referenced_security_group_id"
+                                            ),
+                                            "cidr_blocks": rule.get("cidr_blocks"),
+                                            "ipv6_cidr_blocks": rule.get(
+                                                "ipv6_cidr_blocks"
+                                            ),
+                                            "protocol": rule.get("protocol"),
+                                            "from_port": rule.get("from_port"),
+                                            "to_port": rule.get("to_port"),
+                                            "file": str(file_path),
+                                            "resource_name": resource_name,
+                                        }
+                                    )
+
+                        elif resource_type == "aws_security_group_rule":
+                            sg_rules.append(
+                                {
+                                    "type": resource.get("type"),
+                                    "security_group_id": resource.get(
+                                        "security_group_id"
+                                    ),
+                                    "source_security_group_id": resource.get(
+                                        "source_security_group_id"
+                                    ),
+                                    "destination_security_group_id": resource.get(
+                                        "destination_security_group_id"
+                                    ),
+                                    "referenced_security_group_id": resource.get(
+                                        "referenced_security_group_id"
+                                    ),
+                                    "peer_security_groups": resource.get(
+                                        "security_groups"
+                                    ),
+                                    "cidr_blocks": resource.get("cidr_blocks"),
+                                    "ipv6_cidr_blocks": resource.get(
+                                        "ipv6_cidr_blocks"
+                                    ),
+                                    "protocol": resource.get("protocol"),
+                                    "from_port": resource.get("from_port"),
+                                    "to_port": resource.get("to_port"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                }
+                            )
+
+                        elif resource_type == "aws_lb":
+                            node_id = f"endpoint:{resource_name}"
+                            internal = resource.get("internal")
+                            scheme = {True: "internal", False: "internet-facing"}.get(
+                                internal if isinstance(internal, bool) else None,
+                                "unknown",
+                            )
+                            _add_node(
+                                nodes_by_id,
+                                node_id,
+                                NodeType.ENDPOINT,
+                                resource_name,
+                                {"declared_scheme": scheme},
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+
+                        elif resource_type == "aws_iam_role":
+                            node_id = f"identity:iam_role:{resource_name}"
+                            _add_node(
+                                nodes_by_id,
+                                node_id,
+                                NodeType.IDENTITY,
+                                resource_name,
+                                _policy_metadata(resource.get("assume_role_policy")),
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+
+                        elif resource_type == "aws_iam_policy":
+                            node_id = f"boundary:iam_policy:{resource_name}"
+                            _add_node(
+                                nodes_by_id,
+                                node_id,
+                                NodeType.BOUNDARY,
+                                resource_name,
+                                _policy_metadata(resource.get("policy")),
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+
+                        elif resource_type == "aws_iam_instance_profile":
+                            node_id = f"identity:iam_profile:{resource_name}"
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.IDENTITY, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            role_ref = resource.get("role")
+                            iam_profile_role_lookup[node_id] = role_ref
+                            iam_profile_role_lookup[resource_name] = role_ref
+                            iam_profile_role_lookup[
+                                f"aws_iam_instance_profile.{resource_name}"
+                            ] = role_ref
+
+                        elif resource_type == "aws_instance":
+                            node_id = f"workload:ec2:{resource_name}"
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            workload_role_refs.append(
+                                {
+                                    "workload_node_id": node_id,
+                                    "kind": "instance_profile",
+                                    "ref": resource.get("iam_instance_profile"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "reason": "EC2 instance uses IAM instance profile",
+                                }
+                            )
+
+                        elif resource_type == "aws_lambda_function":
+                            node_id = f"workload:lambda:{resource_name}"
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            workload_role_refs.append(
+                                {
+                                    "workload_node_id": node_id,
+                                    "kind": "role",
+                                    "ref": resource.get("role"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "reason": "Lambda function assumes IAM role",
+                                }
+                            )
+
+                        elif resource_type == "aws_ecs_task_definition":
+                            node_id = f"workload:ecs_task:{resource_name}"
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            workload_role_refs.append(
+                                {
+                                    "workload_node_id": node_id,
+                                    "kind": "role",
+                                    "ref": resource.get("task_role_arn"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "reason": "ECS task assumes IAM task role",
+                                }
+                            )
+                            workload_role_refs.append(
+                                {
+                                    "workload_node_id": node_id,
+                                    "kind": "role",
+                                    "ref": resource.get("execution_role_arn"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "reason": "ECS task assumes IAM execution role",
+                                }
+                            )
+
+                        elif resource_type == "aws_iam_role_policy_attachment":
+                            iam_role_policy_attachments.append(
+                                {
+                                    "role": resource.get("role"),
+                                    "policy_arn": resource.get("policy_arn"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                }
+                            )
+
+                        elif resource_type == "aws_iam_role_policy":
+                            iam_inline_policies.append(
+                                {
+                                    "role": resource.get("role"),
+                                    "metadata": _policy_metadata(
+                                        resource.get("policy")
+                                    ),
+                                    "policy_name": resource.get("name")
+                                    or resource_name,
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                }
+                            )
+
+                        declared_node = resource_map.get(
+                            f"{resource_type}.{resource_name}"
+                        )
+                        if declared_node is not None:
+                            nodes_by_id[declared_node].evidence.append(
+                                Evidence(file=file_path, resource_name=resource_name)
+                            )
+
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError(f"{file_path}: invalid Terraform resource shape") from exc
+
+    def record_gap(resource: Dict[str, Any], code: str, message: str) -> None:
+        gaps.append(
+            CoverageGap(code, resource["file"], resource["resource_name"], message)
+        )
+
+    def resolve_sg_node(ref_value: Any) -> str:
+        resolved = _resolve_ref(ref_value, resource_map)
+        if resolved.startswith("boundary:"):
+            return resolved
+        return ""
+
+    edges.extend(security_group_edges(sg_rules, nodes_by_id, resolve_sg_node, gaps))
+
+    # Process workload -> IAM role assumptions
+    for binding in workload_role_refs:
+        workload_node_id = binding["workload_node_id"]
+        ref_value = binding.get("ref")
+        if not ref_value:
+            continue
+
+        role_node_id = ""
+        if binding.get("kind") == "instance_profile":
+            profile_ref = ref_value
+            resolved_profile_id = _resolve_ref(profile_ref, resource_map)
+            profile_role_ref = (
+                iam_profile_role_lookup.get(resolved_profile_id)
+                or iam_profile_role_lookup.get(str(profile_ref))
+                or iam_profile_role_lookup.get(str(profile_ref).strip("${} "))
+            )
+            if profile_role_ref:
+                role_node_id = _resolve_role_node_id(
+                    profile_role_ref, resource_map, nodes_by_id
+                )
+        else:
+            role_node_id = _resolve_role_node_id(ref_value, resource_map, nodes_by_id)
+
+        if not role_node_id:
+            record_gap(
+                binding,
+                "terraform.workload_role_unresolved",
+                "Workload IAM role or instance profile is unresolved",
+            )
+            continue
+
+        edges.append(
+            Edge(
+                from_node=workload_node_id,
+                to_node=role_node_id,
+                type=EdgeType.ASSUMES_IDENTITY,
+                evidence=[
+                    Evidence(
+                        file=binding["file"], resource_name=binding["resource_name"]
+                    )
+                ],
+                reason=binding["reason"],
+            )
+        )
+
+    # Process IAM role policy attachments
+    for attachment in iam_role_policy_attachments:
+        role_node_id = _resolve_role_node_id(
+            attachment.get("role"), resource_map, nodes_by_id
+        )
+        policy_node_id = _resolve_policy_node_id(
+            attachment.get("policy_arn"), resource_map, nodes_by_id
+        )
+        if not role_node_id or not policy_node_id:
+            record_gap(
+                attachment,
+                "terraform.iam_attachment_unresolved",
+                "IAM policy attachment has an unresolved endpoint",
+            )
+            continue
+
+        edges.append(
+            Edge(
+                from_node=role_node_id,
+                to_node=policy_node_id,
+                type=EdgeType.CROSSES_BOUNDARY,
+                evidence=[
+                    Evidence(
+                        file=attachment["file"],
+                        resource_name=attachment["resource_name"],
+                    )
+                ],
+                reason="IAM role policy attachment",
+            )
+        )
+
+    # Process inline IAM role policies
+    for inline_policy in iam_inline_policies:
+        role_node_id = _resolve_role_node_id(
+            inline_policy.get("role"), resource_map, nodes_by_id
+        )
+        if not role_node_id:
+            record_gap(
+                inline_policy,
+                "terraform.iam_inline_role_unresolved",
+                "Inline policy role is unresolved",
+            )
+            continue
+
+        policy_name = inline_policy["policy_name"]
+        policy_node_id = f"boundary:iam_policy_inline:{policy_name}"
+        _add_node(
+            nodes_by_id,
+            policy_node_id,
+            NodeType.BOUNDARY,
+            policy_name,
+            inline_policy["metadata"],
+        )
+        edges.append(
+            Edge(
+                from_node=role_node_id,
+                to_node=policy_node_id,
+                type=EdgeType.CROSSES_BOUNDARY,
+                evidence=[
+                    Evidence(
+                        file=inline_policy["file"],
+                        resource_name=inline_policy["resource_name"],
+                    )
+                ],
+                reason="IAM inline role policy",
+            )
+        )
+
+    deduped_edges = list(
+        {(e.from_node, e.to_node, e.type, e.reason): e for e in edges}.values()
+    )
+    return BoundaryGraph(
+        nodes=list(nodes_by_id.values()),
+        edges=deduped_edges,
+        coverage=ScanCoverage.collect(
+            inputs, gaps, ("terraform-source",) if inputs else ()
+        ),
+    )

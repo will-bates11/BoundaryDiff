@@ -1,0 +1,44 @@
+name: BoundaryDiff Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  boundary-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install BoundaryDiff
+        run: python -m pip install .
+      - name: Compare event revisions
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null
+          git rev-parse --verify --end-of-options "${HEAD_SHA}^{commit}" >/dev/null
+          boundarydiff pr-diff --repo . --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" --out artifacts --keep-scan-outputs
+      - name: Check policy gate
+        run: boundarydiff policy --diff artifacts/diff.json --policy examples/policy.yaml --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
+      - name: Upload diff artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: boundary-diff
+          path: |
+            artifacts/diff.json
+            artifacts/diff.md
+            artifacts/policy.md
+          if-no-files-found: ignore

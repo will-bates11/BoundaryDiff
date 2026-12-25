@@ -1,0 +1,45 @@
+{
+  "format_version": "1.2",
+  "complete": true,
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_security_group.frontend",
+          "mode": "managed",
+          "type": "aws_security_group",
+          "name": "frontend",
+          "values": {"id": "sg-fixture-front"}
+        },
+        {
+          "address": "aws_vpc_security_group_ingress_rule.external",
+          "mode": "managed",
+          "type": "aws_vpc_security_group_ingress_rule",
+          "name": "external",
+          "values": {
+            "security_group_id": "sg-fixture-front",
+            "referenced_security_group_id": "sg-fixture-module",
+            "ip_protocol": "tcp",
+            "from_port": 443,
+            "to_port": 443
+          }
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.clients",
+          "resources": [
+            {
+              "address": "module.clients.aws_security_group.frontend",
+              "mode": "managed",
+              "type": "aws_security_group",
+              "name": "frontend",
+              "values": {"id": "sg-fixture-module"}
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": []
+}

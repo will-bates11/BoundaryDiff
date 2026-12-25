@@ -1,0 +1,17 @@
+# Labeled drift corpus
+
+Each directory contains a local base and head input pair. `expected.json` labels
+the observable graph changes, detected coverage gaps and policy exit status for
+each pair. These are declared configuration changes, with no cloud or cluster
+access. The example policy for this corpus rejects incomplete coverage, new
+public ingress and any added medium-or-higher risk finding.
+
+- `rbac-expanded` adds one verb to the same namespaced Kubernetes Role.
+- `terraform-public` adds a world CIDR to an existing security group.
+- `harmless-move` renames the manifest containing a Deployment and Service.
+  Relative evidence changes, while the graph's semantic diff stays empty.
+- `unresolved-reference` keeps the same unresolved Terraform rule on both
+  sides. No relationship is inferred, and missing coverage still blocks the gate.
+
+To add a case, record what changed and what should stay stable in the label.
+Keep evaluation local and use only synthetic or sanitized inputs.
