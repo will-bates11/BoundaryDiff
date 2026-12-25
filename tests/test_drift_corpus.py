@@ -181,6 +181,11 @@ def test_labeled_drift_cases(tmp_path, name, expected):
     if name == "datastore-declared":
         assert "[MEDIUM score=5]" in report
         assert "sensitive\\_destination" in report
+    if name == "datastore-retyped":
+        assert "[MEDIUM score=4] workload:default:ledger" in report
+        assert "datastore\\_retyped" in report
+        assert "[MEDIUM score=5]" in report
+        assert "sensitive\\_destination" in report
     if name == "public-name-call":
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report

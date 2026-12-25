@@ -238,6 +238,15 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "datastore-retyped": {
+    "added_nodes": ["workload:default:ledger"],
+    "removed_nodes": ["workload:default:ledger"],
+    "added_edges": [["workload:default:web", "workload:default:ledger", "calls"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "public-name-call": {
     "added_nodes": [],
     "removed_nodes": [],

@@ -112,6 +112,8 @@ zero, except for NetworkPolicy isolation as described below.
   when it comes from a network ingress or egress rule.
 - An added node scores 3 for an endpoint (6 when public), 4 for an identity,
   3 for a boundary, and 1 otherwise.
+- A node that was a datastore in the base and is not one in the head gains 3
+  and carries `datastore_retyped`; see [Datastores](#datastores).
 - A workload that a NetworkPolicy isolated in the base and that is no longer
   isolated in the head gains 6 for ingress and 3 for egress. Losing ingress
   isolation is therefore `high` on its own, and losing both is `critical`.
@@ -137,8 +139,9 @@ The finding of a modified node says what changed:
   The parts are `type`, `name`, and each metadata key.
 - Its signals carry `modified_endpoint`, `modified_identity`, or
   `modified_boundary` in place of the `new_` signal, one `changed=<part>` for
-  each part, and `privilege_added=<flag>` for a privilege flag that the base
-  did not have.
+  each part, `privilege_added=<flag>` for a privilege flag that the base
+  did not have, and `datastore_retyped` for a datastore that is no longer
+  one.
 - Lost NetworkPolicy isolation keeps its own reason.
 
 A relationship is modified when exactly one relationship of its type between
@@ -351,7 +354,8 @@ workload named `public-holidays-api` is an ordinary call. An endpoint node
 that no relationship gives exposure evidence for is public by the same three
 IDs only.
 
-A destination is sensitive when its node type is `datastore`, or when its name
+A destination is sensitive when its node type is `datastore`, in the head or
+in the base side of a node that the change modifies, or when its name
 matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
 `mysql`, `mongo`, `mongodb`, `sql`, `s3`, `bucket`, `secret`, `secrets`, or
 `kms`.
@@ -399,13 +403,22 @@ Adding or removing the annotation changes the node's type, so the diff shows
 the node as modified. Annotate both sides of a comparison, or expect that
 change once.
 
-The annotation is part of the scanned source, so the author of a change can
-set it. A change that sets `"false"` on a datastore, like one that swaps its
-image for one the scan does not know, is scored against the new type: the
-node is a low finding with `changed=type`, and a call that the same change
-adds to it is an ordinary call
-([#39](https://github.com/will-bates11/BoundaryDiff/issues/39)). Review a
-change to this annotation as you would a change to the policy.
+The image and the annotation are part of the scanned source, so the author
+of a change can set them. A change that retypes a datastore, by setting
+`"false"` or by swapping its image for one the scan does not know, cannot
+lower its own score:
+
+- The retyped node is a medium finding (4) with `changed=type` and
+  `datastore_retyped`. A Service that stops being a datastore with its
+  Deployment is one too.
+- A relationship that the same change adds to the node still carries
+  `sensitive_destination`, because the base called the node a datastore.
+
+Once the retyping is in the base, the node is an ordinary workload and later
+calls to it are ordinary calls, so the retyping is the finding to gate.
+A rule `block_severity_at_or_above` with `severity: medium`, or
+`max_findings_at_or_above` with `severity: medium` and `count: 0`, blocks it;
+`examples/policy.yaml` blocks from high and lets it pass. Declaring a workload a datastore with `"true"` gains nothing.
 
 #### Name matching
 
@@ -885,9 +898,6 @@ Detection:
 - A sensitive destination is still read from a name when the node is not a
   datastore, so a workload named `orders-db` is one whatever it runs. See
   [Name matching](#name-matching).
-- A change that retypes a datastore as a workload, by its image or with
-  `boundarydiff/datastore: "false"`, lowers the scores of the calls it adds
-  to that node ([#39](https://github.com/will-bates11/BoundaryDiff/issues/39)).
 - Datastores are recognized only as Kubernetes Deployments that run a known
   image or declare it with the `boundarydiff/datastore` annotation, and the
   Services in front of them. Terraform datastores such as `aws_db_instance`

@@ -20,6 +20,15 @@ and such changes are called out below.
 
 ### Changed
 
+- A change that retypes a datastore cannot lower its own score
+  ([#39](https://github.com/will-bates11/BoundaryDiff/issues/39)). A
+  node that was a datastore in the base and is not one in the head, because
+  its image changed or it is annotated `boundarydiff/datastore: "false"`,
+  gains 3 and the signal `datastore_retyped`, so it is a medium finding
+  (score 4) where it was low (score 1). A relationship that the same change
+  adds to it keeps `sensitive_destination`, and so scores 3 higher than in
+  0.13.0. Policies that block medium findings now block such a change;
+  `examples/policy.yaml` does not.
 - A name no longer makes a source public
   ([#26](https://github.com/will-bates11/BoundaryDiff/issues/26)). A
   relationship without exposure evidence has a public source only when it

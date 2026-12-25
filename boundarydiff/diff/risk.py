@@ -103,6 +103,10 @@ ROLE_PARTS = frozenset({"rules"})
 POLICY_PARTS = frozenset({"policy_sha256", "policy_statements", "privileges"})
 # Score of a modified Role or ClusterRole whose change adds no grant.
 NOT_WIDENED_SCORE = 1
+# Added to a node that was a datastore and no longer is. The type comes from
+# the scanned source, so the change under review is what says so, and every
+# later call to the node scores lower for it.
+DATASTORE_RETYPED_SCORE = 3
 
 
 def _names(value: Any) -> set[str]:
@@ -225,17 +229,31 @@ def matches_marker(identifier: str, markers: Iterable[str]) -> bool:
     return False
 
 
-def _is_sensitive_destination(node_id: str, node_lookup: Dict[str, Node]) -> bool:
-    node = node_lookup.get(node_id)
-    if node and node.type == NodeType.DATASTORE:
-        return True
+def _is_sensitive_destination(
+    node_id: str,
+    node_lookup: Dict[str, Node],
+    previous_nodes: Dict[str, Node] | None = None,
+) -> bool:
+    # What the base called a datastore stays one for the change that retypes
+    # it, so a change cannot lower the score of a call that it adds.
+    for nodes in (node_lookup, previous_nodes or {}):
+        node = nodes.get(node_id)
+        if node and node.type == NodeType.DATASTORE:
+            return True
     return matches_marker(node_id, SENSITIVE_MARKERS)
 
 
 def score_edge(
-    edge: Edge, node_lookup: Dict[str, Node], reach: Reach | None = None
+    edge: Edge,
+    node_lookup: Dict[str, Node],
+    reach: Reach | None = None,
+    previous_nodes: Dict[str, Node] | None = None,
 ) -> Tuple[int, List[str]]:
-    """Score a relationship. reach is what graph_reach read from its graph."""
+    """Score a relationship. reach is what graph_reach read from its graph.
+
+    previous_nodes holds the base side of the nodes that the change removes
+    or modifies.
+    """
     score = EDGE_BASE_SCORE.get(edge.type, 1)
     signals: List[str] = [f"edge_type={edge.type.value}"]
 
@@ -257,7 +275,7 @@ def score_edge(
             signals.append("privileged_identity")
             signals.extend(f"identity_privilege={flag}" for flag in held)
 
-    if _is_sensitive_destination(edge.to_node, node_lookup):
+    if _is_sensitive_destination(edge.to_node, node_lookup, previous_nodes):
         score += 3
         signals.append("sensitive_destination")
 
@@ -553,6 +571,9 @@ def score_node(
             if not added and not gained and parts and set(parts) <= grant_parts:
                 score = NOT_WIDENED_SCORE
                 signals.append("access_not_widened")
+        if previous.type == NodeType.DATASTORE != node.type:
+            score += DATASTORE_RETYPED_SCORE
+            signals.append("datastore_retyped")
 
     return min(score, 10), signals
 
@@ -605,7 +626,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     added_pairs = Counter(map(pair, diff.added_edges))
 
     for edge in diff.added_edges:
-        score, signals = score_edge(edge, node_lookup, reach)
+        score, signals = score_edge(edge, node_lookup, reach, previous_nodes)
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
         findings.append(
             {

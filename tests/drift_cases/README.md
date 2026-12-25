@@ -63,6 +63,9 @@ public ingress and any added medium-or-higher risk finding.
   runs an image the scan does not know and is annotated
   `boundarydiff/datastore: "true"`. The declaration makes it a datastore, so
   the call is a medium finding and blocks.
+- `datastore-retyped` annotates `ledger`, which runs the `postgres` image,
+  `boundarydiff/datastore: "false"` and adds a call to it from `web`. The
+  retyped node and the call are both medium findings, and the change blocks.
 - `public-name-call` adds a call from `public-holidays-api` to `web`. The word
   `public` in a name is not exposure, and the call stays low risk.
 - `workload-renamed` renames an isolated Deployment and drops the
