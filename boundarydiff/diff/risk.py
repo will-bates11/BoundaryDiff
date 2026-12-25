@@ -227,6 +227,51 @@ def lost_isolation(previous: Node | None, node: Node) -> List[Tuple[str, str]]:
     ]
 
 
+def isolation_state(node: Node | None, direction: str) -> str:
+    """isolated or unrestricted, and unknown for anything else an artifact holds."""
+    state = _network_isolation(node).get(direction)
+    return state if state in ("isolated", "unrestricted") else "unknown"
+
+
+def isolation_namespace(node: Node) -> str | None:
+    """Namespace of a workload that records NetworkPolicy isolation.
+
+    Only Kubernetes workloads carry the record. A node without it, such as a
+    Terraform workload, is not subject to NetworkPolicy and yields None.
+    """
+    parts = node.id.split(":")
+    if len(parts) != 3 or parts[0] != "workload":
+        return None
+    return parts[1] if "network_isolation" in (node.metadata or {}) else None
+
+
+def unreplaced_isolation(
+    node: Node, removed: Iterable[Node]
+) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """Directions in which a new workload is open where a removed one was not.
+
+    Isolation is compared by node ID, so a workload that is renamed away from
+    its NetworkPolicy has no earlier state. It is compared with the workloads
+    that the change removes from the same namespace. Returns the directions
+    with the new state, and the removed workloads that were isolated in them.
+    """
+    namespace = isolation_namespace(node)
+    if namespace is None:
+        return [], []
+    peers = [item for item in removed if isolation_namespace(item) == namespace]
+    directions: List[Tuple[str, str]] = []
+    isolated: set[str] = set()
+    for direction in ISOLATION_LOSS_SCORE:
+        state = isolation_state(node, direction)
+        were = [
+            item.id for item in peers if isolation_state(item, direction) == "isolated"
+        ]
+        if state != "isolated" and were:
+            directions.append((direction, state))
+            isolated.update(were)
+    return directions, sorted(isolated)
+
+
 def changed_parts(previous: Node, node: Node) -> List[str]:
     """What differs between the two sides of a modified node."""
     parts = [
@@ -248,6 +293,7 @@ def score_node(
     node: Node,
     exposure_states: set[ExposureState] | None = None,
     previous: Node | None = None,
+    removed: Iterable[Node] = (),
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
@@ -292,7 +338,11 @@ def score_node(
         score += ISOLATION_LOSS_SCORE[direction]
         signals.append(f"network_isolation_removed={direction}")
 
-    if previous is not None:
+    if previous is None:
+        for direction, _ in unreplaced_isolation(node, removed)[0]:
+            score += ISOLATION_LOSS_SCORE[direction]
+            signals.append(f"network_isolation_not_replaced={direction}")
+    else:
         signals.extend(f"changed={part}" for part in changed_parts(previous, node))
 
     return min(score, 10), signals
@@ -319,6 +369,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             exposure_by_node.setdefault(edge.from_node, set()).add(edge.exposure.state)
 
     previous_nodes = {node.id: node for node in diff.removed_nodes}
+    added_ids = {node.id for node in diff.added_nodes}
+    removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
     findings: List[Dict[str, Any]] = []
 
     # A relationship is modified when exactly one relationship of its type
@@ -351,11 +403,24 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
 
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
-        score, signals = score_node(node, exposure_by_node.get(node.id), previous)
+        score, signals = score_node(
+            node, exposure_by_node.get(node.id), previous, removed_only
+        )
         lost = lost_isolation(previous, node)
+        unreplaced, isolated = (
+            unreplaced_isolation(node, removed_only) if previous is None else ([], [])
+        )
         if lost:
             reason = "NetworkPolicy isolation removed: " + ", ".join(
                 f"{direction} is now {state}" for direction, state in lost
+            )
+        elif unreplaced:
+            reason = (
+                "NetworkPolicy isolation not replaced: "
+                + ", ".join(
+                    f"{direction} is {state}" for direction, state in unreplaced
+                )
+                + f", removed {', '.join(isolated)} was isolated"
             )
         elif previous is not None:
             parts = changed_parts(previous, node)

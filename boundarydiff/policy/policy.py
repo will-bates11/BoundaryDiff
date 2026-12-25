@@ -6,9 +6,12 @@ import yaml
 
 from boundarydiff.diff.diff import Diff
 from boundarydiff.diff.risk import (
+    ISOLATION_LOSS_SCORE,
     SEVERITY_RANK,
     assess_diff_risk,
     compare_severity,
+    isolation_namespace,
+    isolation_state,
     matches_marker,
 )
 from boundarydiff.model.boundary import EdgeType, ExposureState
@@ -22,6 +25,7 @@ DEFAULT_INGRESS_EDGE_TYPES = ["calls", "crosses_boundary"]
 RULE_FIELDS = {
     "require_complete_coverage": set(),
     "no_new_public_ingress": {"public_markers", "edge_types", "unknown_exposure"},
+    "require_network_isolation": {"directions", "namespaces"},
     "max_total_risk_score": {"threshold", "severity"},
     "block_severity_at_or_above": {"severity"},
     "max_findings_at_or_above": {"count", "severity"},
@@ -82,7 +86,7 @@ def _read_rules(policy_path: str) -> List[Dict[str, Any]]:
             raise ValueError(
                 f"Rule {index} unknown_exposure must be block, warn, or allow"
             )
-        for key in ("edge_types", "public_markers"):
+        for key in ("edge_types", "public_markers", "directions", "namespaces"):
             if key not in rule:
                 continue
             items = _list_setting(rule[key])
@@ -92,6 +96,10 @@ def _read_rules(policy_path: str) -> List[Dict[str, Any]]:
                 raise ValueError(f"Rule {index} {key} must have nonempty text values")
             if key == "edge_types" and any(item not in EDGE_TYPES for item in items):
                 raise ValueError(f"Rule {index} includes an unsupported edge type")
+            if key == "directions" and any(
+                item not in ISOLATION_LOSS_SCORE for item in items
+            ):
+                raise ValueError(f"Rule {index} directions must be ingress or egress")
     return rules
 
 
@@ -192,6 +200,55 @@ def check_policy(
                         severity=severity,
                         score=score,
                         context=context,
+                    )
+                )
+
+        elif rule_type == "require_network_isolation":
+            wanted = _list_setting(rule.get("directions", list(ISOLATION_LOSS_SCORE)))
+            namespaces = (
+                set(_list_setting(rule["namespaces"])) if "namespaces" in rule else None
+            )
+            before = {node.id: node for node in diff.removed_nodes}
+            for node in diff.added_nodes:
+                namespace = isolation_namespace(node)
+                if namespace is None or (
+                    namespaces is not None and namespace not in namespaces
+                ):
+                    continue
+                previous = before.get(node.id)
+                # A workload that was open before the change is not this
+                # change's doing. A new one has to be isolated, and an
+                # existing one must not lose isolation.
+                missing = [
+                    (direction, isolation_state(node, direction))
+                    for direction in ISOLATION_LOSS_SCORE
+                    if direction in wanted
+                    and isolation_state(node, direction) != "isolated"
+                    and (
+                        previous is None
+                        or isolation_state(previous, direction) == "isolated"
+                    )
+                ]
+                if not missing:
+                    continue
+                states = ", ".join(
+                    f"{direction} {state}" for direction, state in missing
+                )
+                ingress = any(direction == "ingress" for direction, _ in missing)
+                violations.append(
+                    _violation(
+                        rule_type,
+                        f"Workload without NetworkPolicy isolation: {node.id} ({states})",
+                        "high" if ingress else "medium",
+                        7 if ingress else 4,
+                        {
+                            "node": node.id,
+                            "network_isolation": {
+                                direction: isolation_state(node, direction)
+                                for direction in ISOLATION_LOSS_SCORE
+                            },
+                            "evidence": [asdict(item) for item in node.evidence],
+                        },
                     )
                 )
 
