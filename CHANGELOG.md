@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-25
+
 ### Added
 
 - A workload that runs as a privileged identity is reported as one
