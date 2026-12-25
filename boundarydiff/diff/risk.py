@@ -75,7 +75,7 @@ BROAD_SUBJECTS = {
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 ROLE_PREFIX = "boundary:rbac_role:"
 NODE_ID_COLLISION = "k8s.node_id_collision"
-# Score of a modified Role whose change adds no grant.
+# Score of a modified Role or ClusterRole whose change adds no grant.
 NOT_WIDENED_SCORE = 1
 
 
@@ -294,21 +294,40 @@ def changed_parts(previous: Node, node: Node) -> List[str]:
     return parts
 
 
+def _own_rules_decide(metadata: Dict[str, Any]) -> bool:
+    """Whether the rules of a ClusterRole node are all that it grants.
+
+    A ClusterRole with an aggregationRule has its rules filled in by the
+    cluster. Its labels have to be on record as well, because a label can add
+    its rules to another ClusterRole: a node of a version that did not record
+    them, or whose labels were not a mapping, says nothing about that.
+    """
+    return "aggregation_rule" not in metadata and isinstance(
+        metadata.get("aggregation_labels"), dict
+    )
+
+
 def role_grant_changes(previous: Node | None, node: Node) -> Tuple[int, int] | None:
-    """Grants a modified namespaced Role gains and loses, when both are known.
+    """Grants a modified Role or ClusterRole gains and loses, when both are known.
 
     A wrong answer here would let a widening pass as a narrowing, so anything
-    the two nodes do not settle is left unknown. A ClusterRole can receive or
-    contribute rules through aggregation, which a node does not record. Only
-    the first declaration of a Role is read, so a Role declared twice may
-    grant more than its node says. See merged_roles for the case that the
-    evidence of a node does not show.
+    the two nodes do not settle is left unknown. Only the first declaration
+    of a role is read, so a role declared twice may grant more than its node
+    says. See merged_roles for the case that the evidence of a node does not
+    show.
     """
-    if previous is None or not node.id.startswith(ROLE_PREFIX):
+    if previous is None:
         return None
     before = previous.metadata or {}
     after = node.metadata or {}
     if "rules" not in before or "rules" not in after:
+        return None
+    if before["rules"] == after["rules"]:
+        return None
+    if node.id.startswith(CLUSTER_ROLE_PREFIX):
+        if not (_own_rules_decide(before) and _own_rules_decide(after)):
+            return None
+    elif not node.id.startswith(ROLE_PREFIX):
         return None
     if len(previous.evidence) > 1 or len(node.evidence) > 1:
         return None
@@ -316,14 +335,18 @@ def role_grant_changes(previous: Node | None, node: Node) -> Tuple[int, int] | N
 
 
 def merged_roles(diff: Diff) -> set[str]:
-    """IDs of namespaced Roles that either scan found declared more than once."""
+    """IDs of Roles and ClusterRoles that either scan found declared twice."""
     merged: set[str] = set()
     for report in (diff.base_coverage, diff.head_coverage):
         for gap in report.gaps if report else ():
+            if gap.code != NODE_ID_COLLISION:
+                continue
             kind, _, resource = gap.resource.partition(" ")
             namespace, separator, name = resource.partition("/")
-            if gap.code == NODE_ID_COLLISION and kind == "Role" and separator:
+            if kind == "Role" and separator:
                 merged.add(f"{ROLE_PREFIX}{namespace}:{name}")
+            elif kind == "ClusterRole":
+                merged.add(f"{CLUSTER_ROLE_PREFIX}{resource}")
     return merged
 
 
@@ -346,8 +369,9 @@ def score_node(
 
     A modified node scores like a new one, so editing a resource cannot pass
     a gate that adding it would not. The signals say what the change did. The
-    one exception is a Role whose change is known to add no grant: grants
-    holds the counts of grants it gains and loses, from role_grant_changes.
+    one exception is a Role or ClusterRole whose change is known to add no
+    grant: grants holds the counts of grants it gains and loses, from
+    role_grant_changes.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]

@@ -361,13 +361,205 @@ def test_rule_too_large_to_expand_is_not_expanded():
     assert grant_changes([_rule(["get"])], huge) is None
 
 
-def test_cluster_role_is_not_compared():
-    # A ClusterRole can receive or contribute rules through aggregation,
-    # which the node does not record.
-    finding = _rules_finding([_rule(["get", "list"])], [_rule(["get"])], CLUSTER_ROLE)
+ADMIN = "rbac.authorization.k8s.io/aggregate-to-admin"
+WIDE = [_rule(["get", "list"])]
+NARROW = [_rule(["get"])]
+SELECTORS = {"clusterRoleSelectors": [{"matchLabels": {"team": "core"}}]}
+
+
+def _cluster_role(rules, labels=None, **metadata):
+    node = _role(rules, CLUSTER_ROLE)
+    if labels is not False:
+        node.metadata["aggregation_labels"] = labels or {}
+    node.metadata.update(metadata)
+    return node
+
+
+def test_cluster_role_that_loses_a_verb_scores_low():
+    finding = _finding(_cluster_role(WIDE), _cluster_role(NARROW))
+
+    assert (finding["score"], finding["severity"]) == (1, "low")
+    assert finding["reason"] == "node modified: rules changed, 1 grant removed"
+    assert finding["signals"] == [
+        "node_type=boundary",
+        "modified_boundary",
+        "changed=rules",
+        "grants_removed=1",
+        NOT_WIDENED,
+    ]
+
+
+def test_cluster_role_that_gains_a_verb_keeps_its_score():
+    finding = _finding(_cluster_role(NARROW), _cluster_role(WIDE))
 
     assert (finding["score"], finding["severity"]) == (3, "medium")
-    assert finding["reason"] == "node modified: rules changed"
+    assert finding["reason"] == "node modified: rules changed, 1 grant added"
+    assert _grant_signals(finding) == ["grants_added=1"]
+
+
+def test_cluster_role_with_the_same_aggregation_labels_is_compared():
+    labels = {ADMIN: "true"}
+
+    finding = _finding(_cluster_role(WIDE, labels), _cluster_role(NARROW, labels))
+
+    assert finding["score"] == 1
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ({}, {ADMIN: "true"}),
+        ({ADMIN: "true"}, {}),
+        ({ADMIN: "true"}, {ADMIN: "false"}),
+        ({ADMIN: "true"}, {"team": "core"}),
+    ],
+    ids=["added", "removed", "value changed", "replaced"],
+)
+def test_narrowed_cluster_role_whose_aggregation_labels_change_keeps_the_score(
+    before, after
+):
+    # The label can add the role to another ClusterRole, or with a negative
+    # selector remove it from one, and neither is settled by the two nodes.
+    finding = _finding(_cluster_role(WIDE, before), _cluster_role(NARROW, after))
+
+    assert (finding["score"], finding["severity"]) == (3, "medium")
+    assert finding["reason"] == (
+        "node modified: aggregation_labels, rules changed, 1 grant removed"
+    )
+    assert _grant_signals(finding) == ["grants_removed=1"]
+
+
+def test_aggregation_label_change_alone_is_a_medium_finding_without_grants():
+    finding = _finding(_cluster_role(WIDE), _cluster_role(WIDE, {ADMIN: "true"}))
+
+    assert (finding["score"], finding["severity"]) == (3, "medium")
+    assert finding["reason"] == "node modified: aggregation_labels changed"
+    assert finding["signals"] == [
+        "node_type=boundary",
+        "modified_boundary",
+        "changed=aggregation_labels",
+    ]
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [(SELECTORS, SELECTORS), (None, SELECTORS), (SELECTORS, None)],
+    ids=["both sides", "added", "removed"],
+)
+def test_cluster_role_with_an_aggregation_rule_is_not_compared(before, after):
+    # Its rules are filled in by the cluster from the roles it selects.
+    def node(rules, rule):
+        extra = {} if rule is None else {"aggregation_rule": rule}
+        return _cluster_role(rules, **extra)
+
+    finding = _finding(node(WIDE, before), node(NARROW, after))
+
+    assert finding["score"] == 3
+    assert _grant_signals(finding) == []
+
+
+@pytest.mark.parametrize("value", [None, "", [], {}, 0, False])
+def test_aggregation_rule_of_any_value_stops_the_comparison(value):
+    finding = _finding(
+        _cluster_role(WIDE, aggregation_rule=value),
+        _cluster_role(NARROW, aggregation_rule=value),
+    )
+
+    assert finding["score"] == 3
+    assert _grant_signals(finding) == []
+
+
+@pytest.mark.parametrize("side", ["before", "after", "both"])
+def test_cluster_role_from_a_scan_without_aggregation_labels_is_not_compared(side):
+    # An artifact of an earlier version does not say which labels a
+    # ClusterRole carried.
+    finding = _finding(
+        _cluster_role(WIDE, False if side in ("before", "both") else None),
+        _cluster_role(NARROW, False if side in ("after", "both") else None),
+    )
+
+    assert finding["score"] == 3
+    assert _grant_signals(finding) == []
+
+
+@pytest.mark.parametrize("labels", [["a"], "team=core", 5, None, True])
+def test_cluster_role_whose_labels_were_not_understood_is_not_compared(labels):
+    before = _cluster_role(WIDE)
+    after = _cluster_role(NARROW)
+    before.metadata["aggregation_labels"] = labels
+    after.metadata["aggregation_labels"] = labels
+
+    finding = _finding(before, after)
+
+    assert finding["score"] == 3
+    assert _grant_signals(finding) == []
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_cluster_role_that_a_scan_merged_is_not_compared(side):
+    merged = _coverage(_collision("ClusterRole reader"))
+    clean = _coverage()
+    diff = Diff(
+        [_cluster_role(NARROW)],
+        [_cluster_role(WIDE)],
+        [],
+        [],
+        merged if side == "base" else clean,
+        merged if side == "head" else clean,
+    )
+
+    finding = assess_diff_risk(diff)["findings"][0]
+
+    assert finding["score"] == 3
+    assert _grant_signals(finding) == []
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "ClusterRole other",
+        "Role default/reader",
+        "Role reader/reader",
+        "ClusterRoleBinding reader",
+    ],
+)
+def test_gap_about_another_resource_does_not_stop_a_cluster_role_comparison(gap):
+    coverage = _coverage(_collision(gap))
+    diff = Diff(
+        [_cluster_role(NARROW)], [_cluster_role(WIDE)], [], [], coverage, coverage
+    )
+
+    assert assess_diff_risk(diff)["findings"][0]["score"] == 1
+
+
+def test_cluster_role_whose_name_has_a_slash_is_matched_to_its_gap():
+    node_id = "boundary:rbac_cluster_role:system:a/b"
+    before, after = _cluster_role(WIDE), _cluster_role(NARROW)
+    before.id = after.id = node_id
+    coverage = _coverage(_collision("ClusterRole system:a/b"))
+
+    diff = Diff([after], [before], [], [], coverage, coverage)
+
+    assert assess_diff_risk(diff)["findings"][0]["score"] == 3
+
+
+def test_narrowed_built_in_admin_cluster_role_scores_low_and_keeps_its_flag():
+    before, after = _cluster_role(WIDE), _cluster_role(NARROW)
+    before.id = after.id = "boundary:rbac_cluster_role:cluster-admin"
+
+    finding = _finding(before, after)
+
+    assert finding["score"] == 1
+    assert "privilege=rbac_builtin_admin" in finding["signals"]
+
+
+def test_role_with_unchanged_rules_reports_no_grants():
+    before = _role(WIDE)
+    after = _role(WIDE, name="renamed")
+
+    finding = _finding(before, after)
+
+    assert finding["reason"] == "node modified: name changed"
     assert _grant_signals(finding) == []
 
 
@@ -430,6 +622,7 @@ def test_role_that_a_scan_merged_is_not_compared(side):
         _collision("Role default/other"),
         _collision("Role other/reader"),
         _collision("ClusterRole reader"),
+        _collision("ClusterRole default/reader"),
         _collision("RoleBinding default/reader"),
         _collision("Role default/reader", "k8s.resource_kind_unmodeled"),
         _collision("reader"),
@@ -569,6 +762,94 @@ def test_grant_changes_counts_what_each_side_does_not_cover():
     assert grant_changes([_rule(["get"], ["*"])], [_rule(["get"])]) == (0, 1)
     assert grant_changes([], []) == (0, 0)
     assert grant_changes(None, None) == (0, 0)
+
+
+def _cluster_role_manifest(verbs, labels="{}", extra=""):
+    return (
+        "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\n"
+        f"metadata: {{name: reader, labels: {labels}}}\n{extra}"
+        f"rules: [{{apiGroups: [''], resources: [configmaps], verbs: {verbs}}}]\n"
+    )
+
+
+CLUSTER_ROLE_CASES = {
+    "narrowed passes": (
+        _cluster_role_manifest("[get, list]"),
+        _cluster_role_manifest("[get]"),
+        0,
+        "[LOW score=1] boundary:rbac_cluster_role:reader (boundary): "
+        "node modified: rules changed, 1 grant removed",
+    ),
+    "widened is blocked": (
+        _cluster_role_manifest("[get]"),
+        _cluster_role_manifest("[get, list]"),
+        1,
+        "[MEDIUM score=3] boundary:rbac_cluster_role:reader (boundary): "
+        "node modified: rules changed, 1 grant added",
+    ),
+    "narrowed with a new aggregation label is blocked": (
+        _cluster_role_manifest("[get, list]"),
+        _cluster_role_manifest("[get]", f"{{{ADMIN}: 'true'}}"),
+        1,
+        "[MEDIUM score=3] boundary:rbac_cluster_role:reader (boundary): "
+        "node modified: aggregation_labels, rules changed, 1 grant removed",
+    ),
+    "narrowed with a new aggregation rule is blocked": (
+        _cluster_role_manifest("[get, list]"),
+        _cluster_role_manifest(
+            "[get]",
+            extra="aggregationRule: {clusterRoleSelectors: [{matchLabels: {a: b}}]}\n",
+        ),
+        1,
+        "[MEDIUM score=3] boundary:rbac_cluster_role:reader (boundary): "
+        "node modified: aggregation_rule, rules changed",
+    ),
+    "narrowed with only a chart label change passes": (
+        _cluster_role_manifest("[get, list]", "{helm.sh/chart: app-1}"),
+        _cluster_role_manifest("[get]", "{helm.sh/chart: app-2}"),
+        0,
+        "[LOW score=1] boundary:rbac_cluster_role:reader (boundary): "
+        "node modified: rules changed, 1 grant removed",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "base,head,exit_code,line",
+    CLUSTER_ROLE_CASES.values(),
+    ids=CLUSTER_ROLE_CASES.keys(),
+)
+def test_corpus_policy_decides_a_cluster_role_by_direction(
+    tmp_path, base, head, exit_code, line
+):
+    runner = CliRunner()
+    for side, manifest in (("base", base), ("head", head)):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "role.yaml").write_text(manifest, encoding="utf-8")
+        _scan(runner, tmp_path / side, tmp_path / f"{side}-out")
+    result = runner.invoke(
+        app,
+        [
+            "diff",
+            "--base",
+            str(tmp_path / "base-out"),
+            "--head",
+            str(tmp_path / "head-out"),
+            "--out",
+            str(tmp_path / "diff"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    artifact = str(tmp_path / "diff" / "diff.json")
+
+    explained = runner.invoke(app, ["explain", "--diff", artifact])
+    decision = runner.invoke(
+        app,
+        ["policy", "--diff", artifact, "--policy", str(CORPUS / "policy.yaml")],
+    )
+
+    assert line in explained.output
+    assert decision.exit_code == exit_code, decision.output
 
 
 def _scan(runner, source, out):
