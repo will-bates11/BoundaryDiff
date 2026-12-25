@@ -48,6 +48,76 @@ SENSITIVE_MARKERS = (
 ISOLATION_LOSS_SCORE = {"ingress": 6, "egress": 3}
 
 
+# Added once when a role or policy carries any privilege flag, and once when
+# a grant reaches every caller.
+PRIVILEGE_SCORE = 3
+BROAD_SUBJECT_SCORE = 3
+IAM_PRIVILEGES = {
+    "all_actions",
+    "aws_managed_admin",
+    "iam_escalation",
+    "wildcard_principal",
+}
+BUILTIN_ADMIN_CLUSTER_ROLES = {"cluster-admin", "admin", "edit"}
+BROAD_SUBJECTS = {
+    "identity:group:system:authenticated",
+    "identity:group:system:serviceaccounts",
+    "identity:group:system:unauthenticated",
+    "identity:user:system:anonymous",
+}
+CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
+
+
+def _names(value: Any) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    return {item.lower() for item in value if isinstance(item, str)}
+
+
+def _rbac_privileges(rules: Any) -> set[str]:
+    flags: set[str] = set()
+    for rule in rules if isinstance(rules, list) else []:
+        if not isinstance(rule, dict):
+            continue
+        verbs = _names(rule.get("verbs"))
+        resources = _names(rule.get("resources"))
+        if "*" in verbs:
+            flags.add("rbac_wildcard_verbs")
+        if "*" in resources:
+            flags.add("rbac_wildcard_resources")
+        if "secrets" in resources and verbs & {"get", "list", "watch", "*"}:
+            flags.add("rbac_secrets")
+        if resources & {"pods/exec", "pods/attach"} and verbs & {"create", "get", "*"}:
+            flags.add("rbac_exec")
+        if verbs & {"bind", "escalate", "impersonate"}:
+            flags.add("rbac_escalation")
+    return flags
+
+
+def node_privileges(node_id: str, node: Node | None) -> List[str]:
+    """Privilege flags of a role or policy node.
+
+    Artifacts are untrusted input, so only flags this version defines are
+    reported and malformed metadata yields none.
+    """
+    metadata = (node.metadata if node else None) or {}
+    flags = _rbac_privileges(metadata.get("rules"))
+    declared = metadata.get("privileges")
+    if isinstance(declared, list):
+        flags.update(
+            item
+            for item in declared
+            if isinstance(item, str) and item in IAM_PRIVILEGES
+        )
+    # The built-in roles exist in every cluster and are rarely declared.
+    if (
+        node_id.startswith(CLUSTER_ROLE_PREFIX)
+        and node_id[len(CLUSTER_ROLE_PREFIX) :] in BUILTIN_ADMIN_CLUSTER_ROLES
+    ):
+        flags.add("rbac_builtin_admin")
+    return sorted(flags)
+
+
 def severity_from_score(score: int) -> str:
     if score >= 9:
         return "critical"
@@ -95,6 +165,18 @@ def score_edge(edge: Edge, node_lookup: Dict[str, Node]) -> Tuple[int, List[str]
     if _is_sensitive_destination(edge.to_node, node_lookup):
         score += 3
         signals.append("sensitive_destination")
+
+    if edge.type == EdgeType.CROSSES_BOUNDARY and edge.exposure is None:
+        privileges = node_privileges(edge.to_node, node_lookup.get(edge.to_node))
+        if privileges:
+            score += PRIVILEGE_SCORE
+            signals.extend(f"privilege={flag}" for flag in privileges)
+        if edge.from_node in BROAD_SUBJECTS:
+            score += BROAD_SUBJECT_SCORE
+            signals.append("broad_subject")
+        if edge.reason == "ClusterRoleBinding grants permissions":
+            score += 1
+            signals.append("cluster_scope")
 
     reason = (edge.reason or "").lower()
     if "egress" in reason or "ingress" in reason:
@@ -152,6 +234,12 @@ def score_node(
     elif node.type == NodeType.BOUNDARY:
         score = 3
         signals.append("new_boundary")
+
+    if node.type in (NodeType.BOUNDARY, NodeType.IDENTITY):
+        privileges = node_privileges(node.id, node)
+        if privileges:
+            score += PRIVILEGE_SCORE
+            signals.extend(f"privilege={flag}" for flag in privileges)
 
     for direction, _ in lost_isolation(previous, node):
         score += ISOLATION_LOSS_SCORE[direction]

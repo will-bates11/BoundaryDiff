@@ -1,0 +1,163 @@
+"""Read IAM policy documents from Terraform source and classify what they grant."""
+
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from typing import Any
+
+HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
+DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
+JSONENCODE = re.compile(r"\$\{jsonencode\((.*)\)\}", re.S)
+AWS_MANAGED_ADMIN = re.compile(
+    r"arn:aws[\w-]*:iam::aws:policy/(?:job-function/)?"
+    r"(AdministratorAccess|PowerUserAccess|IAMFullAccess)"
+)
+# Data source arguments that merge other documents into this one.
+MERGED_DOCUMENT_ARGUMENTS = (
+    "source_policy_documents",
+    "override_policy_documents",
+    "source_json",
+    "override_json",
+    "dynamic",
+)
+
+
+def _values(value: Any) -> list:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _literal(value: Any) -> bool:
+    return not (isinstance(value, str) and "${" in value)
+
+
+def data_policy_document(body: Any) -> dict | None:
+    """Convert an aws_iam_policy_document data source to its JSON shape."""
+    if not isinstance(body, dict) or any(
+        key in body for key in MERGED_DOCUMENT_ARGUMENTS
+    ):
+        return None
+    statements = []
+    for block in _values(body.get("statement")):
+        if not isinstance(block, dict) or "dynamic" in block:
+            return None
+        statement = {
+            "Effect": block.get("effect", "Allow"),
+            "Action": block.get("actions"),
+            "Resource": block.get("resources"),
+        }
+        if "not_actions" in block:
+            statement["NotAction"] = block["not_actions"]
+        principals = [
+            identifier
+            for principal in _values(block.get("principals"))
+            if isinstance(principal, dict)
+            for identifier in _values(principal.get("identifiers"))
+        ]
+        if principals:
+            statement["Principal"] = principals
+        if block.get("condition"):
+            statement["Condition"] = block["condition"]
+        statements.append(statement)
+    return {"Statement": statements}
+
+
+def read_policy_document(
+    value: Any,
+    data_documents: dict[str, dict | None],
+    parse_object: Callable[[str], Any],
+) -> dict | None:
+    """The policy document a Terraform argument declares.
+
+    Returns None when the document is not written out in the scanned source,
+    for example a variable, a module output, or a templated file.
+    """
+    if not isinstance(value, str):
+        return None
+    # A file checked out with CRLF line endings keeps them inside a heredoc.
+    text = value.replace("\r\n", "\n").strip()
+    if heredoc := HEREDOC.fullmatch(text):
+        text = heredoc.group(2)
+    if reference := DATA_REFERENCE.fullmatch(text):
+        return data_documents.get(reference.group(1))
+    if encoded := JSONENCODE.fullmatch(text):
+        document = parse_object(encoded.group(1))
+    else:
+        try:
+            document = json.loads(text)
+        except (json.JSONDecodeError, RecursionError):
+            return None
+    return document if isinstance(document, dict) else None
+
+
+def policy_privileges(document: dict) -> tuple[list[str], bool]:
+    """Classify the Allow statements of a policy document.
+
+    Returns the privilege flags and whether every value that decides them was
+    a literal. A referenced action or principal could be a wildcard, so the
+    caller reports such a document as unevaluated.
+    """
+    flags: set[str] = set()
+    evaluated = True
+    for statement in _values(document.get("Statement")):
+        if not isinstance(statement, dict):
+            evaluated = False
+            continue
+        effect = statement.get("Effect", "Allow")
+        if effect == "Deny":
+            continue
+        actions = _values(statement.get("Action"))
+        principal = statement.get("Principal")
+        principals = (
+            [item for group in principal.values() for item in _values(group)]
+            if isinstance(principal, dict)
+            else _values(principal)
+        )
+        if not all(map(_literal, [effect, *actions, *principals])):
+            evaluated = False
+        names = {action.lower() for action in actions if isinstance(action, str)}
+        # Allow with NotAction grants every action except the listed ones.
+        if names & {"*", "*:*"} or "NotAction" in statement:
+            flags.add("all_actions")
+        if names & {"iam:*", "iam:passrole"} and "*" in _values(
+            statement.get("Resource")
+        ):
+            flags.add("iam_escalation")
+        # A condition can restrict a wildcard principal, for example to one
+        # organization, and is not evaluated here.
+        if "*" in principals and not statement.get("Condition"):
+            flags.add("wildcard_principal")
+    return sorted(flags), evaluated
+
+
+def policy_metadata(
+    value: Any,
+    data_documents: dict[str, dict | None],
+    parse_object: Callable[[str], Any],
+) -> tuple[dict[str, Any], bool]:
+    """Node metadata for a policy argument, and whether it was evaluated."""
+    if value is None:
+        return {}, True
+    document = read_policy_document(value, data_documents, parse_object)
+    hashed = value
+    if isinstance(value, str):
+        if DATA_REFERENCE.fullmatch(value.strip()) and document is not None:
+            # Hash the referenced document so that editing it is a change.
+            hashed = document
+        else:
+            try:
+                hashed = json.loads(value)
+            except (json.JSONDecodeError, RecursionError):
+                pass
+    encoded = json.dumps(hashed, sort_keys=True, ensure_ascii=True, default=str)
+    metadata: dict[str, Any] = {
+        "policy_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    }
+    if document is None:
+        return metadata, False
+    privileges, evaluated = policy_privileges(document)
+    if privileges:
+        metadata["privileges"] = privileges
+    return metadata, evaluated

@@ -1,5 +1,3 @@
-import hashlib
-import json
 import re
 from collections.abc import Callable
 from typing import Any, Dict, List
@@ -18,6 +16,11 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.iam_policy import (
+    AWS_MANAGED_ADMIN,
+    data_policy_document,
+    policy_metadata,
+)
 from boundarydiff.parsers.source import source_files
 
 HCL_OPTIONS = SerializationOptions(
@@ -143,22 +146,29 @@ def _resolve_policy_node_id(
         policy_name = _extract_policy_name(policy_ref)
         if policy_name:
             policy_node_id = f"boundary:iam_policy:{policy_name}"
-            _add_node(nodes_by_id, policy_node_id, NodeType.BOUNDARY, policy_name)
+            _add_node(
+                nodes_by_id,
+                policy_node_id,
+                NodeType.BOUNDARY,
+                policy_name,
+                (
+                    {"privileges": ["aws_managed_admin"]}
+                    if AWS_MANAGED_ADMIN.fullmatch(policy_ref.strip())
+                    else None
+                ),
+            )
             return policy_node_id
 
     return ""
 
 
-def _policy_metadata(value: Any) -> Dict[str, str]:
-    if value is None:
-        return {}
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except json.JSONDecodeError:
-            pass
-    encoded = json.dumps(value, sort_keys=True, ensure_ascii=True).encode("utf-8")
-    return {"policy_sha256": hashlib.sha256(encoded).hexdigest()}
+def _parse_hcl_object(expression: str) -> Any:
+    try:
+        return hcl2.loads(
+            f"value = {expression}\n", serialization_options=HCL_OPTIONS
+        ).get("value")
+    except Exception:
+        return None
 
 
 LOAD_BALANCER_TYPES = ("aws_lb", "aws_alb")
@@ -353,6 +363,10 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
     iam_inline_policies: List[Dict[str, Any]] = []
     iam_profile_role_lookup: Dict[str, Any] = {}
 
+    parsed: list[tuple[str, dict]] = []
+    # Policy documents are collected first because a resource can reference
+    # a data source that is declared in another file.
+    policy_documents: Dict[str, dict | None] = {}
     for file_path, source in source_files(path, (".tf",)):
         inputs.add(file_path)
         try:
@@ -363,7 +377,39 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
             raise ValueError(
                 f"{file_path}{location}: cannot parse Terraform input"
             ) from exc
+        parsed.append((file_path, content))
+        for data_entry in _as_list(content.get("data")):
+            documents = (
+                data_entry.get("aws_iam_policy_document")
+                if isinstance(data_entry, dict)
+                else None
+            )
+            for name, body in (documents or {}).items():
+                document = data_policy_document(body)
+                if name in policy_documents and policy_documents[name] != document:
+                    # Two declarations share the name, so a reference to it
+                    # cannot be attributed to either.
+                    document = None
+                policy_documents[name] = document
 
+    def policy_node_metadata(
+        value: Any, file_path: str, resource_name: str
+    ) -> Dict[str, Any]:
+        metadata, evaluated = policy_metadata(
+            value, policy_documents, _parse_hcl_object
+        )
+        if not evaluated:
+            gaps.append(
+                CoverageGap(
+                    "terraform.iam_policy_unresolved",
+                    str(file_path),
+                    resource_name,
+                    "IAM policy document cannot be evaluated from source",
+                )
+            )
+        return metadata
+
+    for file_path, content in parsed:
         if content.get("module"):
             gaps.append(
                 CoverageGap(
@@ -518,7 +564,11 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                                 node_id,
                                 NodeType.IDENTITY,
                                 resource_name,
-                                _policy_metadata(resource.get("assume_role_policy")),
+                                policy_node_metadata(
+                                    resource.get("assume_role_policy"),
+                                    file_path,
+                                    resource_name,
+                                ),
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
 
@@ -529,7 +579,9 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                                 node_id,
                                 NodeType.BOUNDARY,
                                 resource_name,
-                                _policy_metadata(resource.get("policy")),
+                                policy_node_metadata(
+                                    resource.get("policy"), file_path, resource_name
+                                ),
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
 
@@ -621,8 +673,10 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             iam_inline_policies.append(
                                 {
                                     "role": resource.get("role"),
-                                    "metadata": _policy_metadata(
-                                        resource.get("policy")
+                                    "metadata": policy_node_metadata(
+                                        resource.get("policy"),
+                                        file_path,
+                                        resource_name,
                                     ),
                                     "policy_name": resource.get("name")
                                     or resource_name,

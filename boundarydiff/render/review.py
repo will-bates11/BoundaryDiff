@@ -72,6 +72,12 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 for direction in ("ingress", "egress")
             )
             file.write(f"{indent}- Network isolation: {states}\n")
+        if isinstance(privileges := item.metadata.get("privileges"), list):
+            file.write(
+                f"{indent}- Privileges: "
+                + ", ".join(markdown_text(flag) for flag in privileges)
+                + "\n"
+            )
         for key in ("declared_scheme", "policy_sha256"):
             if key in item.metadata:
                 file.write(f"{indent}- {key}: {markdown_text(item.metadata[key])}\n")
@@ -212,3 +218,10 @@ def write_review(
                 + (f": {markdown_text(reason)}" if reason else "")
                 + "\n"
             )
+            signals = finding.get("signals")
+            if isinstance(signals, list) and signals:
+                file.write(
+                    "  - Signals: "
+                    + ", ".join(markdown_text(signal) for signal in signals)
+                    + "\n"
+                )
