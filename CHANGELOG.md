@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-25
+
 ### Added
 
 - A ClusterRole node records what decides aggregation. `aggregation_rule`

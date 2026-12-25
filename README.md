@@ -6,7 +6,7 @@ Trust Boundary Extraction + Drift Detector
 
 BoundaryDiff infers trust boundaries from code/config, writes a versioned boundary graph, and diffs two snapshots to detect trust-boundary drift.
 
-BoundaryDiff is alpha software (0.7.0). The CLI, artifact formats, and policy
+BoundaryDiff is alpha software (0.8.0). The CLI, artifact formats, and policy
 rules may change before 1.0.
 
 ## Current Scope
@@ -174,7 +174,7 @@ The head score is kept whenever the direction is not established:
 - A ClusterRole with an `aggregationRule` on either side, whose rules the
   cluster fills in, and one whose aggregation labels change with its rules.
 - A ClusterRole from an artifact that does not record aggregation labels,
-  which every version before this one wrote.
+  which every version before 0.8.0 wrote.
 - A pattern other than the plain `*`, such as `pods/*` or `/healthz/*`, covers
   only an identical pattern. Verbs and resources are compared as written.
 - An IAM role or policy, and every other node; see
