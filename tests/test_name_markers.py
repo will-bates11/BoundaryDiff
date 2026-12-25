@@ -1,15 +1,48 @@
-"""Name markers match whole words of a node's own name, and datastores are typed."""
+"""What a name decides, and what only evidence or a declaration does.
+
+A public source comes from exposure evidence or from a node that only a scan
+creates, never from a name. A sensitive destination is a datastore, or a node
+whose own name carries a marker as a whole word.
+"""
 
 import textwrap
+from pathlib import Path
 
 import pytest
 
 from boundarydiff.diff.diff import Diff, compute_diff
 from boundarydiff.diff.risk import assess_diff_risk, score_edge, score_node
-from boundarydiff.model.boundary import BoundaryGraph, Edge, EdgeType, Node, NodeType
+from boundarydiff.model.boundary import (
+    BoundaryGraph,
+    Edge,
+    EdgeType,
+    Exposure,
+    ExposureState,
+    Node,
+    NodeType,
+)
 from boundarydiff.parsers.k8s import parse_k8s_manifests
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.policy.policy import check_policy
+
+EXAMPLE_POLICY = Path(__file__).resolve().parents[1] / "examples" / "policy.yaml"
+RESERVED_PUBLIC = ["endpoint:public", "endpoint:cidr:0.0.0.0/0", "endpoint:cidr:::/0"]
+# Names that read as public and are not evidence of anything.
+NAMED_PUBLIC = [
+    "workload:default:public-holidays-api",
+    "workload:default:public-api",
+    "workload:default:public",
+    "workload:default:internet_gateway",
+    "boundary:net/public-web",
+    "endpoint:public.example.com",
+    "endpoint:internet",
+    # Not the IDs that a scan gives the internet and the world CIDRs.
+    "endpoint:Public",
+    "endpoint:0.0.0.0/0",
+    "endpoint:cidr:0.0.0.0/00",
+    "workload:default:endpoint:public",
+    "endpoint:public ",
+]
 
 
 def _call(source, destination, reason=None):
@@ -60,23 +93,57 @@ def test_marker_as_a_whole_word_marks_a_sensitive_destination(destination):
     assert score == 5
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "endpoint:public",
-        "workload:default:public-api",
-        "workload:default:internet_gateway",
-        "endpoint:public.example.com",
-        "endpoint:cidr:0.0.0.0/0",
-        "endpoint:cidr:::/0",
-        "endpoint:0.0.0.0/0",
-    ],
-)
-def test_marker_as_a_whole_word_marks_a_public_source(source):
+@pytest.mark.parametrize("source", RESERVED_PUBLIC)
+def test_reserved_public_node_is_a_public_source_without_exposure(source):
+    """An artifact of an older version has these relationships without exposure."""
     assert _score(_call(source, "workload:default:web")) == (
         6,
         ["edge_type=calls", "public_source"],
     )
+
+
+@pytest.mark.parametrize("source", NAMED_PUBLIC)
+def test_name_does_not_make_a_public_source(source):
+    assert _score(_call(source, "workload:default:web")) == (2, ["edge_type=calls"])
+
+
+def test_call_from_a_workload_named_public_is_a_low_finding():
+    edge = _call("workload:default:public-holidays-api", "workload:default:web")
+    graph = BoundaryGraph(
+        [
+            Node(edge.from_node, NodeType.WORKLOAD, "public-holidays-api"),
+            Node(edge.to_node, NodeType.WORKLOAD, "web"),
+        ],
+        [edge],
+    )
+
+    report = assess_diff_risk(Diff([], [], [edge], []), graph)
+
+    assert [
+        (item["score"], item["severity"], item["signals"])
+        for item in report["findings"]
+    ] == [(2, "low", ["edge_type=calls"])]
+
+
+@pytest.mark.parametrize(
+    ("state", "signals"),
+    [
+        (ExposureState.PUBLIC, ["edge_type=calls", "exposure=public", "public_source"]),
+        (ExposureState.PRIVATE, ["edge_type=calls", "exposure=private"]),
+        (ExposureState.UNKNOWN, ["edge_type=calls", "exposure=unknown"]),
+    ],
+)
+@pytest.mark.parametrize("source", ["endpoint:public", "workload:default:web"])
+def test_exposure_evidence_decides_whatever_the_source_is(source, state, signals):
+    edge = Edge(
+        source,
+        "workload:default:api",
+        EdgeType.CALLS,
+        [],
+        exposure=Exposure(state, "declared"),
+    )
+
+    assert _score(edge)[1] == signals
 
 
 @pytest.mark.parametrize(
@@ -107,7 +174,7 @@ def test_terraform_directory_is_not_part_of_the_name():
     )
 
 
-def test_terraform_resource_label_is_still_matched():
+def test_terraform_resource_label_is_matched_for_the_destination_only():
     edge = Edge(
         "boundary:net/public-web",
         "boundary:stacks/orders-db",
@@ -116,8 +183,8 @@ def test_terraform_resource_label_is_still_matched():
     )
 
     assert _score(edge) == (
-        10,
-        ["edge_type=crosses_boundary", "public_source", "sensitive_destination"],
+        7,
+        ["edge_type=crosses_boundary", "sensitive_destination"],
     )
 
 
@@ -166,12 +233,29 @@ def test_kubernetes_namespace_is_not_part_of_the_name():
     ("node_id", "name", "score"),
     [
         ("endpoint:republic.example.com", "republic.example.com", 3),
-        ("endpoint:public.example.com", "public.example.com", 6),
+        ("endpoint:public.example.com", "public.example.com", 3),
+        ("endpoint:aws_lb:public", "public", 3),
+        ("endpoint:private", "private", 3),
+        ("endpoint:cidr:10.0.0.0/8", "10.0.0.0/8", 3),
         ("endpoint:public", "public", 6),
+        ("endpoint:cidr:0.0.0.0/0", "0.0.0.0/0", 6),
+        ("endpoint:cidr:::/0", "::/0", 6),
     ],
 )
-def test_new_endpoint_without_exposure_uses_whole_words(node_id, name, score):
+def test_new_endpoint_without_exposure_is_public_only_when_reserved(
+    node_id, name, score
+):
+    signals = score_node(Node(node_id, NodeType.ENDPOINT, name))[1]
+
     assert score_node(Node(node_id, NodeType.ENDPOINT, name))[0] == score
+    assert ("public_endpoint" in signals) is (score == 6)
+
+
+def test_endpoint_with_exposure_evidence_is_not_read_from_its_id():
+    node = Node("endpoint:public", NodeType.ENDPOINT, "public")
+
+    assert score_node(node, {ExposureState.UNKNOWN})[0] == 3
+    assert score_node(node, {ExposureState.PUBLIC})[0] == 6
 
 
 def _policy(tmp_path, markers=None):
@@ -205,19 +289,47 @@ def test_policy_fallback_does_not_match_inside_a_word_or_a_scope(tmp_path, sourc
     assert _ingress_violations(tmp_path, source) == []
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "endpoint:public",
-        "workload:default:public-api",
-        "endpoint:cidr:0.0.0.0/0",
-        "endpoint:cidr:::/0",
-    ],
-)
-def test_policy_fallback_matches_whole_words(tmp_path, source):
+@pytest.mark.parametrize("source", RESERVED_PUBLIC)
+def test_policy_blocks_a_reserved_public_node_without_exposure(tmp_path, source):
     assert _ingress_violations(tmp_path, source) == [
         f"New public ingress: {source} -> workload:default:web"
     ]
+
+
+@pytest.mark.parametrize("source", NAMED_PUBLIC)
+def test_policy_does_not_read_a_public_source_from_a_name_by_default(tmp_path, source):
+    assert _ingress_violations(tmp_path, source) == []
+
+
+@pytest.mark.parametrize("source", NAMED_PUBLIC)
+def test_example_policy_does_not_read_a_public_source_from_a_name(source):
+    edge = _call(source, "workload:default:web")
+
+    assert check_policy(Diff([], [], [edge], []), str(EXAMPLE_POLICY)) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "workload:default:public-holidays-api",
+        "workload:default:public-api",
+        "workload:default:internet_gateway",
+        "endpoint:public.example.com",
+        "endpoint:0.0.0.0/0",
+    ],
+)
+def test_policy_that_names_public_markers_matches_them_as_whole_words(tmp_path, source):
+    markers = '["public", "internet", "0.0.0.0/0", "::/0"]'
+
+    assert _ingress_violations(tmp_path, source, markers) == [
+        f"New public ingress: {source} -> workload:default:web"
+    ]
+
+
+def test_empty_public_markers_are_still_rejected(tmp_path):
+    """Leaving the setting out is how a rule asks for no name matching."""
+    with pytest.raises(ValueError, match="public_markers must have nonempty text"):
+        _ingress_violations(tmp_path, "workload:default:public-api", "[]")
 
 
 @pytest.mark.parametrize(
@@ -230,8 +342,11 @@ def test_policy_fallback_matches_whole_words(tmp_path, source):
         ('["edge-proxy"]', "workload:default:edge-proxy", True),
         ('["edge-proxy"]', "workload:default:edge-proxy-v2", False),
         ('["192.0.2.0/24"]', "endpoint:cidr:192.0.2.0/24", True),
-        # Custom markers replace the defaults.
+        # Only the markers that the rule names are matched.
         ('["dmz"]', "workload:default:public-api", False),
+        # A reserved node is public whatever the markers are.
+        ('["dmz"]', "endpoint:public", True),
+        ('["dmz"]', "endpoint:cidr:::/0", True),
     ],
 )
 def test_custom_public_markers_follow_the_same_matching(
@@ -418,3 +533,268 @@ def test_call_to_an_ordinary_workload_named_feedback_stays_low(tmp_path):
         (2, ["edge_type=calls"])
     ]
     assert report["summary"]["max_severity"] == "low"
+
+
+# A workload is declared a datastore, or declared not to be one.
+
+ANNOTATED = """
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {name}
+  namespace: shop
+  annotations:
+    boundarydiff/datastore: {value}
+spec:
+  selector:
+    matchLabels: {{app: {name}}}
+  template:
+    metadata:
+      labels: {{app: {name}}}
+    spec:
+      containers:
+        - name: main
+          image: {image}
+"""
+ORDINARY = "example.test/ledger-postgres:1"
+
+
+def _annotated_service(name, selector, value):
+    return (
+        "apiVersion: v1\nkind: Service\nmetadata:\n"
+        f"  name: {name}\n  namespace: shop\n"
+        f"  annotations:\n    boundarydiff/datastore: {value}\n"
+        f"spec:\n  selector: {selector}\n  ports:\n    - port: 5432\n"
+    )
+
+
+def _gaps(graph):
+    return [(gap.code, gap.file, gap.resource) for gap in graph.coverage.gaps]
+
+
+@pytest.mark.parametrize("value", ['"true"', "'True'", '" TRUE "', "true", "yes"])
+def test_deployment_declared_a_datastore_is_one_whatever_it_runs(tmp_path, value):
+    """An unquoted true or yes is the boolean, which reads the same way."""
+    graph = _kubernetes(
+        tmp_path, ANNOTATED.format(name="ledger", image=ORDINARY, value=value)
+    )
+
+    assert _types(graph) == {"workload:shop:ledger": NodeType.DATASTORE}
+    assert _gaps(graph) == []
+
+
+@pytest.mark.parametrize("value", ['"false"', "'False'", '" FALSE "', "false", "no"])
+def test_deployment_declared_not_a_datastore_is_a_workload(tmp_path, value):
+    graph = _kubernetes(
+        tmp_path, ANNOTATED.format(name="ledger", image="postgres:16", value=value)
+    )
+
+    assert _types(graph) == {"workload:shop:ledger": NodeType.WORKLOAD}
+    assert _gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    "value", ['"yes"', '"1"', '""', '"maybe"', "1", '"truthy"', '"true false"']
+)
+@pytest.mark.parametrize(
+    ("image", "expected"),
+    [(ORDINARY, NodeType.WORKLOAD), ("postgres:16", NodeType.DATASTORE)],
+)
+def test_unreadable_declaration_is_a_coverage_gap_and_decides_nothing(
+    tmp_path, value, image, expected
+):
+    graph = _kubernetes(
+        tmp_path, ANNOTATED.format(name="ledger", image=image, value=value)
+    )
+
+    assert _types(graph) == {"workload:shop:ledger": expected}
+    assert _gaps(graph) == [("k8s.datastore_annotation_invalid", "app.yaml", "ledger")]
+    (gap,) = graph.coverage.gaps
+    assert gap.message == "Annotation boundarydiff/datastore is not true or false"
+
+
+@pytest.mark.parametrize("value", ["null", "~"])
+def test_declaration_without_a_value_is_no_declaration(tmp_path, value):
+    graph = _kubernetes(
+        tmp_path, ANNOTATED.format(name="ledger", image="postgres:16", value=value)
+    )
+
+    assert _types(graph) == {"workload:shop:ledger": NodeType.DATASTORE}
+    assert _gaps(graph) == []
+
+
+def test_declaration_in_annotations_that_are_not_a_mapping_is_an_invalid_manifest(
+    tmp_path,
+):
+    manifest = ANNOTATED.format(name="ledger", image=ORDINARY, value="x").replace(
+        "  annotations:\n    boundarydiff/datastore: x\n",
+        "  annotations: [boundarydiff/datastore]\n",
+    )
+    assert "annotations: [" in manifest
+
+    with pytest.raises(ValueError, match="app.yaml: invalid Kubernetes resource shape"):
+        _kubernetes(tmp_path, manifest)
+
+
+def test_service_that_selects_a_declared_datastore_is_a_datastore(tmp_path):
+    ledger = ANNOTATED.format(name="ledger", image=ORDINARY, value='"true"')
+
+    graph = _kubernetes(tmp_path, _service("pg", "shop", "{app: ledger}"), ledger)
+
+    assert _types(graph) == {
+        "workload:shop:ledger": NodeType.DATASTORE,
+        "workload:shop:pg": NodeType.DATASTORE,
+    }
+
+
+def test_service_that_selects_a_deployment_declared_not_a_datastore_is_a_workload(
+    tmp_path,
+):
+    ledger = ANNOTATED.format(name="ledger", image="postgres:16", value='"false"')
+
+    graph = _kubernetes(tmp_path, _service("pg", "shop", "{app: ledger}"), ledger)
+
+    assert _types(graph) == {
+        "workload:shop:ledger": NodeType.WORKLOAD,
+        "workload:shop:pg": NodeType.WORKLOAD,
+    }
+
+
+def test_service_declared_a_datastore_is_one_whatever_it_selects(tmp_path):
+    web = DEPLOYMENT.format(name="web", image="example.test/web:1", extra="").split(
+        "\n---\n"
+    )[0]
+
+    graph = _kubernetes(
+        tmp_path, web, _annotated_service("vault", "{app: web}", '"true"')
+    )
+
+    assert _types(graph) == {
+        "workload:shop:web": NodeType.WORKLOAD,
+        "workload:shop:vault": NodeType.DATASTORE,
+    }
+
+
+def test_service_declared_not_a_datastore_is_a_workload_in_front_of_one(tmp_path):
+    ledger = DEPLOYMENT.format(name="ledger", image="postgres:16", extra="").split(
+        "\n---\n"
+    )[0]
+
+    graph = _kubernetes(
+        tmp_path, ledger, _annotated_service("proxy", "{app: ledger}", '"false"')
+    )
+
+    assert _types(graph) == {
+        "workload:shop:ledger": NodeType.DATASTORE,
+        "workload:shop:proxy": NodeType.WORKLOAD,
+    }
+
+
+@pytest.mark.parametrize("service_first", [False, True])
+@pytest.mark.parametrize(
+    ("deployment", "service", "expected"),
+    [
+        # A Deployment and a Service of one name are one node. A declaration
+        # on either decides, and one that says datastore wins over one that
+        # says it is not.
+        ('"true"', '"false"', NodeType.DATASTORE),
+        ('"false"', '"true"', NodeType.DATASTORE),
+        ('"false"', '"false"', NodeType.WORKLOAD),
+        ('"true"', '"true"', NodeType.DATASTORE),
+    ],
+)
+def test_declarations_on_a_deployment_and_its_service_of_one_name(
+    tmp_path, deployment, service, expected, service_first
+):
+    documents = [
+        ANNOTATED.format(name="ledger", image="postgres:16", value=deployment),
+        _annotated_service("ledger", "{app: ledger}", service),
+    ]
+
+    graph = _kubernetes(
+        tmp_path, *(reversed(documents) if service_first else documents)
+    )
+
+    assert _types(graph) == {"workload:shop:ledger": expected}
+    assert _gaps(graph) == []
+
+
+def test_service_declaration_decides_for_a_deployment_of_the_same_name(tmp_path):
+    ledger = DEPLOYMENT.format(name="ledger", image="postgres:16", extra="").split(
+        "\n---\n"
+    )[0]
+
+    graph = _kubernetes(
+        tmp_path, ledger, _annotated_service("ledger", "{app: ledger}", '"false"')
+    )
+
+    assert _types(graph) == {"workload:shop:ledger": NodeType.WORKLOAD}
+
+
+def test_declaration_on_the_pod_template_is_not_read(tmp_path):
+    manifest = DEPLOYMENT.format(name="ledger", image=ORDINARY, extra="").replace(
+        "      labels: {app: ledger}\n",
+        '      labels: {app: ledger}\n      annotations: {boundarydiff/datastore: "true"}\n',
+    )
+    assert "annotations" in manifest
+
+    graph = _kubernetes(tmp_path, manifest)
+
+    assert _types(graph) == {"workload:shop:ledger": NodeType.WORKLOAD}
+    assert _gaps(graph) == []
+
+
+def test_another_annotation_declares_nothing(tmp_path):
+    manifest = ANNOTATED.format(name="ledger", image=ORDINARY, value='"true"').replace(
+        "boundarydiff/datastore", "example.test/datastore"
+    )
+
+    graph = _kubernetes(tmp_path, manifest)
+
+    assert _types(graph) == {"workload:shop:ledger": NodeType.WORKLOAD}
+
+
+def test_call_to_a_declared_datastore_is_a_sensitive_destination(tmp_path):
+    ledger = ANNOTATED.format(name="ledger", image=ORDINARY, value='"true"')
+    plain_ledger = DEPLOYMENT.format(name="ledger", image=ORDINARY, extra="").split(
+        "\n---\n"
+    )[0]
+    web = DEPLOYMENT.format(name="web", image="example.test/web:1", extra="")
+    caller = DEPLOYMENT.format(
+        name="web",
+        image="example.test/web:1",
+        extra="          env:\n            - name: LEDGER_URL\n              value: http://ledger",
+    )
+    service = _service("ledger", "shop", "{app: ledger}")
+    scored = {}
+    for label, target in (("declared", ledger), ("plain", plain_ledger)):
+        base = _kubernetes(tmp_path / label / "base", target, service, web)
+        head = _kubernetes(tmp_path / label / "head", target, service, caller)
+        findings = assess_diff_risk(compute_diff(base, head), head)["findings"]
+        scored[label] = [
+            (item["id"], item["score"], item["signals"]) for item in findings
+        ]
+
+    call = "workload:shop:web->workload:shop:ledger:calls"
+    assert scored["declared"] == [
+        (call, 5, ["edge_type=calls", "sensitive_destination"])
+    ]
+    assert scored["plain"] == [(call, 2, ["edge_type=calls"])]
+
+
+def test_declaring_an_existing_workload_a_datastore_is_a_visible_change(tmp_path):
+    plain = DEPLOYMENT.format(name="ledger", image=ORDINARY, extra="").split("\n---\n")[
+        0
+    ]
+    declared = ANNOTATED.format(name="ledger", image=ORDINARY, value='"true"')
+    base = _kubernetes(tmp_path / "base", plain)
+    head = _kubernetes(tmp_path / "head", declared)
+
+    diff = compute_diff(base, head)
+
+    assert [(node.id, node.type) for node in diff.removed_nodes] == [
+        ("workload:shop:ledger", NodeType.WORKLOAD)
+    ]
+    assert [(node.id, node.type) for node in diff.added_nodes] == [
+        ("workload:shop:ledger", NodeType.DATASTORE)
+    ]

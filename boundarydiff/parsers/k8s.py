@@ -124,6 +124,34 @@ DATASTORE_IMAGES = frozenset(
 )
 
 
+# Declares a Deployment or a Service a datastore, or not one, on the resource
+# itself. A name or an image is a convention. This is what the owner says.
+DATASTORE_ANNOTATION = "boundarydiff/datastore"
+
+
+def _declared_datastore(
+    doc: dict, file_path: str, name: str, gaps: list[CoverageGap]
+) -> bool | None:
+    """What the annotation of a resource declares, if it declares anything."""
+    annotations = (doc.get("metadata") or {}).get("annotations") or {}
+    value = annotations.get(DATASTORE_ANNOTATION)
+    if value is None:
+        return None
+    declared = str(value).strip().lower()
+    if declared in ("true", "false"):
+        return declared == "true"
+    # A misspelled declaration must not pass as none at all.
+    gaps.append(
+        CoverageGap(
+            "k8s.datastore_annotation_invalid",
+            file_path,
+            name,
+            f"Annotation {DATASTORE_ANNOTATION} is not true or false",
+        )
+    )
+    return None
+
+
 def _runs_datastore(containers: Any) -> bool:
     for container in containers if isinstance(containers, list) else []:
         image = container.get("image") if isinstance(container, dict) else None
@@ -189,6 +217,9 @@ def _parse_k8s_manifests(
     service_ids = set()
     service_selectors: list[tuple[str, str, dict]] = []
     datastore_pods: list[tuple[str, dict]] = []
+    # Node ID -> what its resources declare. A Deployment and a Service of
+    # one name are one node, and a declaration of a datastore wins.
+    datastore_declared: dict[str, bool] = {}
 
     # Store resources for 2nd pass
     policies: List[Dict[str, Any]] = []
@@ -291,6 +322,12 @@ def _parse_k8s_manifests(
                         nodes_by_id, node_id, NodeType.WORKLOAD, name, evidence=evidence
                     )
 
+                    declaration = _declared_datastore(doc, str(file_path), name, gaps)
+                    if declaration is not None:
+                        datastore_declared[node_id] = (
+                            datastore_declared.get(node_id, False) or declaration
+                        )
+
                     selector = doc.get("spec", {}).get("selector", {})
                     if selector:
                         workloads.append(Workload(node_id, namespace, selector, False))
@@ -324,7 +361,16 @@ def _parse_k8s_manifests(
                         Workload(node_id, namespace, selector, labels is not None)
                     )
                     pod_spec = template.get("spec", {})
-                    if _runs_datastore(pod_spec.get("containers")):
+                    declaration = _declared_datastore(doc, str(file_path), name, gaps)
+                    if declaration is not None:
+                        datastore_declared[node_id] = (
+                            datastore_declared.get(node_id, False) or declaration
+                        )
+                    if (
+                        _runs_datastore(pod_spec.get("containers"))
+                        if declaration is None
+                        else declaration
+                    ):
                         nodes_by_id[node_id].type = NodeType.DATASTORE
                         if isinstance(labels, dict):
                             datastore_pods.append((namespace, labels))
@@ -432,6 +478,11 @@ def _parse_k8s_manifests(
             for pod_namespace, labels in datastore_pods
         ):
             nodes_by_id[node_id].type = NodeType.DATASTORE
+    # A declaration decides for its node, whatever the scan detected.
+    for node_id, is_datastore in datastore_declared.items():
+        nodes_by_id[node_id].type = (
+            NodeType.DATASTORE if is_datastore else NodeType.WORKLOAD
+        )
 
     def find_service_node(service_name: str, namespace: str) -> str:
         target_id = f"workload:{namespace}:{service_name}"

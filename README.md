@@ -20,6 +20,8 @@ rules may change before 1.0.
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
   - Deployments that run a known datastore image, and the Services that select
     them, typed as datastores
+  - The `boundarydiff/datastore` annotation, which declares a Deployment or a
+    Service a datastore or not one
 - Terraform (`.tf`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
   - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
@@ -74,7 +76,6 @@ rules:
     description: Block public or unresolved ingress
     unknown_exposure: block
     edge_types: ["calls", "crosses_boundary"]
-    public_markers: ["public", "internet", "0.0.0.0/0", "::/0"]
   - type: max_total_risk_score
     threshold: 20
   - type: block_severity_at_or_above
@@ -89,7 +90,7 @@ settings are rejected, and the file is limited to 1 MiB.
 
 | Rule type | Settings | Blocks when |
 | --- | --- | --- |
-| `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default `public`, `internet`, `0.0.0.0/0`, `::/0`) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
+| `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default none; see [Name matching](#name-matching)) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
 | `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
 | `require_network_isolation` | `directions` (`ingress`, `egress`; default both), `namespaces` (default every namespace) | A Kubernetes workload that the change adds is not isolated by a NetworkPolicy in a listed direction, or an existing workload loses isolation in one. |
 | `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
@@ -341,9 +342,14 @@ Each finding lists its signals in `diff.json` and in the Markdown reports.
   `medium` from 3, and `low` below that. The total is the sum of all findings.
 
 A source is public when the relationship carries `public` exposure evidence.
-A relationship without exposure evidence falls back to name matching: the
-source is public when its name matches one of `public`, `internet`,
-`0.0.0.0/0`, or `::/0`.
+A relationship without exposure evidence has a public source only when it
+starts at `endpoint:public`, `endpoint:cidr:0.0.0.0/0`, or
+`endpoint:cidr:::/0`. Those are the nodes that a scan creates for the internet
+and for every address, and an artifact of an older version records their
+relationships without exposure. No name makes a source public: a call from a
+workload named `public-holidays-api` is an ordinary call. An endpoint node
+that no relationship gives exposure evidence for is public by the same three
+IDs only.
 
 A destination is sensitive when its node type is `datastore`, or when its name
 matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
@@ -364,7 +370,50 @@ such a Deployment in the same namespace is a datastore as well. The node ID
 keeps its `workload:` prefix, and the type is recorded in `boundaries.json`.
 No Terraform resource is typed as a datastore.
 
+The image list cannot know every datastore, so a Deployment or a Service can
+declare what it is with an annotation in its own `metadata`:
+
+```yaml
+metadata:
+  name: ledger
+  annotations:
+    boundarydiff/datastore: "true"
+```
+
+- `"true"` makes the node a datastore whatever image it runs, and a call to
+  it carries `sensitive_destination`. On a Deployment it also makes the
+  Services that select its pods datastores.
+- `"false"` makes the node an ordinary workload, whatever image it runs and
+  whatever a Service selects. On a Deployment, the Services that select its
+  pods are no longer datastores because of it.
+- A declaration on a Service decides for that Service alone. A Deployment and
+  a Service of one name in one namespace are one node, and when their
+  declarations differ, `"true"` wins.
+- The value is compared without case and surrounding spaces, and an unquoted
+  `true` or `false` reads the same way. Any other value decides nothing and is
+  recorded as a `k8s.datastore_annotation_invalid` coverage gap, which
+  `--require-complete` and `require_complete_coverage` block.
+- An annotation on the pod template is not read.
+
+Adding or removing the annotation changes the node's type, so the diff shows
+the node as modified. Annotate both sides of a comparison, or expect that
+change once.
+
+The annotation is part of the scanned source, so the author of a change can
+set it. A change that sets `"false"` on a datastore, like one that swaps its
+image for one the scan does not know, is scored against the new type: the
+node is a low finding with `changed=type`, and a call that the same change
+adds to it is an ordinary call
+([#39](https://github.com/will-bates11/BoundaryDiff/issues/39)). Review a
+change to this annotation as you would a change to the policy.
+
 #### Name matching
+
+Names are matched in two places. A sensitive destination is read from the
+markers above when the node is not a datastore. A public source is read from
+a name only by a `no_new_public_ingress` rule that sets `public_markers`,
+and only for a relationship without exposure evidence. Risk scoring never
+reads a public source from a name.
 
 A marker is compared with the resource's own name, which is the last part of
 the node ID. The Kubernetes namespace and the Terraform directory in front of
@@ -379,7 +428,11 @@ it are not matched, so `kube-public` and a directory named `public-zone` or
 - Matching ignores case.
 
 The `public_markers` of the `no_new_public_ingress` rule are matched the same
-way. A name is a convention and not evidence; see
+way. The rule has none by default. A rule that sets them, for example
+`public_markers: ["public", "dmz"]`, also blocks a relationship without
+exposure evidence whose source name matches one, in addition to the three
+node IDs above. A name is a convention and not evidence, so prefer the
+`boundarydiff/datastore` annotation to renaming a workload; see
 [Known limitations](#known-limitations).
 
 ## Example Output Files
@@ -620,8 +673,11 @@ comparison with the same provider.
 
 The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
-blocking or `unknown_exposure: allow` to permit it. `public_markers` apply only to
-relationships without structured exposure evidence, and follow the rules under
+blocking or `unknown_exposure: allow` to permit it. A relationship without
+structured exposure evidence is public ingress only when it starts at
+`endpoint:public`, `endpoint:cidr:0.0.0.0/0`, or `endpoint:cidr:::/0`, or when
+its source name matches one of the rule's `public_markers`, which are empty
+unless the rule sets them and follow the rules under
 [Name matching](#name-matching). Those are relationships
 from older artifacts and the relationship kinds that carry no exposure, such as
 security-group-to-security-group rules, env-inferred calls, and RBAC bindings.
@@ -826,13 +882,16 @@ Detection:
   managed policy that is attached this way, carries none, whatever it grants.
 - Only `Deployment` pod templates are modeled as workloads
   ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
-- Public sources and sensitive destinations are still read from names where a
-  relationship has no exposure evidence and the destination is not typed as a
-  datastore, so a workload named `public-holidays-api` counts as a public
-  source ([#26](https://github.com/will-bates11/BoundaryDiff/issues/26)).
+- A sensitive destination is still read from a name when the node is not a
+  datastore, so a workload named `orders-db` is one whatever it runs. See
+  [Name matching](#name-matching).
+- A change that retypes a datastore as a workload, by its image or with
+  `boundarydiff/datastore: "false"`, lowers the scores of the calls it adds
+  to that node ([#39](https://github.com/will-bates11/BoundaryDiff/issues/39)).
 - Datastores are recognized only as Kubernetes Deployments that run a known
-  image. Terraform datastores such as `aws_db_instance` and `aws_s3_bucket`,
-  and StatefulSets, are not typed
+  image or declare it with the `boundarydiff/datastore` annotation, and the
+  Services in front of them. Terraform datastores such as `aws_db_instance`
+  and `aws_s3_bucket`, and StatefulSets, are not typed
   ([#27](https://github.com/will-bates11/BoundaryDiff/issues/27)).
 
 Coverage and identity:

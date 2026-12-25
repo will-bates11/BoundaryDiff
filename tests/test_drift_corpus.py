@@ -178,6 +178,13 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         ) in report
         assert "exposure=private" in report
         assert "public" not in report
+    if name == "datastore-declared":
+        assert "[MEDIUM score=5]" in report
+        assert "sensitive\\_destination" in report
+    if name == "public-name-call":
+        assert "[LOW score=2] workload:default:public-holidays-api" in report
+        assert "public\\_source" not in report
+        assert "Passed." in report
     if name == "datastore-call":
         assert "[MEDIUM score=5]" in report
         assert "sensitive\\_destination" in report

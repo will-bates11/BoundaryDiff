@@ -31,7 +31,14 @@ EDGE_BASE_SCORE = {
     EdgeType.CROSSES_BOUNDARY: 4,
 }
 
-PUBLIC_MARKERS = ("public", "internet", "0.0.0.0/0", "::/0")
+# The nodes that a scan creates for the internet and for every address. A
+# relationship from one of them is public when it carries no exposure, which
+# is how an artifact of an older version records it. Nothing else about a
+# node ID or a name says that a source is public: a name is a convention and
+# not evidence.
+PUBLIC_NODES = frozenset(
+    {"endpoint:public", "endpoint:cidr:0.0.0.0/0", "endpoint:cidr:::/0"}
+)
 SENSITIVE_MARKERS = (
     "db",
     "database",
@@ -236,7 +243,7 @@ def score_edge(
         signals.append(f"exposure={edge.exposure.state.value}")
         public_source = edge.exposure.state == ExposureState.PUBLIC
     else:
-        public_source = matches_marker(edge.from_node, PUBLIC_MARKERS)
+        public_source = edge.from_node in PUBLIC_NODES
     if public_source:
         score += 4
         signals.append("public_source")
@@ -499,8 +506,7 @@ def score_node(
         public_endpoint = (
             ExposureState.PUBLIC in exposure_states
             if exposure_states
-            else matches_marker(node.id, PUBLIC_MARKERS)
-            or matches_marker(node.name, PUBLIC_MARKERS)
+            else node.id in PUBLIC_NODES
         )
         if public_endpoint:
             score += 3

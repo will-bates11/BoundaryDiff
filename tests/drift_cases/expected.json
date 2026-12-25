@@ -229,6 +229,26 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "datastore-declared": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [["workload:default:web", "workload:default:ledger", "calls"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
+  "public-name-call": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [
+      ["workload:default:public-holidays-api", "workload:default:web", "calls"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
   "workload-renamed": {
     "added_nodes": ["workload:prod:db2"],
     "removed_nodes": ["workload:prod:db"],

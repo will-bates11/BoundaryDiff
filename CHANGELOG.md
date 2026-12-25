@@ -7,8 +7,35 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A Kubernetes Deployment or Service declares itself a datastore, or not one,
+  with the annotation `boundarydiff/datastore: "true"` or `"false"`
+  ([#26](https://github.com/will-bates11/BoundaryDiff/issues/26)). A
+  call to a declared datastore carries `sensitive_destination` whatever the
+  workload is named and whatever image it runs, and `"false"` overrides the
+  image list. Any other value is a `k8s.datastore_annotation_invalid`
+  coverage gap. Adding the annotation changes the node's type, which a diff
+  shows as a modified node.
+
 ### Changed
 
+- A name no longer makes a source public
+  ([#26](https://github.com/will-bates11/BoundaryDiff/issues/26)). A
+  relationship without exposure evidence has a public source only when it
+  starts at `endpoint:public`, `endpoint:cidr:0.0.0.0/0`, or
+  `endpoint:cidr:::/0`, and an endpoint without exposure evidence is public
+  by those IDs only. A call from a workload named `public-holidays-api`
+  scores 2 (low) where it scored 6 (high), and `no_new_public_ingress` no
+  longer blocks it. Scores of such relationships and endpoints drop by 4 and
+  3, so a total that passed still passes.
+- `public_markers` of the `no_new_public_ingress` rule has no default; it was
+  `public`, `internet`, `0.0.0.0/0`, `::/0`. A rule that sets it keeps
+  matching names as before, and the three node IDs above are public ingress
+  whatever it is set to. `examples/policy.yaml` no longer sets it. To keep
+  the 0.13.0 behavior of the rule, set
+  `public_markers: ["public", "internet", "0.0.0.0/0", "::/0"]`. Risk scoring
+  has no such setting.
 - An internal Terraform load balancer is related to `endpoint:private` with
   private exposure, in source mode and in plan mode, like an internal
   Kubernetes Service load balancer

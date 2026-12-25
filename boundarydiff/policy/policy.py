@@ -7,6 +7,7 @@ import yaml
 from boundarydiff.diff.diff import Diff
 from boundarydiff.diff.risk import (
     ISOLATION_LOSS_SCORE,
+    PUBLIC_NODES,
     SEVERITY_RANK,
     assess_diff_risk,
     compare_severity,
@@ -18,7 +19,6 @@ from boundarydiff.model.boundary import EdgeType, ExposureState
 
 EDGE_TYPES = {edge_type.value for edge_type in EdgeType}
 
-DEFAULT_PUBLIC_MARKERS = ["public", "internet", "0.0.0.0/0", "::/0"]
 DEFAULT_INGRESS_EDGE_TYPES = ["calls", "crosses_boundary"]
 
 
@@ -153,7 +153,8 @@ def check_policy(
         rule_type = rule.get("type")
 
         if rule_type == "no_new_public_ingress":
-            markers = _list_setting(rule.get("public_markers", DEFAULT_PUBLIC_MARKERS))
+            # Names decide nothing unless the rule asks for it.
+            markers = _list_setting(rule.get("public_markers", []))
             ingress_edge_types = set(
                 _list_setting(rule.get("edge_types", DEFAULT_INGRESS_EDGE_TYPES))
             )
@@ -186,7 +187,9 @@ def check_policy(
                             warnings.warn(message, stacklevel=2)
                     if state != ExposureState.PUBLIC:
                         continue
-                elif not matches_marker(edge.from_node, markers):
+                elif edge.from_node not in PUBLIC_NODES and not matches_marker(
+                    edge.from_node, markers
+                ):
                     continue
                 finding = risk_by_edge.get(
                     (edge.from_node, edge.to_node, edge.type.value, edge.reason), {}

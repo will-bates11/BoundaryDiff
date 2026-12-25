@@ -59,6 +59,12 @@ public ingress and any added medium-or-higher risk finding.
 - `datastore-call` adds a call from `web` to `ledger`, a Deployment that runs
   the `postgres` image. The destination is a datastore, so the call is a
   medium finding and blocks.
+- `datastore-declared` adds a call from `web` to `ledger`, a Deployment that
+  runs an image the scan does not know and is annotated
+  `boundarydiff/datastore: "true"`. The declaration makes it a datastore, so
+  the call is a medium finding and blocks.
+- `public-name-call` adds a call from `public-holidays-api` to `web`. The word
+  `public` in a name is not exposure, and the call stays low risk.
 - `workload-renamed` renames an isolated Deployment and drops the
   NetworkPolicy that selected it. No node keeps its ID, and the new workload
   is still reported as replacing an isolated one.
