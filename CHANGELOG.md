@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-25
+
 ### Added
 
 - The `require_network_isolation` policy rule blocks a Kubernetes workload
