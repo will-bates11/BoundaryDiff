@@ -21,6 +21,7 @@ from boundarydiff.parsers.network_policy import (
     isolation_states,
     network_policy_graph,
 )
+from boundarydiff.parsers.rbac_aggregation import aggregation_metadata, selector_keys
 from boundarydiff.parsers.service_exposure import service_exposure
 from boundarydiff.parsers.source import source_file, source_files
 
@@ -155,6 +156,10 @@ def _parse_k8s_manifests(
     deployments: List[Dict[str, Any]] = []
     role_bindings: List[Dict[str, Any]] = []
     cluster_role_bindings: List[Dict[str, Any]] = []
+    # The document that each ClusterRole node was built from, and the label
+    # keys that any aggregationRule in the scan selects on.
+    cluster_roles: Dict[str, dict] = {}
+    aggregation_keys: set[str] = set()
 
     unmodeled_kinds = {
         "CronJob",
@@ -341,6 +346,8 @@ def _parse_k8s_manifests(
 
                 elif kind == "ClusterRole":
                     role_node_id = f"boundary:rbac_cluster_role:{name}"
+                    cluster_roles.setdefault(role_node_id, doc)
+                    aggregation_keys |= selector_keys(doc.get("aggregationRule"))
                     _add_node(
                         nodes_by_id,
                         role_node_id,
@@ -618,6 +625,13 @@ def _parse_k8s_manifests(
     # though it adds no relationship.
     for node_id, isolation in isolation_states(policies, workloads).items():
         nodes_by_id[node_id].metadata["network_isolation"] = isolation
+
+    # Recorded once every document is read, because a selector anywhere in
+    # the scan decides which labels of a ClusterRole matter.
+    for node_id, doc in cluster_roles.items():
+        nodes_by_id[node_id].metadata.update(
+            aggregation_metadata(doc, aggregation_keys)
+        )
 
     # 2d. RBAC bindings
     for binding in role_bindings:

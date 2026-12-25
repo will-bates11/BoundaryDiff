@@ -1,3 +1,4 @@
+import json
 import re
 from collections import defaultdict
 from html import escape
@@ -76,6 +77,21 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 for direction in ("ingress", "egress")
             )
             file.write(f"{indent}- Network isolation: {states}\n")
+        if labels := item.metadata.get("aggregation_labels"):
+            shown = (
+                ", ".join(
+                    f"{markdown_text(key)}={markdown_text(value)}"
+                    for key, value in sorted(labels.items(), key=str)
+                )
+                if isinstance(labels, dict)
+                else markdown_text(json.dumps(labels, sort_keys=True, default=str))
+            )
+            file.write(f"{indent}- Aggregation labels: {shown}\n")
+        if "aggregation_rule" in item.metadata:
+            rule = json.dumps(
+                item.metadata["aggregation_rule"], sort_keys=True, default=str
+            )
+            file.write(f"{indent}- Aggregation rule: {markdown_text(rule)}\n")
         if isinstance(privileges := item.metadata.get("privileges"), list):
             file.write(
                 f"{indent}- Privileges: "
