@@ -7,6 +7,41 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- Terraform node IDs changed, so regenerate both sides of a comparison with
+  the same version and update policies that match IDs.
+  - A resource in a subdirectory of the scan path carries the directory:
+    `aws_security_group.web` in `envs/prod` is `boundary:envs/prod/web`. IDs of
+    resources in the scan path itself are unchanged. References resolve within
+    one directory only.
+  - A load balancer is `endpoint:aws_lb:<label>` or `endpoint:aws_alb:<label>`
+    instead of `endpoint:<label>`.
+  - An inline role policy is identified by its resource label instead of its
+    `name` argument.
+- New coverage gaps can make a scan incomplete that was complete before:
+  `terraform.resource_type_unmodeled`, `terraform.file_format_unsupported`,
+  `terraform.node_id_collision`, `k8s.node_id_collision`, and
+  `scan.node_id_collision`.
+- Coverage records the number of Terraform resources whose type is not
+  evaluated as `unmodeled_resources`, and the coverage summary shows it.
+
+### Fixed
+
+- Resources that share a name no longer merge into one node. Opening a
+  security group in one directory was invisible when a security group with the
+  same name in another directory was already open. Terraform IDs are now
+  scoped by directory, a load balancer named `public` no longer merges with
+  the internet node, and two inline policies with one `name` are separate. A
+  merge that remains, such as the same Kubernetes resource declared by two
+  overlays, is a coverage gap.
+- Terraform resources that are not evaluated no longer report complete
+  coverage. A scan of a publicly accessible database or of another provider's
+  firewall rule reported `complete` with an empty graph. Unevaluated types that
+  can grant access or expose an endpoint are now a coverage gap, other
+  unevaluated resources are counted, and `.tf.json` and `.tofu` files are a
+  coverage gap instead of being ignored.
+
 ## 0.3.0 - 2026-12-25
 
 ### Changed

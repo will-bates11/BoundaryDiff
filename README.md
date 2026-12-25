@@ -20,7 +20,9 @@ rules may change before 1.0.
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
 - Terraform (`.tf`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
-  - IAM resources (`aws_iam_role`, `aws_iam_policy`, `aws_iam_instance_profile`, attachments)
+  - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
+    `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`
+  - `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
   - IAM policy documents written as JSON, `jsonencode`, or an
     `aws_iam_policy_document` data source, classified for broad grants
@@ -193,6 +195,39 @@ settings such as `export-ignore`, `export-subst`, and end-of-line conversion do
 not apply. A commit that contains a symbolic link is rejected, and submodule
 contents are not scanned.
 
+### Node identity
+
+The diff compares nodes by ID, so an ID has to name one resource.
+
+A Terraform resource is identified by its kind, the directory that holds it
+relative to the scan path, and its label. `aws_security_group.web` is
+`boundary:web` in the scan path itself and `boundary:envs/prod/web` in
+`envs/prod`. A directory is the unit Terraform evaluates, so:
+
+- References resolve within one directory. A reference to a resource that
+  another directory declares is unresolved.
+- Moving a resource between files of one directory changes nothing. Moving it
+  to another directory is a removal and an addition.
+- Both sides of a comparison have to be scanned with the same path.
+
+A load balancer ID carries its resource type, as in `endpoint:aws_lb:web`, which
+keeps it apart from `endpoint:public`, the node that stands for the internet. An
+inline role policy is identified by its resource label, not by its `name`.
+
+A Kubernetes resource is identified by kind, namespace, and name, wherever its
+manifest is. Scan one rendered environment at a time. Overlays of several
+environments under one scan path declare the same resource more than once, and
+those declarations merge into one node.
+
+A merge is never silent. The scan records a coverage gap, which
+`require_complete_coverage` blocks:
+
+| Code | Recorded when |
+| --- | --- |
+| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, or an Ingress host is `public` or contains a colon. |
+| `terraform.node_id_collision` | One directory declares a resource twice, for example in an override file, or two declarations otherwise produce one ID. |
+| `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one ID, for example a namespace named `lambda`. |
+
 Diffs keep the existing JSON shape. A modified node or relationship appears in both
 the removed and added lists. Comparisons include the inferred Ingress route and
 backend port, the inferred security group rule port range and protocol, and
@@ -270,8 +305,9 @@ The JSON and Markdown diff reports show coverage for the base and head
 independently, even if the change set is empty. Known gaps include unresolved
 security-group references, unexpanded or unmodeled Terraform rules, unresolved
 load-balancer schemes, IAM policy documents that are not written out in the
-scanned source, unavailable Ingress evidence, unestablished Service exposure,
-and incomplete NetworkPolicy selectors. Each diagnostic has a
+scanned source, Terraform resource types that are not evaluated, resources
+that share a node ID, unavailable Ingress evidence, unestablished Service
+exposure, and incomplete NetworkPolicy selectors. Each diagnostic has a
 stable code, source path, resource name, and message.
 
 - **Complete** means there are no known gaps in the modeled input.
@@ -285,6 +321,41 @@ To block known gaps and unavailable coverage, add this rule to a YAML policy:
 rules:
   - type: require_complete_coverage
 ```
+
+### Terraform resource types
+
+Source mode evaluates exactly the resource types listed under
+[Current Scope](#current-scope), and reads `aws_iam_policy_document` data
+sources. With `--terraform-plan` the evaluated types are `aws_security_group`,
+`aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`,
+`aws_vpc_security_group_egress_rule`, `aws_lb`, and `aws_alb`. A managed
+resource of any other type adds nothing to the graph. What it does to coverage
+depends on the type:
+
+- A type that can grant access or expose an endpoint is a coverage gap,
+  `terraform.resource_type_unmodeled`, and the scan is incomplete.
+  - For AWS this is a maintained list: other IAM resources, network ACLs,
+    default security groups, classic load balancers, API Gateway, Lambda
+    function URLs and permissions, CloudFront distributions, RDS, Redshift, and
+    OpenSearch, EKS clusters, node groups, and access entries, launch
+    templates, and the resource policies of S3, KMS, SQS, SNS, ECR, and Secrets
+    Manager.
+  - No type of another provider is evaluated. Every type of the `kubernetes`,
+    `kubectl`, and `helm` providers is a gap, and so is a type whose name
+    contains a word for an access rule, a grant, or an endpoint, such as
+    `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
+    `public_ip`.
+- Any other type is counted and does not change the status. The summary shows
+  the count, as in `complete (4 inputs, 0 gaps, 37 resources not modeled)`, and
+  `boundaries.json` records it as `coverage.unmodeled_resources`.
+
+The lists are in `boundarydiff/parsers/terraform_types.py`. They are a judgment
+about which types matter: a relevant type that is missing from them is counted
+without a gap, so complete coverage means that no listed type was skipped, not
+that every resource was evaluated.
+
+Terraform JSON and OpenTofu files (`.tf.json`, `.tofu`, `.tofu.json`) are not
+read. Each one is a coverage gap, `terraform.file_format_unsupported`.
 
 The rule checks both sides and permits explicitly empty scans. Use trusted base
 and head snapshots when gating changes. A snapshot pair makes it possible to
@@ -351,24 +422,24 @@ Detection:
   ([#21](https://github.com/will-bates11/BoundaryDiff/issues/21)).
 - Only `Deployment` pod templates are modeled as workloads
   ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
-- Name-based public and sensitive markers match substrings, so names such as
-  `feedback` or `republic` change scores
+- Name-based public and sensitive markers match substrings of the node ID, so
+  names such as `feedback` or `republic` change scores, and so does the name
+  of a directory that holds Terraform resources
   ([#13](https://github.com/will-bates11/BoundaryDiff/issues/13)).
 - A modified node is described as a new node in risk findings
   ([#14](https://github.com/will-bates11/BoundaryDiff/issues/14)).
 
 Coverage and identity:
 
-- Terraform resource types outside the list under [Current Scope](#current-scope),
-  including every non-AWS provider, are skipped without a coverage gap, so a
-  scan of them reports complete coverage
-  ([#10](https://github.com/will-bates11/BoundaryDiff/issues/10)).
+- Terraform JSON and OpenTofu files are reported as a coverage gap and are not
+  read ([#24](https://github.com/will-bates11/BoundaryDiff/issues/24)).
 - A Terraform role or policy reference to a variable, module output, or data
   source becomes a node named after the expression instead of a coverage gap
   ([#11](https://github.com/will-bates11/BoundaryDiff/issues/11)).
-- Resources that share a name in different directories of one scan merge into
-  one node, which can hide a change. Scan one environment or root module at a
-  time ([#9](https://github.com/will-bates11/BoundaryDiff/issues/9)).
+- Several Kubernetes environments or overlays cannot be scanned in one run.
+  The repeated resources are a coverage gap, so scan each environment with its
+  own `--path`
+  ([#23](https://github.com/will-bates11/BoundaryDiff/issues/23)).
 
 Usability:
 

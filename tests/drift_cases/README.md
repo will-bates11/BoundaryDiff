@@ -8,6 +8,8 @@ public ingress and any added medium-or-higher risk finding.
 
 - `rbac-expanded` adds one verb to the same namespaced Kubernetes Role.
 - `terraform-public` adds a world CIDR to an existing security group.
+- `terraform-directories` opens a security group in `prod` to the world while
+  a security group with the same name in `dev` is already open.
 - `load-balancer-public` changes an internal load balancer to internet-facing.
 - `network-policy-removed` deletes the only NetworkPolicy that isolates a
   workload. Only a relationship is removed, and the lost isolation still blocks.
@@ -16,6 +18,8 @@ public ingress and any added medium-or-higher risk finding.
   unauthenticated users.
 - `harmless-move` renames the manifest containing a Deployment and Service.
   Relative evidence changes, while the graph's semantic diff stays empty.
+- `unmodeled-resource` makes a database publicly accessible. The resource type
+  is not evaluated, so no relationship is inferred and the coverage gap blocks.
 - `unresolved-reference` keeps the same unresolved Terraform rule on both
   sides. No relationship is inferred, and missing coverage still blocks the gate.
 

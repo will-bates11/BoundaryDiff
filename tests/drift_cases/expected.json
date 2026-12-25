@@ -17,6 +17,15 @@
     "exit": 1,
     "decision": "rule no_new_public_ingress"
   },
+  "terraform-directories": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [["endpoint:public", "boundary:prod/web", "crosses_boundary"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
   "load-balancer-public": {
     "added_nodes": ["endpoint:aws_lb:api", "endpoint:public"],
     "removed_nodes": ["endpoint:aws_lb:api"],
@@ -70,6 +79,15 @@
     "coverage_codes": [],
     "exit": 0,
     "decision": "No policy violations"
+  },
+  "unmodeled-resource": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": ["terraform.resource_type_unmodeled"],
+    "exit": 1,
+    "decision": "rule require_complete_coverage"
   },
   "unresolved-reference": {
     "added_nodes": [],
