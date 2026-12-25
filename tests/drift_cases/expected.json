@@ -187,6 +187,15 @@
     "exit": 1,
     "decision": "rule require_complete_coverage"
   },
+  "custom-resource-kind": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": ["k8s.resource_kind_unmodeled"],
+    "exit": 1,
+    "decision": "rule require_complete_coverage"
+  },
   "host-network": {
     "added_nodes": ["workload:prod:agent"],
     "removed_nodes": ["workload:prod:agent"],

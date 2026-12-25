@@ -55,6 +55,10 @@ public ingress and any added medium-or-higher risk finding.
 - `datastore-rule` adds a rule from the `app` security group into the group
   that a database is in. The rule is a path to a datastore, a high finding,
   and blocks.
+- `custom-resource-kind` opens a Calico `NetworkPolicy` to every address. The
+  kind has the name of the built-in one and belongs to another API group, so
+  it is not read as a Kubernetes NetworkPolicy, no relationship or isolation
+  is inferred, and the coverage gap blocks.
 - `host-network` sets `hostNetwork: true` on a DaemonSet that a default-deny
   NetworkPolicy selects. The policy does not establish isolation for pods on
   the host network, so the workload loses its isolated state, a high finding,

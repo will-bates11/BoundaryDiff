@@ -192,12 +192,64 @@ THIRD_PARTY_WORKLOAD_KINDS = frozenset(
 KNATIVE_SERVING_GROUP = "serving.knative.dev"
 KNATIVE_SERVING_KINDS = frozenset({"Configuration", "Revision", "Service"})
 
+# The API groups that serve, or have served, each kind the scan reads. The
+# core group has no name. A resource of the same kind in another group is a
+# different resource with its own fields: a Calico NetworkPolicy, a Knative
+# Service, a Role of an operator.
+CORE_GROUP = ""
+_CORE = frozenset({CORE_GROUP})
+_APPS = frozenset({"apps"})
+_APPS_OR_EXTENSIONS = frozenset({"apps", "extensions"})
+_BATCH = frozenset({"batch"})
+_NETWORKING = frozenset({"networking.k8s.io"})
+_NETWORKING_OR_EXTENSIONS = frozenset({"networking.k8s.io", "extensions"})
+_RBAC = frozenset({"rbac.authorization.k8s.io"})
+KIND_GROUPS: dict[str, frozenset[str]] = {
+    "ClusterRole": _RBAC,
+    "ClusterRoleBinding": _RBAC,
+    "CronJob": _BATCH,
+    "DaemonSet": _APPS_OR_EXTENSIONS,
+    "Deployment": _APPS_OR_EXTENSIONS,
+    "Ingress": _NETWORKING_OR_EXTENSIONS,
+    "IngressClass": _NETWORKING,
+    "Job": _BATCH,
+    "Namespace": _CORE,
+    "NetworkPolicy": _NETWORKING_OR_EXTENSIONS,
+    "Pod": _CORE,
+    "ReplicaSet": _APPS_OR_EXTENSIONS,
+    "ReplicationController": _CORE,
+    "Role": _RBAC,
+    "RoleBinding": _RBAC,
+    "Service": _CORE,
+    "ServiceAccount": _CORE,
+    "StatefulSet": _APPS,
+}
 
-def _api_group(doc: dict) -> str:
+
+def _api_group(doc: dict) -> str | None:
+    """The API group of a resource, or None when it does not say.
+
+    A manifest without a readable apiVersion is taken for the built-in kind,
+    which is what a snippet that leaves the field out means.
+    """
     api_version = doc.get("apiVersion")
-    if not isinstance(api_version, str) or "/" not in api_version:
-        return ""
+    if not isinstance(api_version, str) or not api_version:
+        return None
+    if "/" not in api_version:
+        return CORE_GROUP
     return api_version.split("/", 1)[0]
+
+
+def _foreign_group(kind: Any, doc: dict) -> str | None:
+    """The group of a resource that only shares its kind with one the scan reads."""
+    group = _api_group(doc)
+    if group is None or not isinstance(kind, str):
+        return None
+    if kind in KIND_GROUPS:
+        return None if group in KIND_GROUPS[kind] else group
+    if group == KNATIVE_SERVING_GROUP and kind in KNATIVE_SERVING_KINDS:
+        return group
+    return None
 
 
 def _mapping(value: Any) -> dict:
@@ -373,15 +425,20 @@ def _parse_k8s_manifests(
                     continue
 
                 kind = doc.get("kind")
-                knative = (
-                    _api_group(doc) == KNATIVE_SERVING_GROUP
-                    and isinstance(kind, str)
-                    and kind in KNATIVE_SERVING_KINDS
-                )
-                if knative or (isinstance(kind, str) and kind in unmodeled_kinds):
+                foreign = _foreign_group(kind, doc)
+                if foreign is not None or (
+                    isinstance(kind, str) and kind in unmodeled_kinds
+                ):
                     inputs.add(file_path)
-                    name = (doc.get("metadata") or {}).get("name") or kind
-                    origin = f" of {KNATIVE_SERVING_GROUP}" if knative else ""
+                    metadata = doc.get("metadata")
+                    name = (
+                        metadata.get("name") if isinstance(metadata, dict) else None
+                    ) or kind
+                    origin = (
+                        ""
+                        if foreign is None
+                        else f" of {foreign or 'the core API group'}"
+                    )
                     gaps.append(
                         CoverageGap(
                             "k8s.resource_kind_unmodeled",
@@ -391,19 +448,7 @@ def _parse_k8s_manifests(
                         )
                     )
                     continue
-                if kind not in (
-                    "Service",
-                    *POD_TEMPLATES,
-                    "Ingress",
-                    "NetworkPolicy",
-                    "Namespace",
-                    "IngressClass",
-                    "ServiceAccount",
-                    "Role",
-                    "ClusterRole",
-                    "RoleBinding",
-                    "ClusterRoleBinding",
-                ):
+                if not isinstance(kind, str) or kind not in KIND_GROUPS:
                     continue
                 inputs.add(file_path)
                 name = doc.get("metadata", {}).get("name", "")

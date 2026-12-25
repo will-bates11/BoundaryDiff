@@ -196,6 +196,11 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report
         assert "Passed." in report
+    if name == "custom-resource-kind":
+        assert "rule `require_complete_coverage`" in report
+        assert (
+            "Resource kind NetworkPolicy of projectcalico.org is not modeled" in report
+        )
     if name != "host-network":
         assert "Host network" not in report
     if name == "host-network":

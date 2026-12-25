@@ -884,10 +884,30 @@ scan is incomplete:
   API group.
 - A `List`, whose items are not read.
 
-A resource of any other kind is not read and leaves no gap. Apart from the
-Knative group, a kind is matched by its name alone, whatever its
-`apiVersion`
-([#41](https://github.com/will-bates11/BoundaryDiff/issues/41)).
+A kind is read only in the API group that serves it, so a custom resource
+that shares its kind with a built-in one is not read as that one:
+
+| API group | Kinds |
+| --- | --- |
+| core (`v1`) | `Service`, `Pod`, `ServiceAccount`, `Namespace`, `ReplicationController` |
+| `apps` | `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet` |
+| `batch` | `Job`, `CronJob` |
+| `networking.k8s.io` | `Ingress`, `IngressClass`, `NetworkPolicy` |
+| `rbac.authorization.k8s.io` | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding` |
+
+- Any version of the group is read. The legacy `extensions` group is read
+  for the kinds it served: `Deployment`, `DaemonSet`, `ReplicaSet`,
+  `Ingress`, and `NetworkPolicy`.
+- A resource of one of these kinds in another group is a
+  `k8s.resource_kind_unmodeled` gap that names the group, as in
+  `Resource kind NetworkPolicy of projectcalico.org is not modeled`. It adds
+  nothing to the graph: a Calico `NetworkPolicy` isolates no workload, and a
+  `Role` of an operator is not an RBAC Role.
+- A manifest without `apiVersion` is read as the built-in kind.
+- The kinds that are gaps by name, such as `HTTPRoute` or `Rollout`, are
+  gaps in any group.
+
+A resource of any other kind is not read and leaves no gap.
 
 ### Terraform references
 
@@ -1036,6 +1056,11 @@ Detection:
   known by its name only. Of the AWS managed policies, those named under
   [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
   managed policy that is attached this way, carries none, whatever it grants.
+- Network policy kinds of other API groups, such as `AdminNetworkPolicy`,
+  `CiliumNetworkPolicy`, and Calico `GlobalNetworkPolicy`, are not read and
+  leave no gap, so an isolation state reflects Kubernetes `NetworkPolicy`
+  resources only
+  ([#45](https://github.com/will-bates11/BoundaryDiff/issues/45)).
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,
   for its own service account or another one.
@@ -1047,9 +1072,6 @@ Detection:
   such as an OpenShift `Route` or an Istio `VirtualService`, are not read and
   leave no gap
   ([#42](https://github.com/will-bates11/BoundaryDiff/issues/42)).
-- A custom resource whose kind has the name of a built-in kind is read as the
-  built-in one
-  ([#41](https://github.com/will-bates11/BoundaryDiff/issues/41)).
 - A sensitive destination is still read from a name when the node is not a
   datastore, so a workload named `orders-db` is one whatever it runs. See
   [Name matching](#name-matching).

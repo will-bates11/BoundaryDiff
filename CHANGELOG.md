@@ -7,6 +7,25 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A Kubernetes kind is read only in the API group that serves it
+  ([#41](https://github.com/will-bates11/BoundaryDiff/issues/41)).
+  A custom resource that shares its kind with a built-in one, such as a
+  `projectcalico.org` `NetworkPolicy`, an `authorization.openshift.io`
+  `RoleBinding`, or a `Role` of an operator, was read as the built-in kind
+  and added nodes, relationships, or isolation states that the cluster does
+  not have. It is now a `k8s.resource_kind_unmodeled` coverage gap that names
+  the group, and adds nothing to the graph.
+  - Every version of the built-in groups is read, and the legacy
+    `extensions` group for the kinds it served. A manifest without
+    `apiVersion` is read as before.
+  - A manifest that gives a built-in kind the wrong group, such as a
+    `Deployment` with `apiVersion: v1`, is a gap as well. The cluster rejects
+    such a manifest.
+  - A scan that held such a resource loses what it added and becomes
+    incomplete, so regenerate both sides of a comparison.
+
 ## 0.17.0 - 2026-12-25
 
 ### Changed
