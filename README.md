@@ -58,8 +58,10 @@ boundarydiff pr-diff --repo /path/to/repo --out /diff/dir
 
 boundarydiff policy --diff /diff/dir/diff.json --policy /path/to/policy.yaml
 
-# Summarize the ten highest-risk findings in a diff:
-boundarydiff explain --diff /diff/dir/diff.json
+# Summarize the ten highest-risk findings in a diff. With the two graphs the
+# diff was computed from, the scores are those of diff.md:
+boundarydiff explain --diff /diff/dir/diff.json \
+  --base-snapshot /base/dir/boundaries.json --head-snapshot /head/dir/boundaries.json
 
 boundarydiff --version
 ```
@@ -312,10 +314,11 @@ Two kinds of node hold more than their own record shows:
   says who may use a role and not what the role may do.
 
 Both are read from the head graph. `diff` and `pr-diff` have it, and `policy`
-has it when it is given `--base-snapshot` and `--head-snapshot`. Without it,
-as in `explain`, only the change itself is known: a grant or an aggregated
-role that the change does not touch is not seen, and the finding keeps its
-plain score ([#36](https://github.com/will-bates11/BoundaryDiff/issues/36)).
+and `explain` have it when they are given `--base-snapshot` and
+`--head-snapshot`. A diff file alone holds only the change, so a grant or an
+aggregated role that the change does not touch is not seen. `explain` then
+reports the plain score and says that context was not counted, and `policy`
+rejects the diff file, because it cannot reproduce the scores recorded in it.
 
 Matching the selectors of very many aggregated ClusterRoles is bounded. Past
 one million label lookups, each remaining aggregated role is taken to select
@@ -569,9 +572,18 @@ Policy requires all four diff collections and a nonempty set of valid rules.
 For changes whose risk depends on existing graph context, provide both
 `--base-snapshot` and `--head-snapshot` with the corresponding `boundaries.json`
 files. Policy recomputes and checks the change set and score using those snapshots.
-Without snapshots it can only verify what the diff contains. Supply snapshots
+Without snapshots it can only verify what the diff contains, and it rejects a
+diff file whose recorded scores it cannot reproduce from the change alone, with
+`Risk report does not match the validated diff`. Supply snapshots
 from a trusted scan step in the same job or from a verified source. Keep the
 scanner and policy configuration under the gate owner's control.
+
+`explain` takes the same two options and checks the diff against the snapshots
+in the same way. With them it reports the scores of `diff.md`. Without them it
+scores the diff file alone: a privilege, datastore, or exposure that the change
+does not touch is not counted, so a score can be lower than in `diff.md`. When
+the scores it computes are not the ones recorded in the diff file, it ends
+with a note that says so.
 
 Use `--report output/policy.md` to preserve a policy decision alongside the
 before and after relationships, source references, and scan coverage. When
@@ -754,10 +766,7 @@ Detection:
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph
   ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)).
-- A privilege that a node holds through another node is read from the head
-  graph, which `explain` does not have
-  ([#36](https://github.com/will-bates11/BoundaryDiff/issues/36)).
-  An aggregated ClusterRole takes no flag from a ClusterRole that exists only
+- An aggregated ClusterRole takes no flag from a ClusterRole that exists only
   in the cluster.
 - Of the AWS managed policies, only `AdministratorAccess`, `PowerUserAccess`,
   and `IAMFullAccess` carry a flag. One such as `AmazonS3FullAccess` does not

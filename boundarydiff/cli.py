@@ -577,43 +577,6 @@ def pr_diff(
     )
 
 
-@app.command()
-def explain(
-    diff: str = typer.Option(..., "--diff", help="Path to diff.json"),
-):
-    """Explain the diff in risk-oriented terms."""
-    if not os.path.exists(diff):
-        typer.secho(f"Error: {diff} not found", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
-
-    try:
-        diff_data = load_object(Path(diff))
-        findings = assess_diff_risk(read_diff(diff_data))["findings"]
-    except (OSError, RecursionError, ValueError) as e:
-        typer.secho(f"Error reading diff file: {e}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
-
-    typer.echo("Risk-oriented explanation:")
-    if findings:
-        for finding in findings[:10]:
-            severity = str(finding.get("severity", "low")).upper()
-            score = finding.get("score", 0)
-            reason = f": {finding['reason']}" if finding.get("reason") else ""
-            if finding.get("kind") == "edge":
-                typer.echo(
-                    f"[{severity} score={score}] "
-                    f"{finding.get('from_node')} -> {finding.get('to_node')} "
-                    f"({finding.get('edge_type')}){reason}"
-                )
-            else:
-                typer.echo(
-                    f"[{severity} score={score}] "
-                    f"{finding.get('id')} ({finding.get('node_type')}){reason}"
-                )
-    else:
-        typer.echo("No risk findings.")
-
-
 def _policy_input(
     diff_data: Dict[str, Any],
     base_snapshot: Optional[Path],
@@ -643,6 +606,67 @@ def _policy_input(
     ):
         raise ValueError("Diff coverage does not match the supplied snapshots")
     return verified_diff, assess_diff_risk(verified_diff, head_graph=head_graph)
+
+
+def _same_risk(recorded: Any, computed: Dict[str, Any]) -> bool:
+    """Whether a risk report read from a file is the one that was computed."""
+    return json.dumps(recorded, sort_keys=True) == json.dumps(computed, sort_keys=True)
+
+
+@app.command()
+def explain(
+    diff: str = typer.Option(..., "--diff", help="Path to diff.json"),
+    base_snapshot: Optional[Path] = typer.Option(
+        None, "--base-snapshot", help="Base boundaries.json the diff was computed from"
+    ),
+    head_snapshot: Optional[Path] = typer.Option(
+        None, "--head-snapshot", help="Head boundaries.json the diff was computed from"
+    ),
+):
+    """Explain the diff in risk-oriented terms."""
+    if not os.path.exists(diff):
+        typer.secho(f"Error: {diff} not found", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    try:
+        diff_data = load_object(Path(diff))
+        _, risk_report = _policy_input(diff_data, base_snapshot, head_snapshot)
+        # A diff file holds only the change. When the scores it records are
+        # the ones computed here, nothing outside the change was needed.
+        context_missing = head_snapshot is None and not _same_risk(
+            diff_data.get("risk"), risk_report
+        )
+    except (OSError, RecursionError, ValueError) as e:
+        typer.secho(f"Error explaining diff: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    findings = risk_report["findings"]
+    typer.echo("Risk-oriented explanation:")
+    if findings:
+        for finding in findings[:10]:
+            severity = str(finding.get("severity", "low")).upper()
+            score = finding.get("score", 0)
+            reason = f": {finding['reason']}" if finding.get("reason") else ""
+            if finding.get("kind") == "edge":
+                typer.echo(
+                    f"[{severity} score={score}] "
+                    f"{finding.get('from_node')} -> {finding.get('to_node')} "
+                    f"({finding.get('edge_type')}){reason}"
+                )
+            else:
+                typer.echo(
+                    f"[{severity} score={score}] "
+                    f"{finding.get('id')} ({finding.get('node_type')}){reason}"
+                )
+    else:
+        typer.echo("No risk findings.")
+    if context_missing and findings:
+        typer.echo(
+            "Note: scored from the diff file alone. A privilege, datastore, or "
+            "exposure that the change does not touch is not counted, so a score "
+            "can be lower than in diff.md. Supply --base-snapshot and "
+            "--head-snapshot to score with the head graph."
+        )
 
 
 @app.command()
@@ -676,10 +700,18 @@ def policy(
             raise ValueError("The policy report cannot overwrite an input path")
         diff_data = load_object(Path(diff))
         diff_obj, risk_report = _policy_input(diff_data, base_snapshot, head_snapshot)
-        if "risk" in diff_data and json.dumps(
-            diff_data["risk"], sort_keys=True
-        ) != json.dumps(risk_report, sort_keys=True):
-            raise ValueError("Risk report does not match the validated diff")
+        if "risk" in diff_data and not _same_risk(diff_data["risk"], risk_report):
+            # Scores that were computed with the head graph cannot be
+            # reproduced from the diff file, so the file is rejected.
+            raise ValueError(
+                "Risk report does not match the validated diff"
+                + (
+                    ""
+                    if head_snapshot is not None
+                    else ". If its scores depend on context outside the change, "
+                    "supply --base-snapshot and --head-snapshot"
+                )
+            )
         diff_data = _diff_payload(diff_obj, risk_report)
     except (OSError, RecursionError, ValueError) as exc:
         typer.secho(f"Error checking policy: {exc}", fg=typer.colors.RED)

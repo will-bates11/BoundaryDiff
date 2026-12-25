@@ -7,6 +7,26 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `explain` accepts `--base-snapshot` and `--head-snapshot`, like `policy`,
+  and then reports the scores of `diff.md`
+  ([#36](https://github.com/will-bates11/BoundaryDiff/issues/36)). It scored
+  the diff file alone, so a finding whose score depends on a node or a
+  relationship outside the change, such as a workload that assumes a
+  privileged role, was reported lower than in `diff.md`. The diff is checked
+  against the snapshots as in `policy`.
+
+### Changed
+
+- `explain` on a diff file alone ends with a note when the scores it computes
+  are not the ones recorded in the file. Its error message now starts with
+  `Error explaining diff:`, where it started with `Error reading diff file:`.
+- `policy` without snapshots, on a diff file whose recorded scores it cannot
+  reproduce, names the snapshot options in its error message. It rejected
+  such a file before, with `Risk report does not match the validated diff`
+  alone.
+
 ## 0.11.0 - 2026-12-25
 
 ### Added
