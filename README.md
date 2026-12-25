@@ -86,15 +86,18 @@ settings are rejected, and the file is limited to 1 MiB.
 | --- | --- | --- |
 | `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default `public`, `internet`, `0.0.0.0/0`, `::/0`) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
 | `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
+| `require_network_isolation` | `directions` (`ingress`, `egress`; default both), `namespaces` (default every namespace) | A Kubernetes workload that the change adds is not isolated by a NetworkPolicy in a listed direction, or an existing workload loses isolation in one. |
 | `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
 | `block_severity_at_or_above` | `severity` (`low`, `medium`, `high`, or `critical`; default `high`) | Any finding is at or above `severity`. |
 | `max_findings_at_or_above` | `count` (required, non-negative integer), `severity` (default `high`) | More than `count` findings are at or above `severity`. |
 
 ### Risk scoring
 
-Additions are scored. A modified node or relationship is scored through its
-added side. Removals score zero, except that a workload losing NetworkPolicy
-isolation is scored as described below.
+Additions are scored. A node or relationship that exists on both sides and
+differs is scored through its head state, exactly like an addition, so editing
+a resource cannot pass a gate that adding it would not. Its finding has
+`"change": "modified"` in place of `"added"`. Removals score zero, except for
+NetworkPolicy isolation as described below.
 
 - An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
   4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
@@ -105,11 +108,30 @@ isolation is scored as described below.
 - A workload that a NetworkPolicy isolated in the base and that is no longer
   isolated in the head gains 6 for ingress and 3 for egress. Losing ingress
   isolation is therefore `high` on its own, and losing both is `critical`.
+- A new workload that is not isolated gains the same 6 and 3 when the change
+  removes a workload from its namespace that was isolated in that direction.
+  This covers a workload that is renamed away from the NetworkPolicy that
+  selected it.
 - A role or policy node with a privilege flag gains 3, and so does a grant
   relationship that leads to one. A grant gains another 3 when its subject is
   everyone (`system:unauthenticated`, `system:anonymous`,
   `system:authenticated`, or `system:serviceaccounts`) and 1 when it comes
   from a ClusterRoleBinding.
+
+The finding of a modified node says what changed:
+
+- Its reason names the parts that differ, as in `node modified: rules changed`.
+  The parts are `type`, `name`, and each metadata key.
+- Its signals carry `modified_endpoint`, `modified_identity`, or
+  `modified_boundary` in place of the `new_` signal, one `changed=<part>` for
+  each part, and `privilege_added=<flag>` for a privilege flag that the base
+  did not have.
+- Lost NetworkPolicy isolation keeps its own reason.
+
+A relationship is modified when exactly one relationship of its type between
+the same two nodes is on each side. The score does not yet depend on whether a
+modification widens or narrows access; see
+[Known limitations](#known-limitations).
 
 Privilege flags describe what a role or policy grants:
 
@@ -270,7 +292,8 @@ the removed and added lists. Comparisons include the inferred Ingress route and
 backend port, the inferred security group rule port range and protocol, and
 available role or policy metadata. Evidence paths are relative and excluded from
 drift identity. Regenerate both sides with the same BoundaryDiff version before
-using them as a baseline. The added side of a modification contributes to risk.
+using them as a baseline. The added side of a modification contributes to risk,
+and its finding is marked as modified.
 
 Kubernetes NetworkPolicy relationships describe declared permissions. Ingress and
 egress can select modeled workloads by namespace and pod labels, combine label
@@ -288,8 +311,33 @@ relationships. Each workload node therefore records `network_isolation` with an
 type selects the workload, `unrestricted` when none does, and `unknown` when
 selection depends on labels the manifests do not show. A default-deny policy
 makes its workloads `isolated` without adding relationships. A change from
-`isolated` to any other state is a risk finding. A new workload that no policy
-selects is reported as a new node only.
+`isolated` to any other state is a risk finding. So is a new workload that is
+not isolated when the change removes an isolated workload from the same
+namespace, because isolation is compared by node ID and a renamed workload has
+no earlier state. Any other new workload that no policy selects is reported as
+a new node only, since a repository without NetworkPolicy would otherwise flag
+every Deployment.
+
+The `require_network_isolation` policy rule blocks such a workload. It is
+opt-in:
+
+- Every Kubernetes workload that the change adds has to be `isolated` in each
+  direction listed in `directions`.
+- A workload that exists on both sides is blocked only for a direction in
+  which it was isolated before, so a change is not blocked for what was
+  already open.
+- `namespaces` limits the rule to the listed namespaces, so a cluster can
+  adopt it one namespace at a time.
+- A state that is `unknown`, or that cannot be read from the artifact, counts
+  as not isolated.
+- Terraform workloads record no isolation state and are not checked.
+
+```yaml
+rules:
+  - type: require_network_isolation
+    directions: ["ingress"]
+    namespaces: ["prod"]
+```
 
 Emitted ingress relationships can carry optional `exposure` with a `state` of
 `public`, `private` or `unknown` and a `basis` describing the declaration.
@@ -474,10 +522,10 @@ not as proof that nothing was exposed.
 
 Detection:
 
-- Lost NetworkPolicy isolation is reported for a workload that keeps its name
-  and namespace. Replacing or renaming the workload, or adding one that no
-  policy selects, is not reported as an isolation change
-  ([#20](https://github.com/will-bates11/BoundaryDiff/issues/20)).
+- A modified node scores like a new one whether the change widens or narrows
+  what it grants, so removing a verb from a Role is a medium finding like
+  adding one
+  ([#28](https://github.com/will-bates11/BoundaryDiff/issues/28)).
 - Service exposure is read from annotations without knowing the cluster's
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph
@@ -496,8 +544,6 @@ Detection:
   image. Terraform datastores such as `aws_db_instance` and `aws_s3_bucket`,
   and StatefulSets, are not typed
   ([#27](https://github.com/will-bates11/BoundaryDiff/issues/27)).
-- A modified node is described as a new node in risk findings
-  ([#14](https://github.com/will-bates11/BoundaryDiff/issues/14)).
 
 Coverage and identity:
 

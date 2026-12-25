@@ -7,6 +7,35 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The `require_network_isolation` policy rule blocks a Kubernetes workload
+  that a change adds without NetworkPolicy isolation, and an existing workload
+  that loses isolation. `directions` selects `ingress`, `egress`, or both, and
+  `namespaces` limits the rule to the listed namespaces. The rule is opt-in.
+
+### Changed
+
+- The risk finding of a node that exists on both sides has `"change":
+  "modified"` and a reason such as `node modified: rules changed`, in place of
+  `"added"` and `new node introduced`. Its signals carry `modified_endpoint`,
+  `modified_identity`, or `modified_boundary` in place of the `new_` signal,
+  `changed=<part>` for each part that differs, and `privilege_added=<flag>`
+  for a privilege flag the base did not have. Scores are unchanged. A Rego
+  policy that reads the `change`, `reason`, or `signals` of a finding needs
+  review.
+- The finding of a relationship has `"change": "modified"` when exactly one
+  relationship of its type between the same two nodes is on each side.
+
+### Fixed
+
+- Renaming an isolated workload away from its NetworkPolicy is reported. The
+  new workload was scored 1 as an ordinary new node, because isolation is
+  compared by node ID. A new workload that is not isolated now gains 6 for
+  ingress and 3 for egress when the change removes a workload from its
+  namespace that was isolated in that direction, with the signal
+  `network_isolation_not_replaced=<direction>`.
+
 ## 0.5.0 - 2026-12-25
 
 ### Changed

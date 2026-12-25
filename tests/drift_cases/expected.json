@@ -130,5 +130,19 @@
     "coverage_codes": [],
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
+  },
+  "workload-renamed": {
+    "added_nodes": ["workload:prod:db2"],
+    "removed_nodes": ["workload:prod:db"],
+    "added_edges": [
+      ["workload:prod:db2", "identity:sa:prod:default", "assumes_identity"]
+    ],
+    "removed_edges": [
+      ["workload:prod:db", "identity:sa:prod:default", "assumes_identity"],
+      ["workload:prod:web", "workload:prod:db", "crosses_boundary"]
+    ],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
   }
 }

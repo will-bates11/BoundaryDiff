@@ -31,6 +31,9 @@ public ingress and any added medium-or-higher risk finding.
 - `datastore-call` adds a call from `web` to `ledger`, a Deployment that runs
   the `postgres` image. The destination is a datastore, so the call is a
   medium finding and blocks.
+- `workload-renamed` renames an isolated Deployment and drops the
+  NetworkPolicy that selected it. No node keeps its ID, and the new workload
+  is still reported as replacing an isolated one.
 
 To add a case, record what changed and what should stay stable in the label.
 Keep evaluation local and use only synthetic or sanitized inputs.

@@ -81,6 +81,14 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         )
         assert "Permission:" in report and "'list'" in report
         assert "rule `max_findings_at_or_above`" in report
+        assert "node modified: rules changed" in report
+        assert "new node introduced" not in report
+    if name == "workload-renamed":
+        assert (
+            "[HIGH score=7] workload:prod:db2: NetworkPolicy isolation not "
+            "replaced: ingress is unrestricted, removed workload:prod:db was "
+            "isolated"
+        ) in report
     if name == "rbac-anonymous-admin":
         assert "[CRITICAL score=10]" in report
         assert "broad\\_subject, cluster\\_scope" in report
