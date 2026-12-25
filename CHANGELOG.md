@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-25
+
 ### Changed
 
 - A modified namespaced Role is scored by the direction of the change. Its
