@@ -7,6 +7,30 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- Artifacts differ from 0.2.0 for the same input, so regenerate both sides of a
+  comparison with the same version. An exposed Kubernetes Service adds a
+  relationship, IAM role and policy nodes can carry `privileges`, and a policy
+  that references an `aws_iam_policy_document` data source is hashed from the
+  document instead of from the reference, so editing the document is a change.
+- Two new coverage gaps can make a scan incomplete that was complete before:
+  `k8s.service_exposure_unknown` and `terraform.iam_policy_unresolved`.
+- The Markdown reports list the signals of each risk finding.
+
+### Fixed
+
+- Kubernetes Service exposure is modeled. Changing a Service from `ClusterIP`
+  to `LoadBalancer` produced an empty diff; it is now public exposure that
+  `no_new_public_ingress` blocks, unless a recognized annotation declares the
+  load balancer internal. `NodePort` and `externalIPs` are unknown exposure.
+- Risk scores reflect what a role or policy grants and who receives it.
+  Binding `cluster-admin` to unauthenticated users scored `medium` and passed
+  the example policy; it is now `critical`. Wildcard and secret-reading RBAC
+  rules, IAM policies that allow every action or privilege escalation, trust
+  policies open to any principal, and AWS managed administrator policies raise
+  the score of the role or policy and of the grants that lead to it.
+
 ## 0.2.0 - 2026-12-25
 
 ### Changed

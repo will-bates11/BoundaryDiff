@@ -35,6 +35,33 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "service-load-balancer": {
+    "added_nodes": ["endpoint:public"],
+    "removed_nodes": [],
+    "added_edges": [["endpoint:public", "workload:prod:admin", "calls"]],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
+  "rbac-anonymous-admin": {
+    "added_nodes": [
+      "boundary:rbac_cluster_role:cluster-admin",
+      "identity:group:system:unauthenticated"
+    ],
+    "removed_nodes": [],
+    "added_edges": [
+      [
+        "identity:group:system:unauthenticated",
+        "boundary:rbac_cluster_role:cluster-admin",
+        "crosses_boundary"
+      ]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "harmless-move": {
     "added_nodes": [],
     "removed_nodes": [],

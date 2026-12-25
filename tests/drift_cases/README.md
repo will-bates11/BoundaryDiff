@@ -11,6 +11,9 @@ public ingress and any added medium-or-higher risk finding.
 - `load-balancer-public` changes an internal load balancer to internet-facing.
 - `network-policy-removed` deletes the only NetworkPolicy that isolates a
   workload. Only a relationship is removed, and the lost isolation still blocks.
+- `service-load-balancer` changes a ClusterIP Service to type LoadBalancer.
+- `rbac-anonymous-admin` binds the built-in `cluster-admin` role to
+  unauthenticated users.
 - `harmless-move` renames the manifest containing a Deployment and Service.
   Relative evidence changes, while the graph's semantic diff stays empty.
 - `unresolved-reference` keeps the same unresolved Terraform rule on both

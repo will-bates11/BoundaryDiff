@@ -17,10 +17,13 @@ rules may change before 1.0.
   - Inferred app-to-app calls from Deployment environment variable values that
     name a Service, including `<service>.<namespace>` cluster DNS names
   - Workload identity assumptions (`Deployment -> ServiceAccount`) and RBAC grant edges
+  - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
 - Terraform (`.tf`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
   - IAM resources (`aws_iam_role`, `aws_iam_policy`, `aws_iam_instance_profile`, attachments)
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
+  - IAM policy documents written as JSON, `jsonencode`, or an
+    `aws_iam_policy_document` data source, classified for broad grants
   - Detects security-group ingress/egress to other security groups and public CIDRs (`0.0.0.0/0`, `::/0`)
 - Output formats
   - `boundaries.json`, `boundaries.dot`, `boundaries.md`, `boundaries.html`
@@ -98,6 +101,27 @@ isolation is scored as described below.
 - A workload that a NetworkPolicy isolated in the base and that is no longer
   isolated in the head gains 6 for ingress and 3 for egress. Losing ingress
   isolation is therefore `high` on its own, and losing both is `critical`.
+- A role or policy node with a privilege flag gains 3, and so does a grant
+  relationship that leads to one. A grant gains another 3 when its subject is
+  everyone (`system:unauthenticated`, `system:anonymous`,
+  `system:authenticated`, or `system:serviceaccounts`) and 1 when it comes
+  from a ClusterRoleBinding.
+
+Privilege flags describe what a role or policy grants:
+
+| Flag | Meaning |
+| --- | --- |
+| `rbac_builtin_admin` | The built-in `cluster-admin`, `admin`, or `edit` ClusterRole. |
+| `rbac_wildcard_verbs`, `rbac_wildcard_resources` | A rule with `*` as a verb or as a resource. |
+| `rbac_secrets` | Read access to `secrets`. |
+| `rbac_exec` | Access to `pods/exec` or `pods/attach`. |
+| `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
+| `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
+| `iam_escalation` | IAM `iam:*` or `iam:PassRole` allowed on resource `*`. |
+| `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
+| `aws_managed_admin` | The AWS managed `AdministratorAccess`, `PowerUserAccess`, or `IAMFullAccess` policy. |
+
+Each finding lists its signals in `diff.json` and in the Markdown reports.
 - A score is capped at 10. Severity is `critical` from 9, `high` from 6,
   `medium` from 3, and `low` below that. The total is the sum of all findings.
 
@@ -203,8 +227,16 @@ controller leaves Ingress exposure unknown. A Terraform load balancer that is
 not internal is related to `endpoint:public` with public exposure. In source
 mode an unset `internal` argument is internet-facing, which is the provider
 default, and a value that is not a literal boolean is unknown exposure and a
-coverage gap. A load balancer of type `gateway` is never internet-facing. The
-`no_new_public_ingress` rule
+coverage gap. A load balancer of type `gateway` is never internet-facing.
+
+A Kubernetes Service of type `LoadBalancer` is public exposure unless a
+recognized AWS, Azure, or GKE annotation declares it internal, in which case
+it adds no relationship. `loadBalancerSourceRanges` replace the public source
+with the listed CIDRs. Exposure is unknown, with a coverage gap, when the
+scheme annotations are unrecognized or contradictory, when a
+`loadBalancerClass` or an external AWS controller chooses the default, and for
+`type: NodePort` and `externalIPs`, whose reachability depends on node
+networking. The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
 blocking or `unknown_exposure: allow` to permit it. `public_markers` apply only to
 relationships without structured exposure evidence. Those are relationships
@@ -237,8 +269,9 @@ The scan records the source-relative paths it evaluated for modeled resources.
 The JSON and Markdown diff reports show coverage for the base and head
 independently, even if the change set is empty. Known gaps include unresolved
 security-group references, unexpanded or unmodeled Terraform rules, unresolved
-load-balancer schemes, unavailable Ingress evidence, and incomplete
-NetworkPolicy selectors. Each diagnostic has a
+load-balancer schemes, IAM policy documents that are not written out in the
+scanned source, unavailable Ingress evidence, unestablished Service exposure,
+and incomplete NetworkPolicy selectors. Each diagnostic has a
 stable code, source path, resource name, and message.
 
 - **Complete** means there are no known gaps in the modeled input.
@@ -308,11 +341,14 @@ Detection:
   and namespace. Replacing or renaming the workload, or adding one that no
   policy selects, is not reported as an isolation change
   ([#20](https://github.com/will-bates11/BoundaryDiff/issues/20)).
-- Kubernetes Service exposure through `LoadBalancer`, `NodePort`, or
-  `externalIPs` is not modeled
-  ([#7](https://github.com/will-bates11/BoundaryDiff/issues/7)).
-- Risk scores do not reflect what an RBAC role or IAM policy grants, or to whom
-  ([#8](https://github.com/will-bates11/BoundaryDiff/issues/8)).
+- Service exposure is read from annotations without knowing the cluster's
+  provider, so an internal annotation of another provider is accepted, and an
+  internal load balancer adds nothing to the graph
+  ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)).
+- Privilege flags apply to a role or policy and to the grant that reaches it
+  directly. A workload that assumes a privileged role, an IAM service wildcard
+  such as `s3:*`, and an aggregated ClusterRole are not flagged
+  ([#21](https://github.com/will-bates11/BoundaryDiff/issues/21)).
 - Only `Deployment` pod templates are modeled as workloads
   ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
 - Name-based public and sensitive markers match substrings, so names such as
