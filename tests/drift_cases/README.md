@@ -7,6 +7,8 @@ access. The example policy for this corpus rejects incomplete coverage, new
 public ingress and any added medium-or-higher risk finding.
 
 - `rbac-expanded` adds one verb to the same namespaced Kubernetes Role.
+- `rbac-narrowed` removes that verb again. No grant is added, so the finding
+  is low and the change passes.
 - `terraform-public` adds a world CIDR to an existing security group.
 - `terraform-directories` opens a security group in `prod` to the world while
   a security group with the same name in `dev` is already open.

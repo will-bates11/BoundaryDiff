@@ -7,6 +7,22 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- A modified namespaced Role is scored by the direction of the change. Its
+  rules are compared grant by grant, the finding carries
+  `grants_added=<count>` and `grants_removed=<count>`, and its reason ends
+  with the counts, as in `node modified: rules changed, 1 grant removed`. A
+  Role whose change adds no grant and gains no privilege flag scores 1 with
+  the signal `access_not_widened`, where it scored at least 3, so removing a
+  permission no longer blocks a policy that tolerates no medium finding. A
+  change that adds any grant keeps the head score. A Rego policy that matches
+  the whole reason of a modified Role needs review.
+- The head score is kept when the direction is not established: a rule that
+  Kubernetes would reject or that holds a key that is not read, more than
+  10,000 grants on one side, a Role that a scan found declared more than once,
+  a ClusterRole, and an IAM role or policy.
+
 ## 0.6.0 - 2026-12-25
 
 ### Added

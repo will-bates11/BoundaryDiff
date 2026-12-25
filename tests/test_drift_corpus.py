@@ -81,8 +81,18 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         )
         assert "Permission:" in report and "'list'" in report
         assert "rule `max_findings_at_or_above`" in report
-        assert "node modified: rules changed" in report
+        assert (
+            "[MEDIUM score=3] boundary:rbac\\_role:default:reader: "
+            "node modified: rules changed, 1 grant added"
+        ) in report
         assert "new node introduced" not in report
+    if name == "rbac-narrowed":
+        assert (
+            "[LOW score=1] boundary:rbac\\_role:default:reader: "
+            "node modified: rules changed, 1 grant removed"
+        ) in report
+        assert "grants\\_removed=1, access\\_not\\_widened" in report
+        assert "Passed." in report
     if name == "workload-renamed":
         assert (
             "[HIGH score=7] workload:prod:db2: NetworkPolicy isolation not "

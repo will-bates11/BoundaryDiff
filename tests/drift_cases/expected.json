@@ -8,6 +8,15 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "rbac-narrowed": {
+    "added_nodes": ["boundary:rbac_role:default:reader"],
+    "removed_nodes": ["boundary:rbac_role:default:reader"],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
   "terraform-public": {
     "added_nodes": ["endpoint:public"],
     "removed_nodes": [],

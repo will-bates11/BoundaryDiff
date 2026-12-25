@@ -96,8 +96,9 @@ settings are rejected, and the file is limited to 1 MiB.
 Additions are scored. A node or relationship that exists on both sides and
 differs is scored through its head state, exactly like an addition, so editing
 a resource cannot pass a gate that adding it would not. Its finding has
-`"change": "modified"` in place of `"added"`. Removals score zero, except for
-NetworkPolicy isolation as described below.
+`"change": "modified"` in place of `"added"`. The one exception is a
+namespaced Role whose change adds no grant, described below. Removals score
+zero, except for NetworkPolicy isolation as described below.
 
 - An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
   4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
@@ -129,9 +130,34 @@ The finding of a modified node says what changed:
 - Lost NetworkPolicy isolation keeps its own reason.
 
 A relationship is modified when exactly one relationship of its type between
-the same two nodes is on each side. The score does not yet depend on whether a
-modification widens or narrows access; see
-[Known limitations](#known-limitations).
+the same two nodes is on each side.
+
+A modified namespaced Role is also compared grant by grant, so that removing a
+permission is not reported like adding one:
+
+- Each rule is read as its grants: every combination of API group, resource,
+  resource name, and verb, or of URL and verb. A grant is added when the base
+  neither writes it nor covers it with `*` or with a rule that names no
+  resource. The finding carries `grants_added=<count>` and
+  `grants_removed=<count>`, and its reason ends with them, as in
+  `node modified: rules changed, 1 grant removed`.
+- When no grant is added, no privilege flag is gained, and nothing but the
+  rules differs, the Role scores 1 in place of its head score and carries the
+  signal `access_not_widened`. Rules that are written differently and grant
+  the same score 1 too.
+- Any added grant keeps the head score, so a Role that swaps one verb for
+  another is scored as a widening.
+
+The head score is kept whenever the direction is not established:
+
+- A rule that Kubernetes would reject, a rule with a key or a value that is
+  not read, or more than 10,000 grants on one side.
+- A Role that either scan found declared more than once
+  (`k8s.node_id_collision`), because only its first declaration is read.
+- A pattern other than the plain `*`, such as `pods/*` or `/healthz/*`, covers
+  only an identical pattern. Verbs and resources are compared as written.
+- A ClusterRole, an IAM role or policy, and every other node; see
+  [Known limitations](#known-limitations).
 
 Privilege flags describe what a role or policy grants:
 
@@ -522,10 +548,12 @@ not as proof that nothing was exposed.
 
 Detection:
 
-- A modified node scores like a new one whether the change widens or narrows
-  what it grants, so removing a verb from a Role is a medium finding like
-  adding one
-  ([#28](https://github.com/will-bates11/BoundaryDiff/issues/28)).
+- Only a namespaced Role is scored by whether a change widens or narrows what
+  it grants. Removing a verb from a ClusterRole
+  ([#29](https://github.com/will-bates11/BoundaryDiff/issues/29)) or an action
+  from an IAM policy
+  ([#30](https://github.com/will-bates11/BoundaryDiff/issues/30)) is a medium
+  finding like adding one, and so is narrowing any other modified node.
 - Service exposure is read from annotations without knowing the cluster's
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph
