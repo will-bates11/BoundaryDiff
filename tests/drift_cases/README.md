@@ -59,6 +59,11 @@ public ingress and any added medium-or-higher risk finding.
   kind has the name of the built-in one and belongs to another API group, so
   it is not read as a Kubernetes NetworkPolicy, no relationship or isolation
   is inferred, and the coverage gap blocks.
+- `unevaluated-policy` adds a `CiliumNetworkPolicy` that admits the internet
+  to a namespace under a default-deny NetworkPolicy. Both sides already hold
+  a Cilium policy for another namespace, so both are incomplete. The scan
+  does not evaluate the new policy, so the workload it can reach is no longer
+  known to be isolated, a high finding, and the coverage gap blocks.
 - `host-network` sets `hostNetwork: true` on a DaemonSet that a default-deny
   NetworkPolicy selects. The policy does not establish isolation for pods on
   the host network, so the workload loses its isolated state, a high finding,

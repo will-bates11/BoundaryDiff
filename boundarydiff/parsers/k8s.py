@@ -192,6 +192,23 @@ THIRD_PARTY_WORKLOAD_KINDS = frozenset(
 KNATIVE_SERVING_GROUP = "serving.knative.dev"
 KNATIVE_SERVING_KINDS = frozenset({"Configuration", "Revision", "Service"})
 
+# Policies that decide which traffic a pod accepts and that the scan does not
+# evaluate. An AdminNetworkPolicy is decided before any NetworkPolicy, and the
+# policies of Cilium, Calico, and Antrea can allow what a NetworkPolicy would
+# drop, so a workload in their reach is not known to be isolated. The first
+# set is cluster-scoped. A NetworkPolicy of a group that does not serve the
+# built-in kind is one of the namespaced ones.
+CLUSTER_POLICY_KINDS = frozenset(
+    {
+        "AdminNetworkPolicy",
+        "BaselineAdminNetworkPolicy",
+        "CiliumClusterwideNetworkPolicy",
+        "ClusterNetworkPolicy",
+        "GlobalNetworkPolicy",
+    }
+)
+NAMESPACED_POLICY_KINDS = frozenset({"CiliumNetworkPolicy", "NetworkPolicy"})
+
 # The API groups that serve, or have served, each kind the scan reads. The
 # core group has no name. A resource of the same kind in another group is a
 # different resource with its own fields: a Calico NetworkPolicy, a Knative
@@ -241,7 +258,10 @@ def _api_group(doc: dict) -> str | None:
 
 
 def _foreign_group(kind: Any, doc: dict) -> str | None:
-    """The group of a resource that only shares its kind with one the scan reads."""
+    """The group of a resource that only shares its kind with one the scan reads.
+
+    A policy kind that the scan does not evaluate has its group named as well.
+    """
     group = _api_group(doc)
     if group is None or not isinstance(kind, str):
         return None
@@ -249,7 +269,25 @@ def _foreign_group(kind: Any, doc: dict) -> str | None:
         return None if group in KIND_GROUPS[kind] else group
     if group == KNATIVE_SERVING_GROUP and kind in KNATIVE_SERVING_KINDS:
         return group
+    if kind in CLUSTER_POLICY_KINDS or kind in NAMESPACED_POLICY_KINDS:
+        return group
     return None
+
+
+def _policy_namespace(metadata: Any) -> str | None:
+    """The namespace of a policy the scan does not evaluate.
+
+    None when it cannot be read. The policy is then taken to reach every
+    workload.
+    """
+    if metadata is None:
+        return "default"
+    if not isinstance(metadata, dict):
+        return None
+    namespace = metadata.get("namespace")
+    if namespace is None:
+        return "default"
+    return namespace if isinstance(namespace, str) else None
 
 
 def _mapping(value: Any) -> dict:
@@ -387,7 +425,15 @@ def _parse_k8s_manifests(
     cluster_roles: Dict[str, dict] = {}
     aggregation_keys: set[str] = set()
 
+    # Where a policy that the scan does not evaluate can reach: namespaces,
+    # or every workload.
+    unevaluated_namespaces: set[str] = set()
+    unevaluated_everywhere = False
+
     unmodeled_kinds = {
+        # NetworkPolicy is left out: it is one of these only in another group.
+        *CLUSTER_POLICY_KINDS,
+        "CiliumNetworkPolicy",
         "Gateway",
         "GRPCRoute",
         "HTTPRoute",
@@ -447,6 +493,14 @@ def _parse_k8s_manifests(
                             f"Resource kind {kind}{origin} is not modeled",
                         )
                     )
+                    if kind in CLUSTER_POLICY_KINDS:
+                        unevaluated_everywhere = True
+                    elif kind in NAMESPACED_POLICY_KINDS:
+                        policy_namespace = _policy_namespace(metadata)
+                        if policy_namespace is None:
+                            unevaluated_everywhere = True
+                        else:
+                            unevaluated_namespaces.add(policy_namespace)
                     continue
                 if not isinstance(kind, str) or kind not in KIND_GROUPS:
                     continue
@@ -896,10 +950,17 @@ def _parse_k8s_manifests(
             gaps.extend(graph.coverage.gaps)
     # Recorded on the node so that losing isolation shows up in a diff even
     # though it adds no relationship.
+    unevaluated = {
+        workload.id
+        for workload in workloads
+        if unevaluated_everywhere or workload.namespace in unevaluated_namespaces
+    }
     for node_id, isolation in isolation_states(policies, workloads).items():
-        if node_id in host_network:
+        if node_id in host_network or node_id in unevaluated:
             # A policy that selects the pods does not establish that they are
-            # isolated, so that state becomes unknown.
+            # isolated: it does not apply on the host network, and a policy
+            # the scan does not evaluate may allow what it drops. That state
+            # becomes unknown.
             isolation = {
                 direction: "unknown" if state == "isolated" else state
                 for direction, state in isolation.items()

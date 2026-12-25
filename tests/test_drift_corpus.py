@@ -196,6 +196,15 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "[LOW score=2] workload:default:public-holidays-api" in report
         assert "public\\_source" not in report
         assert "Passed." in report
+    if name == "unevaluated-policy":
+        assert "rule `require_complete_coverage`" in report
+        assert "Resource kind CiliumNetworkPolicy of cilium.io is not modeled" in report
+        assert (
+            "workload:prod:web: NetworkPolicy isolation removed: "
+            "ingress is now unknown"
+        ) in report
+        assert "Network isolation: ingress unknown, egress unrestricted" in report
+        assert "[HIGH score=7] workload:prod:web" in report
     if name == "custom-resource-kind":
         assert "rule `require_complete_coverage`" in report
         assert (

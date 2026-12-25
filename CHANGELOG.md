@@ -7,6 +7,25 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- A network policy of a kind the scan does not evaluate is a
+  `k8s.resource_kind_unmodeled` coverage gap that names its group
+  ([#45](https://github.com/will-bates11/BoundaryDiff/issues/45)):
+  `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, `ClusterNetworkPolicy`,
+  `CiliumNetworkPolicy`, `CiliumClusterwideNetworkPolicy`, and
+  `GlobalNetworkPolicy`. Such a resource left no gap, so a scan was complete
+  and a workload was `isolated` while another policy allowed traffic to it.
+- A workload in the reach of such a policy, or of a `NetworkPolicy` of another
+  API group, is `unknown` instead of `isolated` in each direction a
+  Kubernetes NetworkPolicy selects it. A cluster-scoped kind reaches every
+  workload, a namespaced one the workloads of its namespace.
+  - Adding such a policy over an isolated workload is a finding
+    (`network_isolation_removed`), and `require_network_isolation` does not
+    accept the workload as isolated.
+  - A scan that holds one of these kinds becomes incomplete, and its isolated
+    workloads become `unknown`, so regenerate both sides of a comparison.
+
 ## 0.17.1 - 2026-12-25
 
 ### Fixed

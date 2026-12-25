@@ -196,6 +196,15 @@
     "exit": 1,
     "decision": "rule require_complete_coverage"
   },
+  "unevaluated-policy": {
+    "added_nodes": ["workload:prod:web"],
+    "removed_nodes": ["workload:prod:web"],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": ["k8s.resource_kind_unmodeled"],
+    "exit": 1,
+    "decision": "rule require_complete_coverage"
+  },
   "host-network": {
     "added_nodes": ["workload:prod:agent"],
     "removed_nodes": ["workload:prod:agent"],

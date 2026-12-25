@@ -687,9 +687,16 @@ deleting the last selecting policy widens access while only removing
 relationships. Each workload node therefore records `network_isolation` with an
 `ingress` and an `egress` state: `isolated` when at least one policy of that
 type selects the workload, `unrestricted` when none does, and `unknown` when
-selection depends on labels the manifests do not show or when a policy
-selects pods on the host network (see
-[Kubernetes workloads](#kubernetes-workloads)). A default-deny policy
+the manifests do not establish it:
+
+- Selection depends on labels the manifests do not show.
+- A policy selects pods on the host network (see
+  [Kubernetes workloads](#kubernetes-workloads)).
+- A policy selects the workload, and the scan holds a policy of another kind
+  that can reach it and is not evaluated (see
+  [Policies of other kinds](#policies-of-other-kinds)).
+
+A default-deny policy
 makes its workloads `isolated` without adding relationships. A change from
 `isolated` to any other state is a risk finding. So is a new workload that is
 not isolated when the change removes an isolated workload from the same
@@ -883,6 +890,8 @@ scan is incomplete:
   `Service`, `Configuration`, and `Revision` of the `serving.knative.dev`
   API group.
 - A `List`, whose items are not read.
+- Network policies of other kinds (see
+  [Policies of other kinds](#policies-of-other-kinds)).
 
 A kind is read only in the API group that serves it, so a custom resource
 that shares its kind with a built-in one is not read as that one:
@@ -901,13 +910,43 @@ that shares its kind with a built-in one is not read as that one:
 - A resource of one of these kinds in another group is a
   `k8s.resource_kind_unmodeled` gap that names the group, as in
   `Resource kind NetworkPolicy of projectcalico.org is not modeled`. It adds
-  nothing to the graph: a Calico `NetworkPolicy` isolates no workload, and a
-  `Role` of an operator is not an RBAC Role.
+  no node or relationship: a Calico `NetworkPolicy` isolates no workload, and
+  a `Role` of an operator is not an RBAC Role.
 - A manifest without `apiVersion` is read as the built-in kind.
 - The kinds that are gaps by name, such as `HTTPRoute` or `Rollout`, are
   gaps in any group.
 
 A resource of any other kind is not read and leaves no gap.
+
+### Policies of other kinds
+
+Kubernetes `NetworkPolicy` is not the only resource that decides which
+traffic a pod accepts. An `AdminNetworkPolicy` is decided before any
+NetworkPolicy, and the policies of Cilium, Calico, and Antrea can allow
+traffic that a NetworkPolicy would drop. The scan evaluates none of them:
+
+| Kind | Reach |
+| --- | --- |
+| `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, `ClusterNetworkPolicy`, `CiliumClusterwideNetworkPolicy`, `GlobalNetworkPolicy` | every workload |
+| `CiliumNetworkPolicy`, and a `NetworkPolicy` of any group but `networking.k8s.io` and `extensions` | the workloads of its namespace |
+
+- Each such resource is a `k8s.resource_kind_unmodeled` gap that names its
+  group, as in
+  `Resource kind CiliumNetworkPolicy of cilium.io is not modeled`, and the
+  scan is incomplete. The kinds are matched by name in any group.
+- A workload in its reach that a NetworkPolicy selects is `unknown` in that
+  direction in place of `isolated`, since the other policy may allow what the
+  NetworkPolicy drops. A change that adds such a policy over an isolated
+  workload is therefore a finding (`network_isolation_removed`), and
+  `require_network_isolation` does not accept the workload as isolated.
+- A direction that no NetworkPolicy selects stays `unrestricted`, whatever
+  the other policy would do to it. The scan never reports isolation that it
+  did not evaluate.
+- A namespaced policy without a namespace is in `default`. One whose
+  namespace cannot be read reaches every workload.
+- No relationship is read from such a policy, so a rule in one that admits
+  the internet is not a public ingress relationship. The coverage gap is what
+  shows that the scan cannot rule it out.
 
 ### Terraform references
 
@@ -1056,11 +1095,13 @@ Detection:
   known by its name only. Of the AWS managed policies, those named under
   [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
   managed policy that is attached this way, carries none, whatever it grants.
-- Network policy kinds of other API groups, such as `AdminNetworkPolicy`,
-  `CiliumNetworkPolicy`, and Calico `GlobalNetworkPolicy`, are not read and
-  leave no gap, so an isolation state reflects Kubernetes `NetworkPolicy`
-  resources only
-  ([#45](https://github.com/will-bates11/BoundaryDiff/issues/45)).
+- Network policies of other kinds, such as `AdminNetworkPolicy`,
+  `CiliumNetworkPolicy`, and Calico `GlobalNetworkPolicy`, are coverage gaps
+  and are not evaluated
+  ([#46](https://github.com/will-bates11/BoundaryDiff/issues/46)).
+  The scan reads neither what they isolate nor what they allow, and only the
+  kinds listed under [Policies of other kinds](#policies-of-other-kinds) are
+  recognized.
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,
   for its own service account or another one.
