@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-25
+
 ### Fixed
 
 - A scan no longer fails on a value in the rules of a Role or ClusterRole
