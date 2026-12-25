@@ -20,6 +20,9 @@ public ingress and any added medium-or-higher risk finding.
 - `iam-policy-deny-removed` removes the same action and a `Deny` statement.
   Fewer actions are allowed, but what the `Deny` held back is allowed again,
   so the finding stays medium and blocks.
+- `role-managed-admin` gives a role the AWS managed administrator policy
+  through its own `managed_policy_arns` argument. The role itself is
+  unchanged, and the new attachment is a high finding.
 - `terraform-public` adds a world CIDR to an existing security group.
 - `terraform-directories` opens a security group in `prod` to the world while
   a security group with the same name in `dev` is already open.

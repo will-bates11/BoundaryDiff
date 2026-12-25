@@ -34,12 +34,6 @@ STATEMENT_ELEMENTS = {
     "condition": "Condition",
 }
 PRINCIPAL_ELEMENTS = {"principals": "Principal", "not_principals": "NotPrincipal"}
-# Arguments of aws_iam_role that grant or bound access and are not modeled.
-UNMODELED_ROLE_POLICIES = (
-    "inline_policy",
-    "managed_policy_arns",
-    "permissions_boundary",
-)
 
 
 def _values(value: Any) -> list:
@@ -97,25 +91,16 @@ def data_policy_document(body: Any) -> dict | None:
     return {"Statement": statements}
 
 
-def unmodeled_role_policies(resource: Any) -> dict[str, str]:
-    """Node metadata for what an aws_iam_role grants outside its trust policy.
+def unread_policies_hash(unread: dict[str, Any]) -> str:
+    """A hash of the policies of an aws_iam_role that could not be read.
 
-    The inline policies, managed policy ARNs, and permissions boundary of a
-    role are not modeled. A hash of them makes a change to any of them a
-    change to the role, so that a role is not reported as narrowed while one
-    of them widens it.
+    A managed policy that does not resolve, or inline policies that are
+    generated, add no relationship. The hash makes a change to any of them a
+    change to the role, so that a role is not scored as narrowed while one of
+    them widens it.
     """
-    grants = {
-        argument: resource[argument]
-        for argument in UNMODELED_ROLE_POLICIES
-        if isinstance(resource, dict) and argument in resource
-    }
-    if not grants:
-        return {}
-    encoded = json.dumps(grants, sort_keys=True, ensure_ascii=True, default=str)
-    return {
-        "unmodeled_policies_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    }
+    encoded = json.dumps(unread, sort_keys=True, ensure_ascii=True, default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def read_policy_document(

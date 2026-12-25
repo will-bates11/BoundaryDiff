@@ -107,6 +107,13 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         ) in report
         assert "grants\\_" not in report and "access\\_not\\_widened" not in report
         assert '"Effect": "Deny"' in report
+    if name == "role-managed-admin":
+        assert (
+            "[HIGH score=7] identity:iam\\_role:deploy-&gt;"
+            "boundary:iam\\_policy:AdministratorAccess:crosses\\_boundary: "
+            "IAM role policy attachment"
+        ) in report
+        assert "node modified" not in report
     if name == "cluster-role-narrowed":
         assert (
             "[LOW score=1] boundary:rbac\\_cluster\\_role:reader: "

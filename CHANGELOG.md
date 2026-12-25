@@ -7,6 +7,36 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The policies that an `aws_iam_role` names in its own arguments are modeled
+  like the separate resources
+  ([#34](https://github.com/will-bates11/BoundaryDiff/issues/34)). Each
+  entry of `managed_policy_arns` adds the relationship of an
+  `aws_iam_role_policy_attachment`, and each `inline_policy` block is a
+  policy node like an `aws_iam_role_policy`, with an ID such as
+  `boundary:iam_policy_inline:app:uploads`. A role that is given
+  `AdministratorAccess`, or an inline policy that allows every action, in
+  this way is now a high finding. It was a medium finding on the role in
+  0.9.0 and no finding before that. An inline policy block is scored by the
+  direction of a change like every other IAM policy.
+- The `permissions_boundary` of a role is recorded on its node as written.
+  Adding, removing, or replacing it is a modification of the role, with its
+  head score.
+
+### Changed
+
+- `unmodeled_policies_sha256` is recorded on a role only for what cannot be
+  read: an entry of `managed_policy_arns` that does not resolve, a
+  `managed_policy_arns` value that is not written as a list, and a
+  `dynamic "inline_policy"` block. Each of them is also a coverage gap,
+  `terraform.iam_attachment_unresolved` or `terraform.iam_policy_unresolved`,
+  so a scan that was complete in 0.9.0 can be incomplete now.
+- Artifact compatibility: compared with an artifact from 0.9.0, a role with
+  any of the three arguments is reported once as modified, and its managed
+  and inline policies as added. Write both sides of a comparison with the
+  same version.
+
 ## 0.9.0 - 2026-12-25
 
 ### Added

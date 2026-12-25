@@ -268,54 +268,6 @@ def test_data_source_argument_that_is_not_known_is_kept_on_the_statement(tmp_pat
     ]
 
 
-ROLE = """
-resource "aws_iam_role" "app" {{
-  name = "app"
-  assume_role_policy = jsonencode({{ Statement = [{{ Effect = "Allow", Action = "sts:AssumeRole", Principal = {{ Service = "ec2.amazonaws.com" }} }}] }})
-{arguments}}}
-"""
-ADMIN = '"arn:aws:iam::aws:policy/AdministratorAccess"'
-READ = '"arn:aws:iam::aws:policy/ReadOnlyAccess"'
-
-
-def _role_metadata(tmp_path, arguments):
-    nodes, _ = _nodes(tmp_path, ROLE.format(arguments=arguments))
-    return nodes["identity:iam_role:app"].metadata
-
-
-def test_role_without_other_grants_records_no_hash_of_them(tmp_path):
-    assert "unmodeled_policies_sha256" not in _role_metadata(tmp_path, "")
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        f"  managed_policy_arns = [{READ}]\n",
-        f"  permissions_boundary = {READ}\n",
-        '  inline_policy {\n    name = "x"\n    policy = "{}"\n  }\n',
-    ],
-    ids=["managed policies", "permissions boundary", "inline policy"],
-)
-def test_role_with_grants_that_are_not_modeled_records_a_hash_of_them(
-    tmp_path, arguments
-):
-    metadata = _role_metadata(tmp_path, arguments)
-
-    assert len(metadata["unmodeled_policies_sha256"]) == 64
-
-
-def test_hash_of_other_grants_follows_their_value(tmp_path):
-    read = _role_metadata(tmp_path / "a", f"  managed_policy_arns = [{READ}]\n")
-    again = _role_metadata(tmp_path / "b", f"  managed_policy_arns = [{READ}]\n")
-    admin = _role_metadata(tmp_path / "c", f"  managed_policy_arns = [{ADMIN}]\n")
-    boundary = _role_metadata(tmp_path / "d", f"  permissions_boundary = {READ}\n")
-
-    assert read["unmodeled_policies_sha256"] == again["unmodeled_policies_sha256"]
-    assert read["unmodeled_policies_sha256"] != admin["unmodeled_policies_sha256"]
-    assert read["unmodeled_policies_sha256"] != boundary["unmodeled_policies_sha256"]
-    assert read["policy_sha256"] == admin["policy_sha256"]
-
-
 def test_cli_scan_writes_the_statements(tmp_path):
     source = tmp_path / "in"
     source.mkdir()
@@ -531,13 +483,3 @@ def test_review_shows_a_single_statement_and_one_that_is_not_a_mapping(tmp_path)
     assert '    - Statement: {"Action": "a:b", "Effect": "Allow"}\n' in review
     assert '    - Statement: "&lt;b&gt;text&lt;/b&gt;"\n' in review
     assert "    - Statement: 7\n" in review
-
-
-def test_review_shows_the_hash_of_role_grants_that_are_not_modeled(tmp_path):
-    review = _review(
-        tmp_path,
-        ROLE.format(arguments=f"  managed_policy_arns = [{READ}]\n"),
-        ROLE.format(arguments=f"  managed_policy_arns = [{ADMIN}]\n"),
-    )
-
-    assert review.count("    - unmodeled_policies_sha256: ") == 2

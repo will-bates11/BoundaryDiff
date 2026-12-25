@@ -21,8 +21,9 @@ from boundarydiff.parsers.iam_policy import (
     AWS_MANAGED_ADMIN,
     data_policy_document,
     policy_metadata,
-    unmodeled_role_policies,
+    unread_policies_hash,
 )
+from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.source import source_files, source_names
 from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
 
@@ -147,6 +148,17 @@ def _resolve_policy_node_id(
         ),
     )
     return policy_node_id
+
+
+def _permissions_boundary(resource: Dict[str, Any]) -> Dict[str, Any]:
+    """Node metadata for the permissions boundary of a role, as written.
+
+    A boundary limits what the policies of the role can allow and grants
+    nothing, so it is recorded and not modeled as a relationship. Removing or
+    replacing it is then a change to the role.
+    """
+    boundary = resource.get("permissions_boundary")
+    return {} if boundary is None else {"permissions_boundary": plain(boundary)}
 
 
 def _parse_hcl_object(expression: str) -> Any:
@@ -363,6 +375,7 @@ def _parse_module(
     workload_role_refs: List[Dict[str, Any]] = []
     iam_role_policy_attachments: List[Dict[str, Any]] = []
     iam_inline_policies: List[Dict[str, Any]] = []
+    iam_roles: List[Dict[str, Any]] = []
     iam_profile_role_lookup: Dict[str, Any] = {}
 
     # Policy documents are collected first because a resource can reference
@@ -574,10 +587,18 @@ def _parse_module(
                                         file_path,
                                         resource_name,
                                     ),
-                                    **unmodeled_role_policies(resource),
+                                    **_permissions_boundary(resource),
                                 },
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            iam_roles.append(
+                                {
+                                    "node_id": node_id,
+                                    "resource": resource,
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                }
+                            )
 
                         elif resource_type == "aws_iam_policy":
                             node_id = f"boundary:iam_policy:{qualified(resource_name)}"
@@ -768,26 +789,28 @@ def _parse_module(
             )
         )
 
-    # Process IAM role policy attachments
-    for attachment in iam_role_policy_attachments:
+    def attach_policy(source: Dict[str, Any], policy_ref: Any, role: str = "") -> bool:
+        """Relate a role to a managed policy. False when an end is unresolved.
+
+        role is the node of the role when the role itself names the policy,
+        and is otherwise read from the role argument of the attachment.
+        """
         # A role or policy that is named literally becomes a node only when
         # both ends resolve, so half of an unresolved grant leaves no trace.
         named: Dict[str, Node] = {}
-        role_node_id = _resolve_role_node_id(
-            attachment.get("role"), resource_map, named
+        role_node_id = role or _resolve_role_node_id(
+            source.get("role"), resource_map, named
         )
-        policy_node_id = _resolve_policy_node_id(
-            attachment.get("policy_arn"), resource_map, named
-        )
+        policy_node_id = _resolve_policy_node_id(policy_ref, resource_map, named)
         for end, node_id in (("role", role_node_id), ("policy", policy_node_id)):
             if not node_id:
                 record_gap(
-                    attachment,
+                    source,
                     "terraform.iam_attachment_unresolved",
                     f"IAM policy attachment {end} is unresolved",
                 )
         if not role_node_id or not policy_node_id:
-            continue
+            return False
         for node_id, node in named.items():
             nodes_by_id.setdefault(node_id, node)
 
@@ -797,14 +820,38 @@ def _parse_module(
                 to_node=policy_node_id,
                 type=EdgeType.CROSSES_BOUNDARY,
                 evidence=[
-                    Evidence(
-                        file=attachment["file"],
-                        resource_name=attachment["resource_name"],
-                    )
+                    Evidence(file=source["file"], resource_name=source["resource_name"])
                 ],
                 reason="IAM role policy attachment",
             )
         )
+        return True
+
+    def add_inline_policy(
+        source: Dict[str, Any],
+        role_node_id: str,
+        policy_node_id: str,
+        policy_name: str,
+        metadata: Dict[str, Any],
+        address: str,
+    ) -> None:
+        _add_node(nodes_by_id, policy_node_id, NodeType.BOUNDARY, policy_name, metadata)
+        declarations.append((policy_node_id, source["file"], address))
+        edges.append(
+            Edge(
+                from_node=role_node_id,
+                to_node=policy_node_id,
+                type=EdgeType.CROSSES_BOUNDARY,
+                evidence=[
+                    Evidence(file=source["file"], resource_name=source["resource_name"])
+                ],
+                reason="IAM inline role policy",
+            )
+        )
+
+    # Process IAM role policy attachments
+    for attachment in iam_role_policy_attachments:
+        attach_policy(attachment, attachment.get("policy_arn"))
 
     # Process inline IAM role policies
     for inline_policy in iam_inline_policies:
@@ -819,35 +866,80 @@ def _parse_module(
             )
             continue
 
-        policy_name = inline_policy["policy_name"]
         # The resource label identifies the node. The name argument is unique
         # per role only, so two roles can each have a policy with one name.
         label = inline_policy["resource_name"]
-        policy_node_id = f"boundary:iam_policy_inline:{qualified(label)}"
-        _add_node(
-            nodes_by_id,
-            policy_node_id,
-            NodeType.BOUNDARY,
-            policy_name,
+        add_inline_policy(
+            inline_policy,
+            role_node_id,
+            f"boundary:iam_policy_inline:{qualified(label)}",
+            inline_policy["policy_name"],
             inline_policy["metadata"],
+            f"aws_iam_role_policy.{label}",
         )
-        declarations.append(
-            (policy_node_id, inline_policy["file"], f"aws_iam_role_policy.{label}")
-        )
-        edges.append(
-            Edge(
-                from_node=role_node_id,
-                to_node=policy_node_id,
-                type=EdgeType.CROSSES_BOUNDARY,
-                evidence=[
-                    Evidence(
-                        file=inline_policy["file"],
-                        resource_name=inline_policy["resource_name"],
-                    )
-                ],
-                reason="IAM inline role policy",
+
+    # Process the policies that a role names in its own arguments. They are
+    # modeled like the separate resources above, so that moving a policy
+    # between the two forms changes nothing.
+    for role in iam_roles:
+        resource = role["resource"]
+        label = role["resource_name"]
+        # What adds no relationship because it cannot be read.
+        unread: Dict[str, list] = {}
+
+        managed = resource.get("managed_policy_arns")
+        if managed is not None and not isinstance(managed, list):
+            record_gap(
+                role,
+                "terraform.iam_attachment_unresolved",
+                "IAM role managed_policy_arns cannot be read from source",
             )
-        )
+            unread.setdefault("managed_policy_arns", []).append(managed)
+            managed = []
+        for policy_ref in managed or []:
+            if not attach_policy(role, policy_ref, role["node_id"]):
+                unread.setdefault("managed_policy_arns", []).append(policy_ref)
+
+        for position, block in enumerate(_as_list(resource.get("inline_policy")), 1):
+            if not isinstance(block, dict):
+                raise ValueError(f"{role['file']}: invalid Terraform resource shape")
+            if block.get("policy") is None:
+                # An empty block declares that the role has no inline policy.
+                continue
+            name = block.get("name")
+            literal = isinstance(name, str) and name.strip() and "${" not in name
+            # A name is unique within its role. One that Terraform fills in is
+            # not known, and the block is told apart by its position.
+            suffix = name if literal else f"#{position}"
+            add_inline_policy(
+                role,
+                role["node_id"],
+                f"boundary:iam_policy_inline:{qualified(label)}:{suffix}",
+                name if isinstance(name, str) and name else label,
+                policy_node_metadata(block["policy"], role["file"], label),
+                f"aws_iam_role.{label}",
+            )
+
+        generated = [
+            entry["inline_policy"]
+            for entry in _as_list(resource.get("dynamic"))
+            if isinstance(entry, dict) and "inline_policy" in entry
+        ]
+        if generated:
+            record_gap(
+                role,
+                "terraform.iam_policy_unresolved",
+                "IAM inline policies of the role are generated and cannot be "
+                "read from source",
+            )
+            unread["inline_policy"] = generated
+
+        if unread:
+            # The first declaration of a role that is declared twice is kept,
+            # like the rest of its node.
+            nodes_by_id[role["node_id"]].metadata.setdefault(
+                "unmodeled_policies_sha256", unread_policies_hash(unread)
+            )
 
     deduped_edges = list(
         {(e.from_node, e.to_node, e.type, e.reason): e for e in edges}.values()

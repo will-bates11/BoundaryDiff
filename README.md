@@ -24,6 +24,8 @@ rules may change before 1.0.
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
   - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
     `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`
+  - The `managed_policy_arns`, `inline_policy`, and `permissions_boundary`
+    arguments of `aws_iam_role`
   - `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
   - IAM policy documents written as JSON, `jsonencode`, or an
@@ -249,11 +251,13 @@ established:
   (`terraform.node_id_collision`). One such resource stops the comparison of
   every IAM node in the diff, because an inline role policy cannot be matched
   to the report of it.
-- A role whose `inline_policy` blocks, `managed_policy_arns`, or
-  `permissions_boundary` differ. They are not modeled
-  ([#34](https://github.com/will-bates11/BoundaryDiff/issues/34)). A hash of
-  them is recorded on the role as `unmodeled_policies_sha256`, so a change to
-  any of them is a modification of the role, with its head score.
+- A role whose `permissions_boundary` differs. The boundary is recorded on
+  the role as written, and adding, removing, or replacing it is a
+  modification of the role, with its head score.
+- A role with a managed policy that does not resolve, or with generated
+  inline policies, when they differ. They add no relationship, so a hash of
+  them is recorded on the role as `unmodeled_policies_sha256`. See
+  [Terraform references](#terraform-references).
 - A node from an artifact that does not record statements, which every
   version through 0.8.1 wrote.
 
@@ -578,8 +582,26 @@ incomplete:
 | Code | Reported when |
 | --- | --- |
 | `terraform.workload_role_unresolved` | The role or instance profile of an EC2 instance, Lambda function, or ECS task definition does not resolve. |
-| `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment` does not resolve. Each unresolved end is one gap. |
+| `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment` does not resolve, an entry of `managed_policy_arns` on a role does not resolve, or `managed_policy_arns` is not written as a list. Each unresolved end is one gap. |
 | `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` does not resolve. |
+| `terraform.iam_policy_unresolved` | A policy document is not written out in the scanned source, or the inline policies of a role come from a `dynamic "inline_policy"` block. |
+
+An `aws_iam_role` can name its policies in its own arguments. They are modeled
+like the separate resources, so moving a policy between the two forms changes
+nothing:
+
+- Each entry of `managed_policy_arns` adds the relationship of an
+  `aws_iam_role_policy_attachment`.
+- Each `inline_policy` block is a policy node like an `aws_iam_role_policy`.
+  Its ID is the role and the name of the block, as in
+  `boundary:iam_policy_inline:app:uploads`. A block whose name Terraform
+  fills in is identified by its position among the blocks of the role, as in
+  `boundary:iam_policy_inline:app:#2`, so reordering such blocks is reported
+  as a change to each.
+- `permissions_boundary` is recorded on the role as written. A boundary
+  limits what the policies of a role can allow and grants nothing, so it adds
+  no relationship, and the policies of the role are scored as if it were not
+  there.
 
 Security-group references that do not resolve are reported with the
 `terraform.security_group_*_unresolved` codes.
@@ -682,12 +704,6 @@ Detection:
   is a plain `Allow` with literal values. A change to a `Deny`, a condition,
   or a statement with a reference keeps the head score, even when it narrows
   access.
-- The `inline_policy` blocks, `managed_policy_arns`, and
-  `permissions_boundary` of an `aws_iam_role` are not modeled. An
-  administrator policy that is attached through `managed_policy_arns` adds no
-  relationship and no privilege flag. A change to them is reported as a
-  modified role
-  ([#34](https://github.com/will-bates11/BoundaryDiff/issues/34)).
 - Service exposure is read from annotations without knowing the cluster's
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph

@@ -647,6 +647,26 @@ def test_role_that_gains_other_grants_keeps_the_head_score():
     assert _finding(before, after)["score"] == 4
 
 
+@pytest.mark.parametrize(
+    "before,after",
+    [("a", "b"), ("a", None), (None, "b")],
+    ids=["replaced", "removed", "added"],
+)
+def test_role_whose_permissions_boundary_changes_keeps_the_head_score(before, after):
+    services = ["ec2.amazonaws.com", "lambda.amazonaws.com"]
+    base = {"permissions_boundary": before} if before else {}
+    head = {"permissions_boundary": after} if after else {}
+
+    finding = _finding(
+        _node([_trust({"Service": services})], ROLE, **base),
+        _node([_trust({"Service": services[:1]})], ROLE, **head),
+    )
+
+    assert finding["score"] == 4
+    assert _grant_signals(finding) == ["grants_removed=1"]
+    assert "changed=permissions_boundary" in finding["signals"]
+
+
 def test_role_whose_other_grants_stay_scores_low():
     services = ["ec2.amazonaws.com", "lambda.amazonaws.com"]
     before = _node([_trust({"Service": services})], ROLE, unmodeled_policies_sha256="a")

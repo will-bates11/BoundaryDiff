@@ -53,6 +53,17 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "role-managed-admin": {
+    "added_nodes": ["boundary:iam_policy:AdministratorAccess"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["identity:iam_role:deploy", "boundary:iam_policy:AdministratorAccess", "crosses_boundary"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "terraform-public": {
     "added_nodes": ["endpoint:public"],
     "removed_nodes": [],

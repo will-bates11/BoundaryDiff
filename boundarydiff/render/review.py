@@ -107,7 +107,12 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 + ", ".join(markdown_text(flag) for flag in privileges)
                 + "\n"
             )
-        for key in ("declared_scheme", "policy_sha256", "unmodeled_policies_sha256"):
+        for key in (
+            "declared_scheme",
+            "policy_sha256",
+            "permissions_boundary",
+            "unmodeled_policies_sha256",
+        ):
             if key in item.metadata:
                 file.write(f"{indent}- {key}: {markdown_text(item.metadata[key])}\n")
     for evidence in item.evidence:
