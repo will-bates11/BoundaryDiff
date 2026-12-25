@@ -23,6 +23,9 @@ public ingress and any added medium-or-higher risk finding.
 - `role-managed-admin` gives a role the AWS managed administrator policy
   through its own `managed_policy_arns` argument. The role itself is
   unchanged, and the new attachment is a high finding.
+- `role-managed-full-access` attaches the AWS managed `AmazonS3FullAccess`
+  policy to a role. Its document is not in the scan, and the attachment is
+  a high finding, as it is for a policy that writes `s3:*` out.
 - `workload-privileged-role` adds a Lambda function that runs as a role
   which already has the AWS managed administrator policy. Nothing about
   the role changes, and the new assumption is a critical finding.

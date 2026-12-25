@@ -114,6 +114,14 @@ def test_labeled_drift_cases(tmp_path, name, expected):
             "IAM role policy attachment"
         ) in report
         assert "node modified" not in report
+    if name == "role-managed-full-access":
+        assert (
+            "[HIGH score=7] identity:iam\\_role:reports-&gt;"
+            "boundary:iam\\_policy:AmazonS3FullAccess:crosses\\_boundary: "
+            "IAM role policy attachment\n"
+            "  - Signals: edge\\_type=crosses\\_boundary, "
+            "privilege=service\\_wildcard\n"
+        ) in report
     if name == "workload-privileged-role":
         assert (
             "[CRITICAL score=9] workload:lambda:deploy-&gt;"

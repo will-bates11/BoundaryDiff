@@ -11,10 +11,23 @@ from boundarydiff.parsers.plain import plain
 HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
 DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
 JSONENCODE = re.compile(r"\$\{jsonencode\((.*)\)\}", re.S)
+# The partition is often interpolated from a data source.
+AWS_MANAGED = r"arn:(?:aws[\w-]*|\$\{[^{}]*\}):iam::aws:policy/"
 AWS_MANAGED_ADMIN = re.compile(
-    # The partition is often interpolated from a data source.
-    r"arn:(?:aws[\w-]*|\$\{[^{}]*\}):iam::aws:policy/(?:job-function/)?"
+    AWS_MANAGED + r"(?:job-function/)?"
     r"(AdministratorAccess|PowerUserAccess|IAMFullAccess)"
+)
+# AWS managed policies with a statement that allows every action of a service
+# in SENSITIVE_SERVICES on every resource, without a condition. Their
+# documents are not in the scanned source, so each was read from the AWS
+# managed policy reference. AWS adds and renames managed policies, and one
+# that is not listed carries no flag.
+AWS_MANAGED_SERVICE_WILDCARD = re.compile(
+    AWS_MANAGED + r"(AmazonS3FullAccess|AmazonEC2FullAccess"
+    r"|AmazonDynamoDBFullAccess|AmazonDynamoDBFullAccess_v2|AmazonRDSFullAccess"
+    r"|AWSLambda_FullAccess|AWSLambdaFullAccess|SecretsManagerReadWrite"
+    r"|AmazonSSMFullAccess|AmazonECS_FullAccess|AWSCloudFormationFullAccess"
+    r"|AWSOrganizationsFullAccess)"
 )
 # Data source arguments that merge other documents into this one.
 MERGED_DOCUMENT_ARGUMENTS = (
@@ -55,6 +68,16 @@ SENSITIVE_SERVICES = frozenset(
         "sts",
     }
 )
+
+
+def managed_policy_privileges(arn: str) -> list[str]:
+    """Privilege flags of an AWS managed policy that an ARN names literally."""
+    arn = arn.strip()
+    if AWS_MANAGED_ADMIN.fullmatch(arn):
+        return ["aws_managed_admin"]
+    if AWS_MANAGED_SERVICE_WILDCARD.fullmatch(arn):
+        return ["service_wildcard"]
+    return []
 
 
 def _values(value: Any) -> list:

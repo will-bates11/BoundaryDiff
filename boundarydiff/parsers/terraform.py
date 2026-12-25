@@ -18,8 +18,8 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.iam_policy import (
-    AWS_MANAGED_ADMIN,
     data_policy_document,
+    managed_policy_privileges,
     policy_metadata,
     unread_policies_hash,
 )
@@ -136,16 +136,13 @@ def _resolve_policy_node_id(
     if not policy_name:
         return ""
     policy_node_id = f"boundary:iam_policy:{policy_name}"
+    privileges = managed_policy_privileges(policy_ref)
     _add_node(
         nodes_by_id,
         policy_node_id,
         NodeType.BOUNDARY,
         policy_name,
-        (
-            {"privileges": ["aws_managed_admin"]}
-            if AWS_MANAGED_ADMIN.fullmatch(policy_ref.strip())
-            else None
-        ),
+        {"privileges": privileges} if privileges else None,
     )
     return policy_node_id
 

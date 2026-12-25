@@ -64,6 +64,17 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "role-managed-full-access": {
+    "added_nodes": ["boundary:iam_policy:AmazonS3FullAccess"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["identity:iam_role:reports", "boundary:iam_policy:AmazonS3FullAccess", "crosses_boundary"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "workload-privileged-role": {
     "added_nodes": ["workload:lambda:deploy"],
     "removed_nodes": [],

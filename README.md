@@ -284,7 +284,7 @@ Privilege flags describe what a role or policy grants:
 | `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
 | `iam_escalation` | IAM `iam:*` or `iam:PassRole` allowed on resource `*`. |
-| `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`. |
+| `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`, or an AWS managed policy that allows it. |
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
 | `aws_managed_admin` | The AWS managed `AdministratorAccess`, `PowerUserAccess`, or `IAMFullAccess` policy. |
 
@@ -293,6 +293,18 @@ Privilege flags describe what a role or policy grants:
 and `sts`. A wildcard for another service, such as `logs:*`, a pattern for
 part of a service, such as `s3:Get*`, and a wildcard on named resources are
 not flagged.
+
+An AWS managed policy is attached by ARN, and its document is not in the
+scan, so the ones that carry a flag are known by name. `aws_managed_admin` is
+listed in the table. `service_wildcard` is carried by `AmazonS3FullAccess`,
+`AmazonEC2FullAccess`, `AmazonDynamoDBFullAccess`,
+`AmazonDynamoDBFullAccess_v2`, `AmazonRDSFullAccess`, `AWSLambda_FullAccess`,
+`AWSLambdaFullAccess`, `SecretsManagerReadWrite`, `AmazonSSMFullAccess`,
+`AmazonECS_FullAccess`, `AWSCloudFormationFullAccess`, and
+`AWSOrganizationsFullAccess`. Each has a statement that allows every action
+of one of the services above on every resource, without a condition. The
+names match an ARN of the AWS account in any partition. AWS adds and renames
+managed policies, and one that is not named here carries no flag.
 
 #### Privileges held through another node
 
@@ -768,9 +780,10 @@ Detection:
   ([#22](https://github.com/will-bates11/BoundaryDiff/issues/22)).
 - An aggregated ClusterRole takes no flag from a ClusterRole that exists only
   in the cluster.
-- Of the AWS managed policies, only `AdministratorAccess`, `PowerUserAccess`,
-  and `IAMFullAccess` carry a flag. One such as `AmazonS3FullAccess` does not
-  ([#37](https://github.com/will-bates11/BoundaryDiff/issues/37)).
+- A policy that is attached by ARN without being declared in the scan is
+  known by its name only. Of the AWS managed policies, those named under
+  [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
+  managed policy that is attached this way, carries none, whatever it grants.
 - Only `Deployment` pod templates are modeled as workloads
   ([#17](https://github.com/will-bates11/BoundaryDiff/issues/17)).
 - Public sources and sensitive destinations are still read from names where a

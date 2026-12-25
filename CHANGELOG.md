@@ -19,6 +19,21 @@ and such changes are called out below.
 
 ### Changed
 
+- An AWS managed policy that allows every action of a sensitive service on
+  every resource carries `service_wildcard`
+  ([#37](https://github.com/will-bates11/BoundaryDiff/issues/37)):
+  `AmazonS3FullAccess`, `AmazonEC2FullAccess`, `AmazonDynamoDBFullAccess`,
+  `AmazonDynamoDBFullAccess_v2`, `AmazonRDSFullAccess`,
+  `AWSLambda_FullAccess`, `AWSLambdaFullAccess`, `SecretsManagerReadWrite`,
+  `AmazonSSMFullAccess`, `AmazonECS_FullAccess`,
+  `AWSCloudFormationFullAccess`, and `AWSOrganizationsFullAccess`. Attaching
+  one was scored like attaching a read-only policy. A new attachment moves
+  from 4 to 7, the new policy node from 3 to 6, and a new workload that
+  assumes the role from 6 to 9.
+- Artifact compatibility: compared with an artifact from 0.11.0, such a
+  policy is reported once as modified with
+  `privilege_added=service_wildcard`. Write both sides of a comparison with
+  the same version.
 - `explain` on a diff file alone ends with a note when the scores it computes
   are not the ones recorded in the file. Its error message now starts with
   `Error explaining diff:`, where it started with `Error reading diff file:`.
