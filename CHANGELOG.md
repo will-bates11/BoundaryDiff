@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.17.0 - 2026-12-25
+
 ### Changed
 
 - A Kubernetes workload whose pods mount no service account token has no
