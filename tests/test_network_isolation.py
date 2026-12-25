@@ -183,7 +183,11 @@ def test_removing_the_only_egress_policy_is_a_medium_finding(tmp_path):
     head = _graph(tmp_path / "head")
     finding, _ = _node_finding(base, head)
     assert finding["score"] == 4
-    assert finding["signals"][-1] == "network_isolation_removed=egress"
+    assert finding["signals"] == [
+        "node_type=workload",
+        "network_isolation_removed=egress",
+        "changed=network_isolation",
+    ]
 
 
 def test_removing_default_deny_reports_both_directions(tmp_path):
@@ -210,8 +214,8 @@ def test_gaining_isolation_is_not_an_isolation_finding(tmp_path):
     head = _graph(tmp_path / "head", DB_ONLY_WEB)
     finding, _ = _node_finding(base, head)
     assert finding["score"] == 1
-    assert finding["reason"] == "new node introduced"
-    assert not any("network_isolation" in signal for signal in finding["signals"])
+    assert finding["reason"] == "node modified: network_isolation changed"
+    assert finding["signals"] == ["node_type=workload", "changed=network_isolation"]
 
 
 def test_a_new_unrestricted_workload_is_not_an_isolation_finding(tmp_path):

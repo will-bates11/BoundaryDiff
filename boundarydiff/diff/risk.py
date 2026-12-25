@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from dataclasses import asdict
 from typing import Any, Dict, Iterable, List, Tuple
 
@@ -226,17 +227,40 @@ def lost_isolation(previous: Node | None, node: Node) -> List[Tuple[str, str]]:
     ]
 
 
+def changed_parts(previous: Node, node: Node) -> List[str]:
+    """What differs between the two sides of a modified node."""
+    parts = [
+        part
+        for part in ("type", "name")
+        if getattr(previous, part) != getattr(node, part)
+    ]
+    before = previous.metadata or {}
+    after = node.metadata or {}
+    parts.extend(
+        sorted(
+            str(key) for key in {*before, *after} if before.get(key) != after.get(key)
+        )
+    )
+    return parts
+
+
 def score_node(
     node: Node,
     exposure_states: set[ExposureState] | None = None,
     previous: Node | None = None,
 ) -> Tuple[int, List[str]]:
+    """Score the head state of a node that is new or, with previous, modified.
+
+    A modified node scores like a new one, so editing a resource cannot pass
+    a gate that adding it would not. The signals say what the change did.
+    """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
+    state = "new" if previous is None else "modified"
 
     if node.type == NodeType.ENDPOINT:
         score = 3
-        signals.append("new_endpoint")
+        signals.append(f"{state}_endpoint")
         public_endpoint = (
             ExposureState.PUBLIC in exposure_states
             if exposure_states
@@ -248,20 +272,28 @@ def score_node(
             signals.append("public_endpoint")
     elif node.type == NodeType.IDENTITY:
         score = 4
-        signals.append("new_identity")
+        signals.append(f"{state}_identity")
     elif node.type == NodeType.BOUNDARY:
         score = 3
-        signals.append("new_boundary")
+        signals.append(f"{state}_boundary")
 
     if node.type in (NodeType.BOUNDARY, NodeType.IDENTITY):
         privileges = node_privileges(node.id, node)
         if privileges:
             score += PRIVILEGE_SCORE
             signals.extend(f"privilege={flag}" for flag in privileges)
+        if previous is not None:
+            held = node_privileges(previous.id, previous)
+            signals.extend(
+                f"privilege_added={flag}" for flag in privileges if flag not in held
+            )
 
     for direction, _ in lost_isolation(previous, node):
         score += ISOLATION_LOSS_SCORE[direction]
         signals.append(f"network_isolation_removed={direction}")
+
+    if previous is not None:
+        signals.extend(f"changed={part}" for part in changed_parts(previous, node))
 
     return min(score, 10), signals
 
@@ -289,12 +321,21 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     previous_nodes = {node.id: node for node in diff.removed_nodes}
     findings: List[Dict[str, Any]] = []
 
+    # A relationship is modified when exactly one relationship of its type
+    # between the same nodes is on each side. Anything else cannot be paired.
+    def pair(edge: Edge) -> Tuple[str, str, EdgeType]:
+        return edge.from_node, edge.to_node, edge.type
+
+    removed_pairs = Counter(map(pair, diff.removed_edges))
+    added_pairs = Counter(map(pair, diff.added_edges))
+
     for edge in diff.added_edges:
         score, signals = score_edge(edge, node_lookup)
+        modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
         findings.append(
             {
                 "kind": "edge",
-                "change": "added",
+                "change": "modified" if modified else "added",
                 "id": f"{edge.from_node}->{edge.to_node}:{edge.type.value}",
                 "from_node": edge.from_node,
                 "to_node": edge.to_node,
@@ -312,23 +353,27 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         previous = previous_nodes.get(node.id)
         score, signals = score_node(node, exposure_by_node.get(node.id), previous)
         lost = lost_isolation(previous, node)
+        if lost:
+            reason = "NetworkPolicy isolation removed: " + ", ".join(
+                f"{direction} is now {state}" for direction, state in lost
+            )
+        elif previous is not None:
+            parts = changed_parts(previous, node)
+            reason = "node modified" + (
+                f": {', '.join(parts)} changed" if parts else ""
+            )
+        else:
+            reason = "new node introduced"
         findings.append(
             {
                 "kind": "node",
-                "change": "added",
+                "change": "added" if previous is None else "modified",
                 "id": node.id,
                 "node_type": node.type.value,
                 "score": score,
                 "severity": severity_from_score(score),
                 "signals": signals,
-                "reason": (
-                    "NetworkPolicy isolation removed: "
-                    + ", ".join(
-                        f"{direction} is now {state}" for direction, state in lost
-                    )
-                    if lost
-                    else "new node introduced"
-                ),
+                "reason": reason,
             }
         )
 
