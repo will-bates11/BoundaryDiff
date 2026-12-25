@@ -8,6 +8,7 @@ from typing import TextIO
 from boundarydiff.diff.diff import Diff
 from boundarydiff.model.boundary import Edge, Node
 from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.render.files import output_file
 
 
 def markdown_text(value) -> str:
@@ -152,7 +153,7 @@ def write_review(
     violations: list[dict] | None = None,
     notices: list[dict] | None = None,
 ) -> None:
-    with path.open("w", encoding="utf-8") as file:
+    with output_file(path) as file:
         file.write(
             "# Boundary Diff\n\n"
             if violations is None

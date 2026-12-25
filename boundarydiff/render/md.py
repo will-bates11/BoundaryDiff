@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from boundarydiff.model.boundary import BoundaryGraph
+from boundarydiff.render.files import output_file
 from boundarydiff.render.review import markdown_text
 
 
@@ -16,6 +17,5 @@ def render_md(graph: BoundaryGraph, out_dir: str):
         f"({edge.type.value})"
         for edge in graph.edges
     )
-    (Path(out_dir) / "boundaries.md").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8"
-    )
+    with output_file(Path(out_dir) / "boundaries.md") as file:
+        file.write("\n".join(lines) + "\n")

@@ -4,6 +4,7 @@ from pathlib import Path
 import pydot
 
 from boundarydiff.model.boundary import BoundaryGraph
+from boundarydiff.render.files import output_file
 
 
 def render_dot(graph: BoundaryGraph, out_dir: str):
@@ -24,4 +25,5 @@ def render_dot(graph: BoundaryGraph, out_dir: str):
                 label=edge.type.value,
             )
         )
-    (Path(out_dir) / "boundaries.dot").write_text(dot.to_string(), encoding="utf-8")
+    with output_file(Path(out_dir) / "boundaries.dot") as file:
+        file.write(dot.to_string())

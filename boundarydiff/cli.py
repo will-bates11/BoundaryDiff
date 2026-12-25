@@ -21,6 +21,7 @@ from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 from boundarydiff.policy.opa import check_policy_opa
 from boundarydiff.policy.policy import check_policy
 from boundarydiff.render.dot import render_dot
+from boundarydiff.render.files import output_file
 from boundarydiff.render.html import render_html
 from boundarydiff.render.json import (
     coverage_to_dict,
@@ -374,7 +375,7 @@ def _write_diff_output(
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     diff_data = _diff_payload(diff_result, risk_report)
 
-    with open(Path(out_dir) / "diff.json", "w", encoding="utf-8") as file_obj:
+    with output_file(Path(out_dir) / "diff.json") as file_obj:
         json.dump(diff_data, file_obj, indent=2, sort_keys=True)
 
     write_review(Path(out_dir) / "diff.md", diff_result, risk_report)

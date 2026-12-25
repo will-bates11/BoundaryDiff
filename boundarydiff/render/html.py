@@ -2,6 +2,7 @@ from html import escape
 from pathlib import Path
 
 from boundarydiff.model.boundary import BoundaryGraph
+from boundarydiff.render.files import output_file
 
 
 def render_html(graph: BoundaryGraph, output_dir: str):
@@ -59,6 +60,5 @@ def render_html(graph: BoundaryGraph, output_dir: str):
             lines.append(f"<li>{escape(item.file)} {escape(item.resource_name)}</li>")
         lines.append("</ul></details></li>")
     lines.append("</ul></body></html>")
-    (Path(output_dir) / "boundaries.html").write_text(
-        "\n".join(lines), encoding="utf-8"
-    )
+    with output_file(Path(output_dir) / "boundaries.html") as file:
+        file.write("\n".join(lines))
