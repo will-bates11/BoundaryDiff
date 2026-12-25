@@ -93,6 +93,21 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         ) in report
         assert "grants\\_removed=1, access\\_not\\_widened" in report
         assert "Passed." in report
+    if name == "cluster-role-narrowed":
+        assert (
+            "[LOW score=1] boundary:rbac\\_cluster\\_role:reader: "
+            "node modified: rules changed, 1 grant removed"
+        ) in report
+        assert "helm.sh/chart" not in report
+    if name == "cluster-role-aggregated":
+        assert (
+            "[MEDIUM score=3] boundary:rbac\\_cluster\\_role:reader: "
+            "node modified: aggregation\\_labels, rules changed, 1 grant removed"
+        ) in report
+        assert (
+            "- Aggregation labels: rbac.authorization.k8s.io/aggregate-to-admin=true"
+        ) in report
+        assert "access\\_not\\_widened" not in report
     if name == "workload-renamed":
         assert (
             "[HIGH score=7] workload:prod:db2: NetworkPolicy isolation not "

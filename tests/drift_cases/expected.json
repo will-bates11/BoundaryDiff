@@ -17,6 +17,24 @@
     "exit": 0,
     "decision": "No policy violations"
   },
+  "cluster-role-narrowed": {
+    "added_nodes": ["boundary:rbac_cluster_role:reader"],
+    "removed_nodes": ["boundary:rbac_cluster_role:reader"],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
+  "cluster-role-aggregated": {
+    "added_nodes": ["boundary:rbac_cluster_role:reader"],
+    "removed_nodes": ["boundary:rbac_cluster_role:reader"],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "terraform-public": {
     "added_nodes": ["endpoint:public"],
     "removed_nodes": [],

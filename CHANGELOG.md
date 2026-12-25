@@ -7,6 +7,32 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A ClusterRole node records what decides aggregation. `aggregation_rule`
+  holds its `aggregationRule` as written, and `aggregation_labels` holds its
+  labels whose key starts with `rbac.authorization.k8s.io/aggregate-to-` or
+  is named by a selector of an `aggregationRule` in the same scan. A change to
+  either is a modified node, so adding a ClusterRole to an aggregated role
+  through a label, or changing what an aggregating role selects, is a medium
+  finding where it was not reported. Other labels, such as a chart version,
+  are not recorded.
+- The diff review shows the aggregation labels and the aggregation rule of a
+  ClusterRole on each side.
+
+### Changed
+
+- A modified ClusterRole is scored by the direction of the change, like a
+  namespaced Role. One whose change adds no grant scores 1 with the signal
+  `access_not_widened`, where it scored at least 3. The head score is kept
+  when either side has an `aggregationRule`, when the aggregation labels
+  change together with the rules, and when a scan found the ClusterRole
+  declared more than once.
+- Every declared ClusterRole node gains `aggregation_labels`. Compared with an
+  artifact of an earlier version, each one is reported once as
+  `node modified: aggregation_labels changed`, and none is scored by
+  direction. Regenerate both sides of a comparison with the same version.
+
 ## 0.7.0 - 2026-12-25
 
 ### Changed

@@ -9,6 +9,12 @@ public ingress and any added medium-or-higher risk finding.
 - `rbac-expanded` adds one verb to the same namespaced Kubernetes Role.
 - `rbac-narrowed` removes that verb again. No grant is added, so the finding
   is low and the change passes.
+- `cluster-role-narrowed` removes a verb from a ClusterRole while its chart
+  label changes. The label does not decide aggregation, so the finding is low
+  and the change passes.
+- `cluster-role-aggregated` removes the same verb and adds the
+  `aggregate-to-admin` label. The rules shrink, but the label adds them to the
+  built-in `admin` role, so the finding stays medium and blocks.
 - `terraform-public` adds a world CIDR to an existing security group.
 - `terraform-directories` opens a security group in `prod` to the world while
   a security group with the same name in `dev` is already open.
