@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-25
+
 ### Changed
 
 - A Terraform role or policy reference that is an expression is a coverage gap
