@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.18.0 - 2026-12-25
+
 ### Changed
 
 - A network policy of a kind the scan does not evaluate is a
