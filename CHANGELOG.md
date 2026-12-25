@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.19.0 - 2026-12-25
+
 ### Added
 
 - Gateway API routes are read like Ingress rules

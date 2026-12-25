@@ -6,7 +6,7 @@ Trust Boundary Extraction + Drift Detector
 
 BoundaryDiff infers trust boundaries from code/config, writes a versioned boundary graph, and diffs two snapshots to detect trust-boundary drift.
 
-BoundaryDiff is alpha software (0.18.0). The CLI, artifact formats, and policy
+BoundaryDiff is alpha software (0.19.0). The CLI, artifact formats, and policy
 rules may change before 1.0.
 
 ## Current Scope
