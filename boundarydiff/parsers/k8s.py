@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse
 
 import yaml
@@ -20,19 +20,29 @@ from boundarydiff.parsers.network_policy import Workload, network_policy_graph
 from boundarydiff.parsers.source import source_file, source_files
 
 
-def _service_name_candidates(value: str) -> List[str]:
+def _service_candidates(value: str, namespace: str) -> List[Tuple[str, str]]:
+    """Return (Service name, namespace) pairs an env value may refer to."""
     value = (value or "").strip()
     if not value:
         return []
 
-    candidates = [value]
+    candidates = [(value, namespace)]
 
-    # Support env values like "http://backend-svc" and "backend-svc.default.svc.cluster.local".
-    parse_value = value if "://" in value else f"//{value}"
-    host = urlparse(parse_value).hostname
+    # Support env values like "http://backend-svc" and
+    # "backend-svc.other.svc.cluster.local". Most env values are not URLs, and
+    # urlparse rejects some of them (for example a JSON array), so a value that
+    # does not parse simply names no Service.
+    try:
+        host = urlparse(value if "://" in value else f"//{value}").hostname
+    except ValueError:
+        host = None
     if host:
-        candidates.append(host)
-        candidates.append(host.split(".")[0])
+        labels = host.split(".")
+        if len(labels) == 1:
+            candidates.append((host, namespace))
+        elif len(labels) == 2 or labels[2] == "svc":
+            # Cluster DNS puts the namespace second: <service>.<namespace>[.svc...].
+            candidates.append((labels[0], labels[1]))
 
     return list(dict.fromkeys(candidates))
 
@@ -54,6 +64,21 @@ def _add_node(
 
 
 def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> BoundaryGraph:
+    # The relationship pass reports the manifest it was reading when a resource
+    # has an unexpected shape, so the failure names a file instead of surfacing
+    # a Python attribute or type error.
+    current_file = [""]
+    try:
+        return _parse_k8s_manifests(path, rendered_by, current_file)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"{current_file[0]}: invalid Kubernetes resource shape"
+        ) from exc
+
+
+def _parse_k8s_manifests(
+    path: str, rendered_by: str | None, current_file: List[str]
+) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
     inputs: set[str] = set()
@@ -291,10 +316,11 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
     # Pass 2: Process Edges
     # 2a. Ingresses
     for ingress in ingresses:
+        current_file[0] = ingress["file"]
         doc = ingress["doc"]
         namespace = ingress["namespace"]
         spec = doc.get("spec", {})
-        rules = spec.get("rules", [])
+        rules = spec.get("rules") or []
         annotations = doc.get("metadata", {}).get("annotations") or {}
         ingress_class = spec.get("ingressClassName") or annotations.get(
             "kubernetes.io/ingress.class", "unspecified"
@@ -367,7 +393,7 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
                 host,
                 evidence=Evidence(file=ingress["file"], resource_name=ingress["name"]),
             )
-            for path_rule in rule.get("http", {}).get("paths", []):
+            for path_rule in (rule.get("http") or {}).get("paths") or []:
                 backend = path_rule.get("backend", {}).get("service", {})
                 service_name = backend.get("name", "")
                 service_port = backend.get("port", {})
@@ -413,12 +439,11 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
 
     # 2b. Deployments
     for deployment in deployments:
+        current_file[0] = deployment["file"]
         doc = deployment["doc"]
         containers = (
-            doc.get("spec", {})
-            .get("template", {})
-            .get("spec", {})
-            .get("containers", [])
+            doc.get("spec", {}).get("template", {}).get("spec", {}).get("containers")
+            or []
         )
 
         # Workload assumes service account identity
@@ -446,13 +471,15 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
 
         # Implicit app-to-app calls inferred from env vars
         for container in containers:
-            for env in container.get("env", []):
+            for env in container.get("env") or []:
                 value = env.get("value", "")
                 if not isinstance(value, str) or not value:
                     continue
 
-                for candidate in _service_name_candidates(value):
-                    target_id = find_service_node(candidate, deployment["namespace"])
+                for candidate, candidate_namespace in _service_candidates(
+                    value, deployment["namespace"]
+                ):
+                    target_id = find_service_node(candidate, candidate_namespace)
                     if target_id and target_id != deployment["id"]:
                         edges.append(
                             Edge(
@@ -475,6 +502,7 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
 
     # 2c. NetworkPolicies
     for policy in policies:
+        current_file[0] = policy["file"]
         try:
             graph = network_policy_graph(policy, workloads, namespaces)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -489,13 +517,14 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
 
     # 2d. RBAC bindings
     for binding in role_bindings:
+        current_file[0] = binding["file"]
         doc = binding["doc"]
         namespace = binding["namespace"]
-        role_node_id = role_ref_to_node_id(namespace, doc.get("roleRef", {}))
+        role_node_id = role_ref_to_node_id(namespace, doc.get("roleRef") or {})
         if not role_node_id:
             continue
 
-        for subject in doc.get("subjects", []):
+        for subject in doc.get("subjects") or []:
             subject_kind = subject.get("kind", "")
             subject_name = subject.get("name", "")
             subject_namespace = subject.get("namespace") or namespace
@@ -525,12 +554,13 @@ def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> Boundar
             )
 
     for binding in cluster_role_bindings:
+        current_file[0] = binding["file"]
         doc = binding["doc"]
-        role_node_id = role_ref_to_node_id("cluster", doc.get("roleRef", {}))
+        role_node_id = role_ref_to_node_id("cluster", doc.get("roleRef") or {})
         if not role_node_id:
             continue
 
-        for subject in doc.get("subjects", []):
+        for subject in doc.get("subjects") or []:
             subject_kind = subject.get("kind", "")
             subject_name = subject.get("name", "")
             subject_namespace = subject.get("namespace") or "default"
