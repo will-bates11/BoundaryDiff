@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from boundarydiff.parsers.plain import plain
+
 HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
 DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
 JSONENCODE = re.compile(r"\$\{jsonencode\((.*)\)\}", re.S)
@@ -22,6 +24,22 @@ MERGED_DOCUMENT_ARGUMENTS = (
     "override_json",
     "dynamic",
 )
+# Statement arguments of the data source and the elements they render as.
+STATEMENT_ELEMENTS = {
+    "sid": "Sid",
+    "actions": "Action",
+    "not_actions": "NotAction",
+    "resources": "Resource",
+    "not_resources": "NotResource",
+    "condition": "Condition",
+}
+PRINCIPAL_ELEMENTS = {"principals": "Principal", "not_principals": "NotPrincipal"}
+# Arguments of aws_iam_role that grant or bound access and are not modeled.
+UNMODELED_ROLE_POLICIES = (
+    "inline_policy",
+    "managed_policy_arns",
+    "permissions_boundary",
+)
 
 
 def _values(value: Any) -> list:
@@ -34,8 +52,27 @@ def _literal(value: Any) -> bool:
     return not (isinstance(value, str) and "${" in value)
 
 
+def _data_principals(blocks: Any) -> dict | str | None:
+    """The principals blocks of a statement as a Principal element."""
+    principals: dict[str, list] = {}
+    for block in _values(blocks):
+        if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+            return None
+        principals.setdefault(block["type"], []).extend(
+            _values(block.get("identifiers"))
+        )
+    # The provider renders this one as the bare star that means everyone.
+    return "*" if principals == {"*": ["*"]} else principals
+
+
 def data_policy_document(body: Any) -> dict | None:
-    """Convert an aws_iam_policy_document data source to its JSON shape."""
+    """Convert an aws_iam_policy_document data source to its JSON shape.
+
+    Every argument of a statement is carried over, because the statements are
+    recorded and compared: dropping one, such as not_resources, would make a
+    statement look like a narrower grant than it is. An argument that is not
+    known is kept under its own name, which no comparison reads as a grant.
+    """
     if not isinstance(body, dict) or any(
         key in body for key in MERGED_DOCUMENT_ARGUMENTS
     ):
@@ -44,25 +81,41 @@ def data_policy_document(body: Any) -> dict | None:
     for block in _values(body.get("statement")):
         if not isinstance(block, dict) or "dynamic" in block:
             return None
-        statement = {
-            "Effect": block.get("effect", "Allow"),
-            "Action": block.get("actions"),
-            "Resource": block.get("resources"),
-        }
-        if "not_actions" in block:
-            statement["NotAction"] = block["not_actions"]
-        principals = [
-            identifier
-            for principal in _values(block.get("principals"))
-            if isinstance(principal, dict)
-            for identifier in _values(principal.get("identifiers"))
-        ]
-        if principals:
-            statement["Principal"] = principals
-        if block.get("condition"):
-            statement["Condition"] = block["condition"]
+        statement = {"Effect": block.get("effect", "Allow")}
+        for argument, value in block.items():
+            if argument == "effect":
+                continue
+            if argument in PRINCIPAL_ELEMENTS:
+                value = _data_principals(value)
+                if value is None:
+                    return None
+            element = PRINCIPAL_ELEMENTS.get(argument) or STATEMENT_ELEMENTS.get(
+                argument, argument
+            )
+            statement[element] = value
         statements.append(statement)
     return {"Statement": statements}
+
+
+def unmodeled_role_policies(resource: Any) -> dict[str, str]:
+    """Node metadata for what an aws_iam_role grants outside its trust policy.
+
+    The inline policies, managed policy ARNs, and permissions boundary of a
+    role are not modeled. A hash of them makes a change to any of them a
+    change to the role, so that a role is not reported as narrowed while one
+    of them widens it.
+    """
+    grants = {
+        argument: resource[argument]
+        for argument in UNMODELED_ROLE_POLICIES
+        if isinstance(resource, dict) and argument in resource
+    }
+    if not grants:
+        return {}
+    encoded = json.dumps(grants, sort_keys=True, ensure_ascii=True, default=str)
+    return {
+        "unmodeled_policies_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    }
 
 
 def read_policy_document(
@@ -158,7 +211,16 @@ def policy_metadata(
     }
     if document is None:
         return metadata, False
+    recorded = True
+    if "Statement" in document:
+        try:
+            # As written, references included. Whether two records can be
+            # compared is decided when they are, in diff.iam_grants.
+            metadata["policy_statements"] = plain(document["Statement"])
+        except ValueError:
+            # The privilege flags below are still read from the document.
+            recorded = False
     privileges, evaluated = policy_privileges(document)
     if privileges:
         metadata["privileges"] = privileges
-    return metadata, evaluated
+    return metadata, evaluated and recorded

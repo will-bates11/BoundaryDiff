@@ -18,6 +18,47 @@ and such changes are called out below.
   each ClusterRole node as `aggregation_label_keys`, and two scans that were
   given different keys report every declared ClusterRole as modified. Without
   the option, artifacts and scores are unchanged.
+- A scan records the statements of an IAM policy document on its node as
+  `policy_statements`, as written: for `aws_iam_policy`, for
+  `aws_iam_role_policy`, and for the trust policy of `aws_iam_role`. Account
+  IDs and ARNs that are written in the Terraform source therefore appear in
+  `boundaries.json`, `diff.json`, and `diff.md`. `diff.md` prints each
+  statement before and after a change.
+- An `aws_iam_role` with `inline_policy` blocks, `managed_policy_arns`, or a
+  `permissions_boundary` records a hash of them as
+  `unmodeled_policies_sha256`. Those arguments are still not modeled
+  ([#34](https://github.com/will-bates11/BoundaryDiff/issues/34)), and a
+  change to them is now reported as a modified role. It was not reported
+  before.
+
+### Changed
+
+- A modified IAM policy, inline role policy, or IAM role is scored by the
+  direction of the change, like a Role. Each plain `Allow` statement is read
+  as its grants, with `*` and `?` matched in the name of an action and in
+  each part of an ARN. When no grant is added, no privilege flag is gained,
+  and nothing but the document differs, the node scores 1 and carries
+  `access_not_widened`, so removing an action from a policy no longer blocks
+  a gate on medium findings. The head score is kept when a grant is added,
+  when a `Deny` or a statement with a `Condition`, `NotAction`,
+  `NotResource`, or `NotPrincipal` differs, when a value in the statements is
+  a reference, and when an IAM resource is declared more than once
+  ([#30](https://github.com/will-bates11/BoundaryDiff/issues/30)).
+- Artifact compatibility: every IAM node whose document is read gains
+  `policy_statements`. Compared with an artifact from 0.8.1 or earlier, each
+  such node is reported once as modified with its head score, and none is
+  scored by direction. Write both sides of a comparison with the same
+  version.
+
+### Fixed
+
+- A statement of an `aws_iam_policy_document` data source keeps its
+  `not_resources`, `not_principals`, and `sid`, and the type of each
+  principal. They were dropped when the document was read, so a change to
+  only one of them left `policy_sha256` as it was and was not reported. The
+  `policy_sha256` of a document with a `sid`, `principals`, `not_principals`,
+  or `not_resources`, or with a statement that has no `actions` or no
+  `resources`, changes once.
 
 ## 0.8.1 - 2026-12-25
 

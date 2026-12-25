@@ -21,6 +21,7 @@ from boundarydiff.parsers.iam_policy import (
     AWS_MANAGED_ADMIN,
     data_policy_document,
     policy_metadata,
+    unmodeled_role_policies,
 )
 from boundarydiff.parsers.source import source_files, source_names
 from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
@@ -567,11 +568,14 @@ def _parse_module(
                                 node_id,
                                 NodeType.IDENTITY,
                                 resource_name,
-                                policy_node_metadata(
-                                    resource.get("assume_role_policy"),
-                                    file_path,
-                                    resource_name,
-                                ),
+                                {
+                                    **policy_node_metadata(
+                                        resource.get("assume_role_policy"),
+                                        file_path,
+                                        resource_name,
+                                    ),
+                                    **unmodeled_role_policies(resource),
+                                },
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
 

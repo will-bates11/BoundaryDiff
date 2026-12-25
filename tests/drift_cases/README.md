@@ -15,6 +15,11 @@ public ingress and any added medium-or-higher risk finding.
 - `cluster-role-aggregated` removes the same verb and adds the
   `aggregate-to-admin` label. The rules shrink, but the label adds them to the
   built-in `admin` role, so the finding stays medium and blocks.
+- `iam-policy-narrowed` removes `s3:PutObject` from an IAM policy. No grant
+  is added, so the finding is low and the change passes.
+- `iam-policy-deny-removed` removes the same action and a `Deny` statement.
+  Fewer actions are allowed, but what the `Deny` held back is allowed again,
+  so the finding stays medium and blocks.
 - `terraform-public` adds a world CIDR to an existing security group.
 - `terraform-directories` opens a security group in `prod` to the world while
   a security group with the same name in `dev` is already open.

@@ -27,7 +27,8 @@ rules may change before 1.0.
   - `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
   - IAM policy documents written as JSON, `jsonencode`, or an
-    `aws_iam_policy_document` data source, classified for broad grants
+    `aws_iam_policy_document` data source, classified for broad grants and
+    recorded statement by statement
   - Detects security-group ingress/egress to other security groups and public CIDRs (`0.0.0.0/0`, `::/0`)
 - Output formats
   - `boundaries.json`, `boundaries.dot`, `boundaries.md`, `boundaries.html`
@@ -200,8 +201,65 @@ The head score is kept whenever the direction is not established:
   which every version before 0.8.0 wrote.
 - A pattern other than the plain `*`, such as `pods/*` or `/healthz/*`, covers
   only an identical pattern. Verbs and resources are compared as written.
-- An IAM role or policy, and every other node; see
-  [Known limitations](#known-limitations).
+- Every node that is not a Role, a ClusterRole, or one of the IAM nodes
+  below; see [Known limitations](#known-limitations).
+
+A modified IAM policy, inline role policy, or IAM role is compared in the same
+way. The scan records the statements of the policy document on the node as
+`policy_statements`, as they are written. For a role they are the statements
+of its trust policy, so the comparison is of who can assume the role.
+
+- A statement with the effect `Allow` and nothing but `Action`, `Resource`,
+  `Principal`, and `Sid` is read as its grants: every combination of
+  principal, action, and resource. A grant is added when the base neither
+  writes it nor covers it with a pattern. `*` and `?` are matched in the name
+  of an action and in each part of an ARN, so `s3:*` covers `s3:GetObject`
+  and `arn:aws:s3:::app/*` covers `arn:aws:s3:::app/logs/*`. The action `*`
+  and the resource `*` cover everything. Actions are compared without regard
+  to case, resources and principals as written.
+- A pattern covers another value only where its meaning is not in doubt. A
+  wildcard in the service prefix of an action, as in `s*:GetObject`, and an
+  ARN with fewer than six parts, as in `arn:aws:s3:*`, cover only themselves.
+- A principal is covered by the same principal, and an AWS principal by `"*"`
+  and by `{"AWS": "*"}`. An account does not cover a role in it, and `"*"` is
+  not taken to cover a service or a federated principal.
+- When no grant is added, no privilege flag is gained, and nothing but the
+  document differs, the node scores 1 in place of its head score and carries
+  `access_not_widened`, as in
+  `node modified: policy_sha256, policy_statements changed, 1 grant removed`.
+  A document that is rewritten and grants the same scores 1 too.
+- Any added grant keeps the head score.
+
+For these nodes the head score is kept whenever the direction is not
+established:
+
+- Every other statement has to be the same on both sides: a `Deny`, and a
+  statement with a `Condition`, `NotAction`, `NotResource`, or
+  `NotPrincipal`. Removing a `Deny` or loosening a condition widens access,
+  and neither is measured, so a change to any such statement keeps the head
+  score whatever the rest of the change does.
+- A value in the statements that Terraform fills in, such as a reference to a
+  variable or to another resource, even when the same reference is on both
+  sides, because what it refers to can change. A policy variable such as
+  `${aws:username}` counts as one.
+- A document that cannot be read, for example one that is passed in as a
+  variable, which records no statements, and more than 10,000 grants on one
+  side.
+- An IAM resource that either scan found declared more than once
+  (`terraform.node_id_collision`). One such resource stops the comparison of
+  every IAM node in the diff, because an inline role policy cannot be matched
+  to the report of it.
+- A role whose `inline_policy` blocks, `managed_policy_arns`, or
+  `permissions_boundary` differ. They are not modeled
+  ([#34](https://github.com/will-bates11/BoundaryDiff/issues/34)). A hash of
+  them is recorded on the role as `unmodeled_policies_sha256`, so a change to
+  any of them is a modification of the role, with its head score.
+- A node from an artifact that does not record statements, which every
+  version through 0.8.1 wrote.
+
+The statements are copied from the Terraform source. Account IDs and ARNs that
+are written there appear in `boundaries.json` and, for a modified node, in
+`diff.json` and `diff.md`. Terraform plan mode does not model IAM.
 
 Privilege flags describe what a role or policy grants:
 
@@ -617,11 +675,19 @@ Detection:
   rejected as invalid, and a timestamp in recorded rules is spelled in ISO
   form with an offset, not as written
   ([#33](https://github.com/will-bates11/BoundaryDiff/issues/33)).
-- Only a Role or ClusterRole is scored by whether a change widens or narrows
-  what it grants. Removing an action from an IAM policy is a medium finding
-  like adding one
-  ([#30](https://github.com/will-bates11/BoundaryDiff/issues/30)), and so is
-  narrowing any other modified node.
+- Only a Role, a ClusterRole, and an IAM role or policy are scored by whether
+  a change widens or narrows what they grant. Narrowing any other modified
+  node, such as closing a security group, is scored like widening it.
+- An IAM change is scored as a narrowing only when every statement it touches
+  is a plain `Allow` with literal values. A change to a `Deny`, a condition,
+  or a statement with a reference keeps the head score, even when it narrows
+  access.
+- The `inline_policy` blocks, `managed_policy_arns`, and
+  `permissions_boundary` of an `aws_iam_role` are not modeled. An
+  administrator policy that is attached through `managed_policy_arns` adds no
+  relationship and no privilege flag. A change to them is reported as a
+  modified role
+  ([#34](https://github.com/will-bates11/BoundaryDiff/issues/34)).
 - Service exposure is read from annotations without knowing the cluster's
   provider, so an internal annotation of another provider is accepted, and an
   internal load balancer adds nothing to the graph

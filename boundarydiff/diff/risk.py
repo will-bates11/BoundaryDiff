@@ -4,6 +4,7 @@ from dataclasses import asdict
 from typing import Any, Dict, Iterable, List, Tuple
 
 from boundarydiff.diff.diff import Diff
+from boundarydiff.diff.iam_grants import grant_changes as policy_changes
 from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
     BoundaryGraph,
@@ -75,6 +76,19 @@ BROAD_SUBJECTS = {
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 ROLE_PREFIX = "boundary:rbac_role:"
 NODE_ID_COLLISION = "k8s.node_id_collision"
+IAM_NODE_PREFIXES = (
+    "boundary:iam_policy:",
+    "boundary:iam_policy_inline:",
+    "identity:iam_role:",
+)
+TERRAFORM_COLLISION = "terraform.node_id_collision"
+# The parts of a modified node that its grant counts account for. Anything
+# else that differs is a change the counts say nothing about.
+ROLE_PARTS = frozenset({"rules"})
+# The hash is of the document the statements were read from, and the
+# privilege flags are a second reading of it. A flag that is gained keeps the
+# head score in score_node.
+POLICY_PARTS = frozenset({"policy_sha256", "policy_statements", "privileges"})
 # Score of a modified Role or ClusterRole whose change adds no grant.
 NOT_WIDENED_SCORE = 1
 
@@ -350,6 +364,51 @@ def merged_roles(diff: Diff) -> set[str]:
     return merged
 
 
+def policy_grant_changes(previous: Node | None, node: Node) -> Tuple[int, int] | None:
+    """Grants a modified IAM role or policy gains and loses, when both are known.
+
+    The statements are those of the trust policy for a role and of the policy
+    document otherwise. A node that either scan built from more than one
+    declaration holds the document of the first only. See
+    merged_iam_declarations for the case that its evidence does not show.
+    node_grant_changes decides which nodes this is asked about.
+    """
+    if previous is None:
+        return None
+    before = previous.metadata or {}
+    after = node.metadata or {}
+    if "policy_statements" not in before or "policy_statements" not in after:
+        return None
+    if len(previous.evidence) > 1 or len(node.evidence) > 1:
+        return None
+    return policy_changes(before["policy_statements"], after["policy_statements"])
+
+
+def merged_iam_declarations(diff: Diff) -> bool:
+    """Whether either scan found an IAM resource declared more than once.
+
+    The gap names the resource address and not the node, and an inline policy
+    node carries no evidence, so one merged declaration stops the comparison
+    of every IAM node.
+    """
+    return any(
+        gap.code == TERRAFORM_COLLISION and gap.resource.startswith("aws_iam_")
+        for report in (diff.base_coverage, diff.head_coverage)
+        for gap in (report.gaps if report else ())
+    )
+
+
+def node_grant_changes(
+    previous: Node | None, node: Node, merged: set[str], iam_merged: bool
+) -> Tuple[Tuple[int, int] | None, frozenset[str]]:
+    """Grant counts of a modified node, and the changed parts they explain."""
+    if node.id.startswith(IAM_NODE_PREFIXES):
+        changes = None if iam_merged else policy_grant_changes(previous, node)
+        return changes, POLICY_PARTS
+    changes = None if node.id in merged else role_grant_changes(previous, node)
+    return changes, ROLE_PARTS
+
+
 def _grant_counts(changes: Tuple[int, int]) -> List[str]:
     return [
         f"{count} {'grant' if count == 1 else 'grants'} {direction}"
@@ -364,14 +423,15 @@ def score_node(
     previous: Node | None = None,
     removed: Iterable[Node] = (),
     grants: Tuple[int, int] | None = None,
+    grant_parts: frozenset[str] = ROLE_PARTS,
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
     A modified node scores like a new one, so editing a resource cannot pass
     a gate that adding it would not. The signals say what the change did. The
-    one exception is a Role or ClusterRole whose change is known to add no
-    grant: grants holds the counts of grants it gains and loses, from
-    role_grant_changes.
+    one exception is a role or policy whose change is known to add no grant:
+    grants holds the counts of grants it gains and loses, and grant_parts the
+    changed parts those counts explain, both from node_grant_changes.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -426,7 +486,7 @@ def score_node(
                 signals.append(f"grants_removed={lost}")
             # The privilege flags are a second reading of the same rules, and
             # both have to agree before the head score is set aside.
-            if not added and not gained and parts == ["rules"]:
+            if not added and not gained and parts and set(parts) <= grant_parts:
                 score = NOT_WIDENED_SCORE
                 signals.append("access_not_widened")
 
@@ -457,6 +517,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     added_ids = {node.id for node in diff.added_nodes}
     removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
     merged = merged_roles(diff)
+    iam_merged = merged_iam_declarations(diff)
     findings: List[Dict[str, Any]] = []
 
     # A relationship is modified when exactly one relationship of its type
@@ -489,9 +550,14 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
 
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
-        grants = None if node.id in merged else role_grant_changes(previous, node)
+        grants, grant_parts = node_grant_changes(previous, node, merged, iam_merged)
         score, signals = score_node(
-            node, exposure_by_node.get(node.id), previous, removed_only, grants
+            node,
+            exposure_by_node.get(node.id),
+            previous,
+            removed_only,
+            grants,
+            grant_parts,
         )
         lost = lost_isolation(previous, node)
         unreplaced, isolated = (

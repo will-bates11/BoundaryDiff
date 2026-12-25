@@ -93,6 +93,20 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         ) in report
         assert "grants\\_removed=1, access\\_not\\_widened" in report
         assert "Passed." in report
+    if name == "iam-policy-narrowed":
+        assert (
+            "[LOW score=1] boundary:iam\\_policy:uploads: node modified: "
+            "policy\\_sha256, policy\\_statements changed, 1 grant removed"
+        ) in report
+        assert "grants\\_removed=1, access\\_not\\_widened" in report
+        assert "Passed." in report
+    if name == "iam-policy-deny-removed":
+        assert (
+            "[MEDIUM score=3] boundary:iam\\_policy:uploads: node modified: "
+            "policy\\_sha256, policy\\_statements changed\n"
+        ) in report
+        assert "grants\\_" not in report and "access\\_not\\_widened" not in report
+        assert '"Effect": "Deny"' in report
     if name == "cluster-role-narrowed":
         assert (
             "[LOW score=1] boundary:rbac\\_cluster\\_role:reader: "

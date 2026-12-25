@@ -93,13 +93,21 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 item.metadata["aggregation_rule"], sort_keys=True, default=str
             )
             file.write(f"{indent}- Aggregation rule: {markdown_text(rule)}\n")
+        if "policy_statements" in item.metadata:
+            statements = item.metadata["policy_statements"]
+            # A document can hold one statement without a list around it.
+            for statement in (
+                statements if isinstance(statements, list) else [statements]
+            ):
+                shown = json.dumps(statement, sort_keys=True, default=str)
+                file.write(f"{indent}- Statement: {markdown_text(shown)}\n")
         if isinstance(privileges := item.metadata.get("privileges"), list):
             file.write(
                 f"{indent}- Privileges: "
                 + ", ".join(markdown_text(flag) for flag in privileges)
                 + "\n"
             )
-        for key in ("declared_scheme", "policy_sha256"):
+        for key in ("declared_scheme", "policy_sha256", "unmodeled_policies_sha256"):
             if key in item.metadata:
                 file.write(f"{indent}- {key}: {markdown_text(item.metadata[key])}\n")
     for evidence in item.evidence:
