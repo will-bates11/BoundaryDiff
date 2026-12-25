@@ -7,6 +7,30 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- Unquoted values in a manifest are read by the rules Kubernetes uses to
+  convert YAML to JSON
+  ([#35](https://github.com/will-bates11/BoundaryDiff/issues/35)). They were
+  read by YAML 1.1 rules with dates and base 60 numbers turned off, which
+  left some values as text that Kubernetes reads as another type:
+  - `y`, `Y`, `n`, and `N` are booleans.
+  - `0o10`, `08`, `1e3`, `1.5e3`, `-.5`, and `0X1F` are numbers. A port
+    written `1e3` is the port `1000`.
+  - A decimal without a fraction is an integer, so `80.0` is recorded as
+    `80`.
+  - A mapping key is text: a label key written `y` or `on` is the key `true`
+    and matches a selector that names `"true"`.
+  - A hexadecimal number beyond 64 bits and `<<` as a value are text.
+  - A value that does not fit its explicit tag, such as `!!int abc`, is
+    reported as invalid YAML with its line.
+
+  A resource whose name or namespace is one of these values, such as a
+  ServiceAccount named `y`, is now rejected as an invalid resource shape, as
+  the API server rejects it. Quote the name to keep it text. A snapshot from
+  0.12.0 records such a value as text or as a decimal, so regenerate both
+  sides before comparing. Scoring is unchanged.
+
 ## 0.12.0 - 2026-12-25
 
 ### Added

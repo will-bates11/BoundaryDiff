@@ -444,11 +444,33 @@ not remove what an earlier run wrote, which is why a fresh output directory
 matters. A symbolic link at the path of an output file is replaced by the
 file, not written through.
 
-Manifests are read the way Kubernetes reads them where YAML 1.1 differs. An
-unquoted date or timestamp such as `2001-01-01`, a number in base 60 such as
-`12:30`, and a bare `=` are text, exactly as written. A resource can therefore
-be named like a date, and a label value written with or without quotes is the
-same value.
+Manifests are read the way Kubernetes reads them, which differs from YAML 1.1
+in both directions. Kubernetes converts a manifest to JSON before the API
+server sees it, and the scan follows the rules of that conversion
+(`sigs.k8s.io/yaml`). The [recorded readings](tests/kubernetes_yaml/README.md)
+of about 1,500 values hold it to them.
+
+- An unquoted date or timestamp such as `2001-01-01`, a number in base 60
+  such as `12:30`, and a bare `=` are text, exactly as written. A resource can
+  therefore be named like a date, and a label value written with or without
+  quotes is the same value.
+- `y`, `Y`, `n`, and `N` are booleans, like `yes`, `no`, `on`, and `off`.
+- `0o10` and `010` are the integer 8, and so is `08`. `1e3` is 1000 and `-.5`
+  is a number. A decimal without a fraction is an integer, so a port written
+  `80.0` is the port `80`.
+- A mapping key is text, as in JSON. A label key written `on` is the key
+  `true`, and one written `08` is the key `8`.
+- A value with an explicit tag is read as that type, and one that does not
+  fit its tag, such as `!!int abc`, is invalid YAML.
+
+A resource whose name or namespace reads as a boolean or a number, such as a
+ServiceAccount named `y`, is rejected as an invalid resource shape, as the API
+server rejects it. Quote the name to keep it text.
+
+Two readings differ from Kubernetes. A key that is a fraction of a million or
+more is written as Python writes it, not with an exponent. A value tagged
+`!!timestamp` or `!!binary` is read as a date or as bytes, where Kubernetes
+reads text.
 
 YAML still reads some values as types that JSON does not have. Where such a
 value is recorded, it is recorded as text:
@@ -764,9 +786,6 @@ not as proof that nothing was exposed.
 
 Detection:
 
-- A few unquoted values that Kubernetes reads as a boolean or a number are
-  read as text: `y` and `n`, and numbers written like `0o10`, `08`, or `1e3`
-  ([#35](https://github.com/will-bates11/BoundaryDiff/issues/35)).
 - Only a Role, a ClusterRole, and an IAM role or policy are scored by whether
   a change widens or narrows what they grant. Narrowing any other modified
   node, such as closing a security group, is scored like widening it.

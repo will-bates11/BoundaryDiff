@@ -2,13 +2,16 @@
 
 import json
 import math
+from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from boundarydiff.cli import app
 from boundarydiff.diff.risk import _rbac_privileges
 from boundarydiff.parsers.k8s import parse_k8s_manifests
+from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.plain import plain
 
 ROLE = """\
@@ -180,7 +183,7 @@ def test_value_that_kubernetes_reads_as_text_is_recorded_as_written(tmp_path, va
         ("1_000", 1000),
         ("1.5", 1.5),
         (".5", 0.5),
-        ("1.5e+3", 1500.0),
+        ("1.5e+3", 1500),
         ("685_230.15", 685230.15),
     ],
 )
@@ -522,3 +525,353 @@ def test_plain_rejects_a_value_that_is_nested_too_deeply():
 
     with pytest.raises(ValueError, match="nested too deeply"):
         plain(value)
+
+
+# What Kubernetes reads, recorded from the library that converts a manifest
+# to JSON before the API server sees it.
+
+READINGS = Path(__file__).parent / "kubernetes_yaml" / "readings.tsv"
+
+
+def _readings():
+    for line in READINGS.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            document, reading = line.split("\t")
+            yield document, json.loads(reading)
+
+
+def _same(ours, theirs):
+    """Whether a value is the one that the JSON of Kubernetes holds."""
+    if isinstance(theirs, dict):
+        return (
+            isinstance(ours, dict)
+            and list(ours) == list(theirs)
+            and all(_same(ours[key], theirs[key]) for key in theirs)
+        )
+    if isinstance(theirs, list):
+        return (
+            isinstance(ours, list)
+            and len(ours) == len(theirs)
+            and all(map(_same, ours, theirs))
+        )
+    if isinstance(theirs, (int, float)) and not isinstance(theirs, bool):
+        if isinstance(ours, bool) or not isinstance(ours, (int, float)):
+            return False
+        # Past 64 bits a JSON reader holds a number as a float either way.
+        whole = abs(theirs) >= 2**63 or isinstance(ours, int) == isinstance(theirs, int)
+        return float(ours) == float(theirs) and whole
+    return type(ours) is type(theirs) and ours == theirs
+
+
+def test_recorded_readings_cover_every_kind_of_value():
+    readings = dict(_readings())
+
+    assert len(readings) > 1500
+    for document, reading in (
+        ("v: y", True),
+        ("v: N", False),
+        ("v: 0o10", 8),
+        ("v: 08", 8),
+        ("v: 1e3", 1000),
+        ("v: 1.5e3", 1500),
+        ("v: 2001-01-01", "2001-01-01"),
+        ("v: 12:30", "12:30"),
+        ("v: =", "="),
+    ):
+        assert readings[document] == {"v": reading}
+
+
+def test_every_recorded_value_is_read_as_kubernetes_reads_it():
+    different = []
+    for document, theirs in _readings():
+        try:
+            ours = yaml.load(document, Loader=ManifestLoader)
+        except yaml.YAMLError as exc:
+            ours = exc
+        if not _same(ours, theirs):
+            different.append((document, ours, theirs))
+
+    assert different == []
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("y", True),
+        ("Y", True),
+        ("n", False),
+        ("N", False),
+        ("0o10", 8),
+        ("0O10", 8),
+        ("-0o10", -8),
+        ("0X1F", 31),
+        ("08", 8),
+        ("1e3", 1000),
+        ("1.5e3", 1500),
+        ("1E3", 1000),
+        ("-.5", -0.5),
+        ("+.5", 0.5),
+        ("1e-3", 0.001),
+        ("80.0", 80),
+        ("-0.0", 0),
+        # Too large for a 64 bit integer, so it stays a decimal.
+        ("1e30", 1e30),
+        ("-1e30", -1e30),
+        ("18446744073709551615", 18446744073709551615),
+    ],
+)
+def test_value_that_kubernetes_reads_as_a_boolean_or_a_number_is_one(
+    tmp_path, value, expected
+):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value=value))
+
+    recorded = _rules(nodes)[0]["resourceNames"]
+    assert recorded == [expected]
+    assert type(recorded[0]) is type(expected)
+
+
+# Each of these looks like a number or a word that YAML reads, and is text.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "yEs",
+        "tRUE",
+        "t",
+        "Inf",
+        "nan",
+        "0o18",
+        "0b102",
+        "0xG",
+        "1e",
+        "1e3.5",
+        "1e999",
+        "1.5.3",
+        "0x1p-2",
+        "+0xFFFFFFFFFFFFFFFF",
+        "1,000",
+        "v1",
+    ],
+)
+def test_value_that_only_resembles_a_number_or_a_boolean_is_text(tmp_path, value):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value=value))
+
+    assert _rules(nodes)[0]["resourceNames"] == [value]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ('"y"', "y"),
+        ("'n'", "n"),
+        ('"1e3"', "1e3"),
+        ("'08'", "08"),
+        ("!!str y", "y"),
+        ("!!str 0o10", "0o10"),
+        ("!!int 0o10", 8),
+        ('!!int "12"', 12),
+        ("!!float 1", 1),
+        ("!!bool y", True),
+        ('!!bool "no"', False),
+        ("!!null ~", None),
+    ],
+)
+def test_quoted_or_tagged_value_is_read_as_kubernetes_reads_it(
+    tmp_path, value, expected
+):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value=value))
+
+    recorded = _rules(nodes)[0]["resourceNames"]
+    assert recorded == [expected]
+    assert type(recorded[0]) is type(expected)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "!!int 08",
+        "!!int 1e3",
+        "!!int 1.0",
+        "!!int abc",
+        "!!int",
+        "!!float abc",
+        "!!bool maybe",
+        "!!null x",
+    ],
+)
+def test_value_that_does_not_fit_its_tag_is_invalid_yaml(tmp_path, value):
+    """Kubernetes rejects the manifest, and the scan names the file and line."""
+    output = _scan(tmp_path, NAMED_ROLE.format(value=value), expected=1)
+
+    assert "manifest.yaml:8: invalid YAML" in output
+    assert "Traceback" not in output
+
+
+def test_ports_are_read_as_the_numbers_that_kubernetes_reads(tmp_path):
+    (tmp_path / "service.yaml").write_text(
+        """\
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: default}
+spec:
+  type: LoadBalancer
+  selector: {app: web}
+  ports:
+    - port: 1e3
+    - port: 0o10
+    - port: 08
+    - port: 443.0
+""",
+        encoding="utf-8",
+    )
+
+    graph = parse_k8s_manifests(str(tmp_path))
+
+    assert [edge.reason for edge in graph.edges] == [
+        "Service type LoadBalancer exposes ports 1000/TCP, 443/TCP, 8/TCP, 8/TCP"
+    ]
+
+
+@pytest.mark.parametrize(
+    "name,namespace",
+    [("y", "default"), ("N", "default"), ("app", "n"), ("08", "default")],
+)
+def test_resource_whose_name_kubernetes_reads_as_another_type_is_rejected(
+    tmp_path, name, namespace
+):
+    """The API server rejects it, like any other name that is not text."""
+    output = _scan(
+        tmp_path, SERVICE_ACCOUNT.format(name=name, namespace=namespace), expected=1
+    )
+
+    assert "manifest.yaml: invalid Kubernetes resource shape" in output
+
+
+@pytest.mark.parametrize("name", ['"y"', "'N'", '"08"', "yy", "no1"])
+def test_resource_whose_name_is_text_is_scanned(tmp_path, name):
+    nodes = _scan(tmp_path, SERVICE_ACCOUNT.format(name=name, namespace="default"))
+
+    assert f"identity:sa:default:{name.strip(chr(34) + chr(39))}" in nodes
+
+
+KEYED = """\
+apiVersion: apps/v1
+kind: Deployment
+metadata: {{name: web, namespace: default}}
+spec:
+  template:
+    metadata:
+      labels: {{{label}: a}}
+    spec: {{containers: [{{name: c, image: nginx}}]}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {{name: deny, namespace: default}}
+spec:
+  podSelector:
+    matchLabels: {{{selector}: a}}
+  policyTypes: [Ingress]
+"""
+
+
+@pytest.mark.parametrize(
+    "label,selector",
+    [
+        ("y", '"true"'),
+        ("yes", "on"),
+        ("N", '"false"'),
+        ("08", '"8"'),
+        ("1e3", "1000"),
+        ("0x1F", '"31"'),
+        ("7", '"7"'),
+        ("1.5", '"1.5"'),
+    ],
+)
+def test_label_key_is_the_text_that_kubernetes_makes_of_it(tmp_path, label, selector):
+    """A key of a JSON object is text, whatever YAML reads it as."""
+    (tmp_path / "manifest.yaml").write_text(
+        KEYED.format(label=label, selector=selector), encoding="utf-8"
+    )
+
+    graph = parse_k8s_manifests(str(tmp_path))
+
+    nodes = {node.id: node for node in graph.nodes}
+    assert nodes["workload:default:web"].metadata["network_isolation"] == {
+        "ingress": "isolated",
+        "egress": "unrestricted",
+    }
+
+
+@pytest.mark.parametrize(
+    "label,selector", [("y", '"y"'), ('"y"', "y"), ("08", '"08"'), ("yes", '"yes"')]
+)
+def test_label_key_that_kubernetes_reads_differently_does_not_match(
+    tmp_path, label, selector
+):
+    (tmp_path / "manifest.yaml").write_text(
+        KEYED.format(label=label, selector=selector), encoding="utf-8"
+    )
+
+    with pytest.warns(UserWarning, match="matched no modeled workloads"):
+        graph = parse_k8s_manifests(str(tmp_path))
+
+    nodes = {node.id: node for node in graph.nodes}
+    assert nodes["workload:default:web"].metadata["network_isolation"] == {
+        "ingress": "unrestricted",
+        "egress": "unrestricted",
+    }
+
+
+def test_keys_are_recorded_as_the_text_that_kubernetes_makes_of_them(tmp_path):
+    manifest = ROLE.format(resources="[configmaps]", verbs="[get]") + (
+        "    y: 1\n    N: 2\n    08: 3\n    1e3: 4\n    0o10: 5\n    .5: 6\n"
+        "    .inf: 7\n    -.inf: 8\n    .nan: 9\n"
+    )
+
+    nodes = _scan(tmp_path, manifest)
+
+    rule = _rules(nodes)[0]
+    assert {key: rule[key] for key in rule if isinstance(rule[key], int)} == {
+        "true": 1,
+        "false": 2,
+        "8": 5,
+        "1000": 4,
+        "0.5": 6,
+        ".inf": 7,
+        "-.inf": 8,
+        ".nan": 9,
+    }
+
+
+@pytest.mark.parametrize("value", [".inf", "+.inf", "+.Inf", "+.INF"])
+def test_infinity_with_or_without_a_sign_is_recorded_alike(tmp_path, value):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value=value))
+
+    assert _rules(nodes)[0]["resourceNames"] == ["inf"]
+
+
+def test_merge_key_still_merges_a_mapping(tmp_path):
+    manifest = """\
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader, namespace: default}
+rules:
+  - &rule
+    apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  - <<: *rule
+    resources: [secrets]
+"""
+
+    nodes = _scan(tmp_path, manifest)
+
+    assert _rules(nodes) == [
+        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get"]},
+        {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]},
+    ]
+
+
+def test_merge_sign_as_a_value_is_text(tmp_path):
+    nodes = _scan(tmp_path, NAMED_ROLE.format(value="<<"))
+
+    assert _rules(nodes)[0]["resourceNames"] == ["<<"]
