@@ -18,9 +18,9 @@
     "decision": "rule no_new_public_ingress"
   },
   "load-balancer-public": {
-    "added_nodes": ["endpoint:api", "endpoint:public"],
-    "removed_nodes": ["endpoint:api"],
-    "added_edges": [["endpoint:public", "endpoint:api", "crosses_boundary"]],
+    "added_nodes": ["endpoint:aws_lb:api", "endpoint:public"],
+    "removed_nodes": ["endpoint:aws_lb:api"],
+    "added_edges": [["endpoint:public", "endpoint:aws_lb:api", "crosses_boundary"]],
     "removed_edges": [],
     "coverage_codes": [],
     "exit": 1,

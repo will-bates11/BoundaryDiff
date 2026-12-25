@@ -270,7 +270,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                         "terraform.plan_value_unavailable",
                         "Planned field internal is absent",
                     )
-            node_id = f"endpoint:{label}"
+            node_id = f"endpoint:{resource_type}:{label}"
             nodes[node_id] = Node(
                 node_id, NodeType.ENDPOINT, label, {"declared_scheme": scheme}, evidence
             )

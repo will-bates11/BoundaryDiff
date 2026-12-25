@@ -13,8 +13,8 @@ import typer
 from boundarydiff.diff.diff import Diff, compute_diff, edge_key
 from boundarydiff.diff.risk import assess_diff_risk
 from boundarydiff.model.artifacts import load_object, read_diff, read_graph
-from boundarydiff.model.boundary import BoundaryGraph
-from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.model.boundary import BoundaryGraph, NodeType
+from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.k8s import parse_k8s_manifests
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
@@ -82,10 +82,27 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
     edges_dict = {edge_key(e): e for e in all_edges}
     edges = list(edges_dict.values())
     reports = [graph.coverage for graph in graphs if graph.coverage is not None]
+    # Endpoints such as the public internet are shared on purpose. Any other
+    # node comes from one parser, so a shared ID merges unrelated resources.
+    owners: dict[str, int] = {}
+    collisions = []
+    for index, graph in enumerate(graphs):
+        for node in graph.nodes:
+            if node.type == NodeType.ENDPOINT:
+                continue
+            if owners.setdefault(node.id, index) != index:
+                collisions.append(
+                    CoverageGap(
+                        "scan.node_id_collision",
+                        node.evidence[0].file if node.evidence else "",
+                        node.id,
+                        "Kubernetes and Terraform resources share this node ID",
+                    )
+                )
     coverage = (
         ScanCoverage.collect(
             (item for report in reports for item in report.inputs),
-            (gap for report in reports for gap in report.gaps),
+            [*(gap for report in reports for gap in report.gaps), *collisions],
             (origin for report in reports for origin in report.origins),
         )
         if len(reports) == len(graphs)

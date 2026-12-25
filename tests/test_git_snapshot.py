@@ -72,7 +72,7 @@ def test_export_ignore_cannot_hide_a_changed_file(repo, tmp_path, attributes):
     assert result.exit_code == 0, result.output
     diff = json.loads((out / "diff.json").read_text(encoding="utf-8"))
     assert [(edge["from_node"], edge["to_node"]) for edge in diff["added_edges"]] == [
-        ("endpoint:public", "boundary:web")
+        ("endpoint:public", "boundary:infra/web")
     ]
     assert diff["risk"]["summary"]["max_severity"] == "critical"
 

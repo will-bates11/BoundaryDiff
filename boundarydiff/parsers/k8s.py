@@ -68,6 +68,14 @@ def _add_node(
         nodes_by_id[node_id].evidence.append(evidence)
 
 
+CLUSTER_SCOPED_KINDS = {
+    "ClusterRole",
+    "ClusterRoleBinding",
+    "IngressClass",
+    "Namespace",
+}
+
+
 def parse_k8s_manifests(path: str, *, rendered_by: str | None = None) -> BoundaryGraph:
     # The relationship pass reports the manifest it was reading when a resource
     # has an unexpected shape, so the failure names a file instead of surfacing
@@ -116,6 +124,9 @@ def _parse_k8s_manifests(
         "TLSRoute",
         "UDPRoute",
     }
+
+    # Files that declare each (kind, namespace, name).
+    declared: dict[tuple[str, str, str], list[str]] = {}
 
     # Pass 1: Collect Nodes and raw resources
     suffixes = (".yaml", ".yml")
@@ -174,6 +185,8 @@ def _parse_k8s_manifests(
                     raise ValueError("expected a resource name and namespace")
                 if not isinstance(doc.get("spec", {}), dict):
                     raise ValueError("expected a resource spec mapping")
+                scope = "" if kind in CLUSTER_SCOPED_KINDS else namespace
+                declared.setdefault((kind, scope, name), []).append(file_path)
 
                 evidence = Evidence(file=file_path, resource_name=name)
                 if kind == "Service":
@@ -400,6 +413,17 @@ def _parse_k8s_manifests(
         for rule in rules:
             host = rule.get("host") or "*"
             endpoint_id = f"endpoint:{host}"
+            if str(host) == "public" or ":" in str(host):
+                # Not a DNS name. The endpoint would merge with a node that
+                # stands for the internet, a CIDR, or another resource.
+                gaps.append(
+                    CoverageGap(
+                        "k8s.node_id_collision",
+                        ingress["file"],
+                        ingress["name"],
+                        "Ingress host is merged with a reserved endpoint ID",
+                    )
+                )
             _add_node(
                 nodes_by_id,
                 endpoint_id,
@@ -605,6 +629,21 @@ def _parse_k8s_manifests(
                     ],
                     reason="ClusterRoleBinding grants permissions",
                 )
+            )
+
+    for (kind, scope, name), files in declared.items():
+        if len(files) > 1:
+            # Two renderings of one object, for example overlays of several
+            # environments. Their relationships are merged into one node.
+            resource = f"{kind} {scope}/{name}" if scope else f"{kind} {name}"
+            gaps.extend(
+                CoverageGap(
+                    "k8s.node_id_collision",
+                    file_path,
+                    resource,
+                    "Resource is declared more than once and is merged",
+                )
+                for file_path in set(files)
             )
 
     deduped_edges = list({edge_key(edge): edge for edge in edges}.values())

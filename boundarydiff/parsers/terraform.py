@@ -1,3 +1,4 @@
+import posixpath
 import re
 from collections.abc import Callable
 from typing import Any, Dict, List
@@ -347,11 +348,23 @@ def security_group_edges(
     return edges
 
 
-def parse_terraform_files(path: str) -> BoundaryGraph:
+def _parse_module(
+    parsed: list[tuple[str, dict]], scope: str
+) -> tuple[list[Node], list[Edge], list[CoverageGap], list[tuple[str, str, str]]]:
+    """Read the files of one directory, the unit Terraform evaluates.
+
+    References resolve within the directory only. Returns its nodes, edges,
+    coverage gaps, and one (node ID, file, address) record per declaration.
+    """
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
-    inputs: set[str] = set()
     gaps: list[CoverageGap] = []
+    declarations: list[tuple[str, str, str]] = []
+
+    def qualified(name: str) -> str:
+        # The scan root keeps bare names, so scanning one stack directly and
+        # moving a resource between files of a directory leave IDs unchanged.
+        return f"{scope}/{name}" if scope else name
 
     # Map "resource_type.resource_name" -> Node ID
     resource_map: Dict[str, str] = {}
@@ -363,21 +376,10 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
     iam_inline_policies: List[Dict[str, Any]] = []
     iam_profile_role_lookup: Dict[str, Any] = {}
 
-    parsed: list[tuple[str, dict]] = []
     # Policy documents are collected first because a resource can reference
-    # a data source that is declared in another file.
+    # a data source that is declared in another file of the directory.
     policy_documents: Dict[str, dict | None] = {}
-    for file_path, source in source_files(path, (".tf",)):
-        inputs.add(file_path)
-        try:
-            content = hcl2.loads(source, serialization_options=HCL_OPTIONS)
-        except Exception as exc:
-            line = getattr(exc, "line", None)
-            location = f":{line}" if isinstance(line, int) and line > 0 else ""
-            raise ValueError(
-                f"{file_path}{location}: cannot parse Terraform input"
-            ) from exc
-        parsed.append((file_path, content))
+    for file_path, content in parsed:
         for data_entry in _as_list(content.get("data")):
             documents = (
                 data_entry.get("aws_iam_policy_document")
@@ -451,7 +453,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                                         "Dynamic security-group rules cannot be expanded in source mode",
                                     )
                                 )
-                            node_id = f"boundary:{resource_name}"
+                            node_id = f"boundary:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id, node_id, NodeType.BOUNDARY, resource_name
                             )
@@ -519,7 +521,9 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             )
 
                         elif resource_type in LOAD_BALANCER_TYPES:
-                            node_id = f"endpoint:{resource_name}"
+                            node_id = (
+                                f"endpoint:{resource_type}:{qualified(resource_name)}"
+                            )
                             # The provider default for an unset internal
                             # argument is an internet-facing load balancer.
                             scheme = load_balancer_scheme(
@@ -558,7 +562,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                                 edges.append(edge)
 
                         elif resource_type == "aws_iam_role":
-                            node_id = f"identity:iam_role:{resource_name}"
+                            node_id = f"identity:iam_role:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id,
                                 node_id,
@@ -573,7 +577,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
 
                         elif resource_type == "aws_iam_policy":
-                            node_id = f"boundary:iam_policy:{resource_name}"
+                            node_id = f"boundary:iam_policy:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id,
                                 node_id,
@@ -586,7 +590,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
 
                         elif resource_type == "aws_iam_instance_profile":
-                            node_id = f"identity:iam_profile:{resource_name}"
+                            node_id = f"identity:iam_profile:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id, node_id, NodeType.IDENTITY, resource_name
                             )
@@ -599,7 +603,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             ] = role_ref
 
                         elif resource_type == "aws_instance":
-                            node_id = f"workload:ec2:{resource_name}"
+                            node_id = f"workload:ec2:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
                             )
@@ -616,7 +620,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             )
 
                         elif resource_type == "aws_lambda_function":
-                            node_id = f"workload:lambda:{resource_name}"
+                            node_id = f"workload:lambda:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
                             )
@@ -633,7 +637,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                             )
 
                         elif resource_type == "aws_ecs_task_definition":
-                            node_id = f"workload:ecs_task:{resource_name}"
+                            node_id = f"workload:ecs_task:{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
                             )
@@ -691,6 +695,13 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
                         if declared_node is not None:
                             nodes_by_id[declared_node].evidence.append(
                                 Evidence(file=file_path, resource_name=resource_name)
+                            )
+                            declarations.append(
+                                (
+                                    declared_node,
+                                    file_path,
+                                    f"{resource_type}.{resource_name}",
+                                )
                             )
 
         except (AttributeError, TypeError, ValueError) as exc:
@@ -799,13 +810,19 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
             continue
 
         policy_name = inline_policy["policy_name"]
-        policy_node_id = f"boundary:iam_policy_inline:{policy_name}"
+        # The resource label identifies the node. The name argument is unique
+        # per role only, so two roles can each have a policy with one name.
+        label = inline_policy["resource_name"]
+        policy_node_id = f"boundary:iam_policy_inline:{qualified(label)}"
         _add_node(
             nodes_by_id,
             policy_node_id,
             NodeType.BOUNDARY,
             policy_name,
             inline_policy["metadata"],
+        )
+        declarations.append(
+            (policy_node_id, inline_policy["file"], f"aws_iam_role_policy.{label}")
         )
         edges.append(
             Edge(
@@ -825,9 +842,65 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
     deduped_edges = list(
         {(e.from_node, e.to_node, e.type, e.reason): e for e in edges}.values()
     )
+    return list(nodes_by_id.values()), deduped_edges, gaps, declarations
+
+
+def parse_terraform_files(path: str) -> BoundaryGraph:
+    inputs: set[str] = set()
+    modules: Dict[str, list[tuple[str, dict]]] = {}
+    for file_path, source in source_files(path, (".tf",)):
+        inputs.add(file_path)
+        try:
+            content = hcl2.loads(source, serialization_options=HCL_OPTIONS)
+        except Exception as exc:
+            line = getattr(exc, "line", None)
+            location = f":{line}" if isinstance(line, int) and line > 0 else ""
+            raise ValueError(
+                f"{file_path}{location}: cannot parse Terraform input"
+            ) from exc
+        modules.setdefault(posixpath.dirname(file_path), []).append(
+            (file_path, content)
+        )
+
+    nodes_by_id: Dict[str, Node] = {}
+    edges: Dict[tuple, Edge] = {}
+    gaps: list[CoverageGap] = []
+    declared: Dict[str, list[tuple[str, str]]] = {}
+    for scope in sorted(modules):
+        nodes, module_edges, module_gaps, declarations = _parse_module(
+            modules[scope], scope
+        )
+        for node in nodes:
+            existing = nodes_by_id.get(node.id)
+            # A declaration takes precedence over a node that another
+            # directory only refers to, for example a role named by its ARN.
+            if existing is None or (node.evidence and not existing.evidence):
+                nodes_by_id[node.id] = node
+        for edge in module_edges:
+            edges.setdefault(
+                (edge.from_node, edge.to_node, edge.type, edge.reason), edge
+            )
+        gaps.extend(module_gaps)
+        for node_id, file_path, address in declarations:
+            declared.setdefault(node_id, []).append((file_path, address))
+
+    for node_id, records in declared.items():
+        if len(records) > 1:
+            # Override files, a repeated block, or a directory named like an
+            # ID segment. The merged node hides which resource a change is in.
+            gaps.extend(
+                CoverageGap(
+                    "terraform.node_id_collision",
+                    file_path,
+                    address,
+                    f"Node {node_id} is declared more than once and is merged",
+                )
+                for file_path, address in records
+            )
+
     return BoundaryGraph(
         nodes=list(nodes_by_id.values()),
-        edges=deduped_edges,
+        edges=list(edges.values()),
         coverage=ScanCoverage.collect(
             inputs, gaps, ("terraform-source",) if inputs else ()
         ),

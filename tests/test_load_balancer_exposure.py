@@ -50,7 +50,11 @@ def _plan_graph(tmp_path, values, change=None):
 
 def _exposure(graph):
     """Exposure of the relationship that reaches the load balancer, if any."""
-    edges = [edge for edge in graph.edges if edge.to_node == "endpoint:api"]
+    edges = [
+        edge
+        for edge in graph.edges
+        if edge.to_node in ("endpoint:aws_lb:api", "endpoint:aws_alb:api")
+    ]
     assert len(edges) <= 1
     if not edges:
         return None
@@ -94,7 +98,7 @@ def test_source_internal_load_balancer_has_no_public_relationship(tmp_path, body
     graph = _source_graph(tmp_path, body)
     assert _exposure(graph) is None
     assert _gap_codes(graph) == []
-    assert [node.id for node in graph.nodes] == ["endpoint:api"]
+    assert [node.id for node in graph.nodes] == ["endpoint:aws_lb:api"]
 
 
 @pytest.mark.parametrize(
@@ -198,14 +202,17 @@ def _gate(tmp_path, base_body, head_body):
 def test_example_policy_blocks_a_load_balancer_that_becomes_public(tmp_path, base_body):
     result = _gate(tmp_path, base_body, "  internal = false\n")
     assert result.exit_code == 1, result.output
-    assert "New public ingress: endpoint:public -> endpoint:api" in result.output
+    assert "New public ingress: endpoint:public -> endpoint:aws_lb:api" in result.output
     assert "rule no_new_public_ingress" in result.output
 
 
 def test_example_policy_blocks_an_unresolved_load_balancer_scheme(tmp_path):
     result = _gate(tmp_path, "  internal = true\n", "  internal = var.internal\n")
     assert result.exit_code == 1, result.output
-    assert "Unknown ingress exposure: endpoint:public -> endpoint:api" in result.output
+    assert (
+        "Unknown ingress exposure: endpoint:public -> endpoint:aws_lb:api"
+        in result.output
+    )
 
 
 def test_example_policy_allows_a_new_internal_load_balancer(tmp_path):
