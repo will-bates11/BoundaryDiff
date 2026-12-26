@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.22.0 - 2026-12-25
+
 ### Added
 
 - The exposure of a Gateway of Istio, Envoy Gateway, or Cilium is
