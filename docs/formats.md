@@ -230,6 +230,8 @@ so read an ID from its prefix and do not split it on colons.
 | `endpoint:private` | `endpoint` | The private network around a cluster or a load balancer. |
 | `endpoint:network:any` | `endpoint` | The peers of a network policy rule that names none, which is every peer. |
 | `endpoint:cidr:<block>` | `endpoint` | A CIDR block that a network policy rule names. |
+| `endpoint:namespace:<namespace>` | `endpoint` | Every pod of a namespace that a network policy rule names and in which it selects no workload of the scan. |
+| `endpoint:pods:<namespace selector>:<pod selector>` | `endpoint` | The pods of any other network policy peer that selects no workload of the scan, by its two selectors in the form that kubectl takes, as in `endpoint:pods:team=ops:app=scraper`. An empty selector selects everything. |
 | `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route. `*` for an Ingress rule that names none. |
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
 | `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
@@ -256,7 +258,9 @@ in front of `<name>` and `<host>` where the form has no namespace:
 `workload:overlays/prod/shop:web`, `identity:sa:overlays/prod/shop:app`,
 `boundary:rbac_cluster_role:overlays/prod/admin`,
 `identity:group:overlays/prod/system:authenticated`,
-`endpoint:overlays/prod/www.example.com`. The directory holds no colon.
+`endpoint:overlays/prod/www.example.com`,
+`endpoint:namespace:overlays/prod/monitoring`,
+`endpoint:pods:overlays/prod/team=ops:app=scraper`. The directory holds no colon.
 `endpoint:public`, `endpoint:private`, `endpoint:network:any`,
 `endpoint:cidr:<block>`, and the cloud identity that an annotation of a
 ServiceAccount names (`identity:iam_role:<name>`,

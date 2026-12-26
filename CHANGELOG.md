@@ -7,6 +7,31 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A network policy peer that selects no workload of the scan is a node of
+  its own, so that a rule which admits pods of another repository is a
+  relationship and adding it is a finding. Every pod of a namespace that the
+  peer names is `endpoint:namespace:<namespace>`, and any other peer is
+  `endpoint:pods:<namespace selector>:<pod selector>`, with the selectors in
+  the form that kubectl takes. This holds for a `NetworkPolicy` and for an
+  `Allow` rule of the admin tier of a cluster-wide policy, for ingress and
+  for egress. See
+  [Network policy peers outside the scan](README.md#network-policy-peers-outside-the-scan).
+
+### Changed
+
+- **Graph change:** a scan with such a peer gains a node and a relationship
+  for it. The first diff against a snapshot of an earlier version reports
+  them as new, so regenerate both sides. A peer that selects a workload of
+  the scan keeps the relationships it had, and a peer that names several
+  namespaces now also records those in which it selects no workload.
+- **A scan can stop where it went through:** a `NetworkPolicy` peer selector
+  that the API does not accept (an unknown operator, a label or a value that
+  is not text, values where the operator takes none) is always an invalid
+  NetworkPolicy. Before, it was one only where a workload was compared with
+  the part that is wrong.
+
 ## 0.39.0 - 2026-12-26
 
 ### Added

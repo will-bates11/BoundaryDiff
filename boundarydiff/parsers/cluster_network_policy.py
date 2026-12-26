@@ -46,6 +46,11 @@ cluster shows in a diff. The state is a lower bound of what is denied:
 - unknown: a Deny may apply. The policy may select the pods, or a
   NetworkPolicy may, which would end the baseline tier for them.
 
+A peer of an Allow rule that selects no workload of the scan is a node that
+stands for its pods, as it is for a NetworkPolicy. An earlier rule decides
+for such pods only where it certainly takes all of them, so a rule that may
+take them leaves the relationship standing.
+
 Pods on the host network are neither subjects nor peers of these policies.
 """
 
@@ -66,10 +71,11 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers.network_policy import (
-    NAMESPACE_NAME_LABEL,
+    OutsidePeers,
     Workload,
-    _matches,
     cidr_peer,
+    covers,
+    selects,
 )
 
 GROUP = "policy.networking.k8s.io"
@@ -409,29 +415,6 @@ def read_policy(resource: dict) -> ClusterPolicy:
     )
 
 
-def _selects(
-    pods: Pods, workload: Workload, namespace_labels: dict[str, dict[str, str]]
-) -> bool | None:
-    """Whether the selectors select the pods of a workload. None when the
-    manifests do not show the labels that decide it."""
-    namespaces, selector = pods
-    if not isinstance(workload.labels, dict):
-        return None
-    of_namespace = {
-        **namespace_labels.get(workload.namespace, {}),
-        NAMESPACE_NAME_LABEL: workload.namespace,
-    }
-    in_namespace = _matches(
-        of_namespace, namespaces, workload.namespace in namespace_labels
-    )
-    if in_namespace is False:
-        return False
-    selected = _matches(workload.labels, selector, workload.complete_labels)
-    if selected is False:
-        return False
-    return None if in_namespace is None or selected is None else True
-
-
 def _not_evaluated(resource: dict, reason: str) -> CoverageGap:
     return CoverageGap(
         UNRESOLVED,
@@ -543,10 +526,14 @@ class _Evaluator:
         workloads: list[Workload],
         namespace_labels: dict[str, dict[str, str]],
         result: Evaluation,
+        outside: OutsidePeers,
     ) -> None:
         self.workloads = workloads
         self.namespace_labels = namespace_labels
         self.result = result
+        self.outside = outside
+        # Rule -> the outside peers that its own selectors stand for.
+        self.own: dict[int, set[str]] = {}
         self.diagnostics: dict[tuple[str, str, str], set[str]] = {}
         self.nodes: dict[str, Node] = {}
         self.admitted: set[tuple[str, str, str]] = set()
@@ -561,14 +548,27 @@ class _Evaluator:
         named = set()
         unknown = set()
         for workload in self.workloads:
-            match = _selects(pods, workload, self.namespace_labels)
+            match = selects(pods, workload, self.namespace_labels)
             if match:
                 named.add(workload.id)
             elif match is None:
                 unknown.add(workload.id)
         return named, unknown
 
+    def declare(self, policies: list[ClusterPolicy]) -> None:
+        """Find the outside peers of the rules that admit, before any rule is
+        read: an earlier rule decides for them only if it knows of them."""
+        for policy in policies:
+            for rule in policy.ingress + policy.egress:
+                if rule.action == ALLOW:
+                    self.own[id(rule)] = {
+                        peer.id for pods in rule.pods for peer in self.outside.of(*pods)
+                    }
+
     def peers(self, rule: Rule) -> tuple[set[str], set[str]]:
+        """The peers that a rule decides for, and those it may decide for.
+        Of the pods outside the scan it decides for those that it certainly
+        takes all of."""
         if id(rule) not in self._peers:
             named: set[str] = set()
             unknown: set[str] = set()
@@ -576,6 +576,11 @@ class _Evaluator:
                 of_peer = self.selected(pods)
                 named |= of_peer[0]
                 unknown |= of_peer[1]
+                named |= {
+                    peer.id
+                    for peer in self.outside.known.values()
+                    if covers(pods, peer)
+                }
             self._peers[id(rule)] = (named, unknown - named)
         named, unknown = self._peers[id(rule)]
         return set(named), set(unknown)
@@ -588,6 +593,7 @@ class _Evaluator:
         peer: str,
         scope: str,
         ingress: bool,
+        selected: str = "cluster workloads",
     ) -> None:
         direction = "ingress" if ingress else "egress"
         reason = (
@@ -599,7 +605,7 @@ class _Evaluator:
             return
         self.admitted.add((source, destination, reason))
         basis = (
-            f"{policy.kind} selects cluster workloads"
+            f"{policy.kind} selects {selected}"
             if ingress
             else f"{policy.kind} egress originates from selected workloads"
         )
@@ -618,7 +624,22 @@ class _Evaluator:
     def admit(
         self, policy: ClusterPolicy, rule: Rule, subject: str, peer: str, ingress: bool
     ) -> None:
-        self._admit(policy, rule, subject, peer, "selected workload", ingress)
+        outside = self.outside.known.get(peer)
+        if outside is None:
+            self._admit(policy, rule, subject, peer, "selected workload", ingress)
+        elif peer in self.own.get(id(rule), ()):
+            # A rule that takes these pods with a wider selector records the
+            # workloads of the scan alone, as it does without them.
+            self.nodes.setdefault(peer, outside.node())
+            self._admit(
+                policy,
+                rule,
+                subject,
+                peer,
+                outside.name,
+                ingress,
+                "pods outside the scan",
+            )
 
     def admit_network(
         self, policy: ClusterPolicy, rule: Rule, subject: str, network: str
@@ -774,11 +795,14 @@ def evaluate_cluster_policies(
     namespace_labels: dict[str, dict[str, str]],
     host_network: set[str],
     isolation: dict[str, dict[str, str]],
+    outside: OutsidePeers,
     blocked: bool = False,
 ) -> Evaluation:
     """What the policies of the evaluated versions add to a scan.
 
-    isolation holds the NetworkPolicy state of each workload. blocked says
+    isolation holds the NetworkPolicy state of each workload. outside holds
+    the peers of the NetworkPolicies of the scan that select none of its
+    workloads, and takes those of these policies. blocked says
     that the scan holds a policy of these kinds in a version that is not
     evaluated. Its rules may come first, so nothing is read from the others
     either. The same holds for a policy with a part that is not read.
@@ -794,11 +818,11 @@ def evaluate_cluster_policies(
             for workload in subjects
         }
         return result
-    evaluator = _Evaluator(subjects, namespace_labels, result)
+    evaluator = _Evaluator(subjects, namespace_labels, result, outside)
     result.denies = _deny_states(policies, evaluator, isolation)
-    _admin_tier(
-        [policy for policy in policies if policy.tier == ADMIN], evaluator, result
-    )
+    admin = [policy for policy in policies if policy.tier == ADMIN]
+    evaluator.declare(admin)
+    _admin_tier(admin, evaluator, result)
     result.nodes = list(evaluator.nodes.values())
     for (file, kind, name), diagnostics in sorted(evaluator.diagnostics.items()):
         for diagnostic in sorted(diagnostics):

@@ -40,6 +40,9 @@ KUBERNETES_PREFIXES = (
     "identity:group:",
     "boundary:rbac_role:",
     "boundary:rbac_cluster_role:",
+    # The pods that a network policy names and the scan does not hold.
+    "endpoint:namespace:",
+    "endpoint:pods:",
     "endpoint:",
 )
 

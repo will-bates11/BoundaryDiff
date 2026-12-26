@@ -203,8 +203,9 @@ def test_allow_over_an_isolated_workload_is_a_relationship(tmp_path, generation)
     ]
 
 
-def test_namespace_without_a_modeled_workload_gives_no_relationship(tmp_path):
-    """As for a NetworkPolicy, a peer is a workload of the scan."""
+def test_namespace_without_a_modeled_workload_is_a_peer_of_its_own(tmp_path):
+    """As for a NetworkPolicy, a peer that selects no workload of the scan is
+    a node that stands for its pods."""
     graph = _scan(
         tmp_path,
         _workload(),
@@ -212,7 +213,9 @@ def test_namespace_without_a_modeled_workload_gives_no_relationship(tmp_path):
         _policy("anp", ingress=[(ALLOW, [_in("monitoring")])]),
     )
 
-    assert _relationships(graph) == []
+    assert _relationships(graph) == [
+        _admitted("anp", source="endpoint:namespace:monitoring")
+    ]
     assert _isolation(graph)["ingress"] == "isolated"
     assert _gaps(graph) == []
 
@@ -369,7 +372,11 @@ def test_namespace_labels_are_read_from_the_namespace(tmp_path):
 def test_every_peer_of_a_rule_is_read(tmp_path):
     policy = _policy("anp", ingress=[(ALLOW, [_in("pay"), _in("monitoring")])])
 
-    assert _relationships(_scan(tmp_path, *WORKLOADS, policy)) == [_admitted("anp")]
+    assert _relationships(_scan(tmp_path, *WORKLOADS, policy)) == [
+        # No workload of the scan is in pay.
+        _admitted("anp", source="endpoint:namespace:pay"),
+        _admitted("anp"),
+    ]
 
 
 # The order of the rules and of the policies

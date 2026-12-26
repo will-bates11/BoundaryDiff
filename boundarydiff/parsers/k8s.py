@@ -46,6 +46,7 @@ from boundarydiff.parsers.gateway_api import (
 )
 from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import (
+    OutsidePeers,
     Workload,
     isolation_states,
     network_policy_graph,
@@ -1260,12 +1261,27 @@ def _parse_k8s_manifests(
     # 2c. NetworkPolicies, and the cluster-wide policies that are decided
     # around them.
     selection = isolation_states(policies, workloads)
+    # Read first: the admin tier decides for the pods outside the scan that a
+    # NetworkPolicy names, too.
+    outside = OutsidePeers(workloads, namespaces)
+    policy_graphs = []
+    for policy in policies:
+        current_file[0] = policy["file"]
+        try:
+            policy_graphs.append(
+                network_policy_graph(policy, workloads, namespaces, outside)
+            )
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{policy['file']}: invalid NetworkPolicy {policy['name']}"
+            ) from exc
     cluster_wide = evaluate_cluster_policies(
         cluster_policies,
         workloads,
         namespaces,
         host_network,
         selection,
+        outside,
         cluster_policies_blocked,
     )
     if not cluster_wide.evaluated:
@@ -1275,14 +1291,7 @@ def _parse_k8s_manifests(
         nodes_by_id.setdefault(node.id, node)
     edges.extend(cluster_wide.edges)
     gaps.extend(cluster_wide.gaps)
-    for policy in policies:
-        current_file[0] = policy["file"]
-        try:
-            graph = network_policy_graph(policy, workloads, namespaces)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
-            raise ValueError(
-                f"{policy['file']}: invalid NetworkPolicy {policy['name']}"
-            ) from exc
+    for graph in policy_graphs:
         for node in graph.nodes:
             nodes_by_id.setdefault(node.id, node)
         edges.extend(

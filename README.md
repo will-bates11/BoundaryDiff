@@ -996,6 +996,9 @@ change to `prod` alone is reported for `prod`.
   identity that an annotation of a ServiceAccount names: an IAM role, a
   Google service account, or an Azure identity is one node whichever
   environment names it.
+- The pods that a network policy names outside the scan belong to the
+  environment of the policy: `endpoint:namespace:overlays/prod/monitoring`
+  and `endpoint:pods:overlays/prod/team=ops:app=scraper`.
 - Manifests outside every named directory are scanned together as one more
   cluster, with the IDs they have without the option.
 - A directory is named from the scan path down, with `/` between its parts
@@ -1054,7 +1057,10 @@ and its finding is marked as modified.
 Kubernetes NetworkPolicy relationships describe declared permissions. Ingress and
 egress can select modeled workloads by namespace and pod labels, combine label
 expressions, or specify CIDR peers with exclusions. A rule with unrestricted peers
-is represented explicitly. Missing pod or namespace labels that matter to a selector
+is represented explicitly, and a peer that selects no workload of the scan is a
+node of its own (see
+[Network policy peers outside the scan](#network-policy-peers-outside-the-scan)).
+Missing pod or namespace labels that matter to a selector
 produce a warning. Kubernetes only applies NetworkPolicy through a supporting network
 plugin. BoundaryDiff does not simulate combined ingress and egress policy, live routing,
 controller configuration, or authentication. Terraform modules, external
@@ -1870,6 +1876,65 @@ A kind without a group in this table is matched by name in any group. `Route`
 and `Mapping` are too general for that and are matched in their group only,
 so one without `apiVersion` is not recognized.
 
+### Network policy peers outside the scan
+
+A rule of a NetworkPolicy, or an `Allow` rule of the admin tier of a
+[cluster-wide policy](#cluster-wide-network-policies), often names pods that
+are deployed from another repository: a platform repository admits the
+`monitoring` namespace, and the workloads of that namespace live elsewhere.
+A peer that selects no workload of the scan is therefore a node of its own,
+so that the relationship exists and a diff shows it:
+
+| Peer | Node |
+| --- | --- |
+| Every pod of namespaces that the peer names by `kubernetes.io/metadata.name`, with `matchLabels` or with `In` | `endpoint:namespace:monitoring`, one node for each namespace |
+| Any other peer | `endpoint:pods:<namespace selector>:<pod selector>`, as in `endpoint:pods:team=ops:app=scraper` |
+
+- A selector is written in the form that kubectl takes, with its
+  requirements sorted and each written once: `app=db`, `app in (cache,db)`,
+  `app notin (api,web)`, `legacy` for `Exists`, and `!legacy` for
+  `DoesNotExist`, joined by commas. An `In` with one value is `app=db`. The
+  selector of everything is empty, so `endpoint:pods:team=ops:` stands for
+  every pod of the namespaces with `team=ops`.
+- A peer of a NetworkPolicy without a `namespaceSelector` selects pods of
+  the namespace of the policy, which is then the namespace it names:
+  `endpoint:pods:kubernetes.io/metadata.name=shop:app=db`.
+- A peer that names its namespaces is read namespace by namespace. A
+  namespace in which the peer selects a workload of the scan keeps the
+  relationships to its workloads, and each other namespace gets its node.
+  Naming one more namespace therefore shows as a new relationship.
+- Any other peer gets its node only if it selects no workload of the scan at
+  all. A selector that selects one records the relationships to the
+  workloads it selects and nothing else, as before
+  ([#73](https://github.com/will-bates11/BoundaryDiff/issues/73)).
+- A peer that may select a workload, because the manifests do not show the
+  labels that decide it, stays a `k8s.network_policy_unresolved` gap and
+  gets no node for the namespace of that workload.
+- The relationship has private exposure, with the basis
+  `NetworkPolicy selects pods outside the scan`, and is scored as the same
+  rule is for a workload of the scan. Its reason names the peer, as in
+  `NetworkPolicy ingress on all ports with peer namespace monitoring`. The
+  node is new with the first rule that names the peer, and is then a
+  finding of its own, as any new endpoint is.
+- The admin tier is read in order for these peers too. A `Deny` or a `Pass`
+  before an `Allow` leaves no relationship where it certainly takes every
+  pod of the peer: it selects every pod, names the same namespace, or is
+  written with the same selector. A `Deny` for all ports likewise takes away
+  the relationship that a NetworkPolicy declares with such a peer. A rule
+  that only may take the pods, for example by a namespace label that no
+  Namespace manifest shows, leaves the relationship standing. Declare the
+  Namespace with its labels to have it decided.
+- A node is written only for a policy that selects a workload, and the
+  baseline tier adds no relationship.
+- A selector that the API does not accept stops the scan, as any other
+  malformed NetworkPolicy does: an operator that is none of the four, a
+  label or a value that is not text, or values where the operator takes
+  none. Before 0.40.0 this depended on whether a workload was compared with
+  the part that is wrong.
+- A snapshot of a version before 0.40.0 holds none of these nodes. The first
+  diff across the upgrade reports each as a new node with a new
+  relationship, so regenerate both sides with one version.
+
 ### Cluster-wide network policies
 
 The cluster-wide policies of the Kubernetes network policy API, group
@@ -1901,11 +1966,11 @@ What the scan records of the admin tier:
   direction. Removing the rule shows them as new relationships.
 - A `Pass` rule hands the peer on to NetworkPolicy, so no later rule of the
   tier decides for it.
-- Subjects and peers are workloads of the scan, selected by `namespaces` or
-  by `pods`, as for a NetworkPolicy. A peer that selects no workload of the
-  scan gives no relationship
-  ([#56](https://github.com/will-bates11/BoundaryDiff/issues/56)). An egress
-  rule to `networks` is a relationship to each address range.
+- Subjects are workloads of the scan, selected by `namespaces` or by `pods`,
+  as for a NetworkPolicy. So are peers, and a peer of an `Allow` rule that
+  selects no workload of the scan is a node of its own (see
+  [Network policy peers outside the scan](#network-policy-peers-outside-the-scan)).
+  An egress rule to `networks` is a relationship to each address range.
 - The `network_isolation` states stay as they are. They say whether a
   NetworkPolicy selects the workload, and a relationship of the admin tier
   over an `isolated` workload is traffic that the isolation does not stop.
@@ -2288,11 +2353,13 @@ Detection:
   coverage gaps and are not evaluated. The scan reads neither what they
   isolate nor what they allow, and only the kinds listed under
   [Policies of other kinds](#policies-of-other-kinds) are recognized.
-- A peer of a `NetworkPolicy`, or of a cluster-wide policy, that selects no
-  workload of the scan records nothing: no relationship and no coverage gap.
-  A rule that admits a namespace whose workloads are deployed from another
-  repository is therefore not shown
-  ([#56](https://github.com/will-bates11/BoundaryDiff/issues/56)).
+- A peer of a `NetworkPolicy`, or of a cluster-wide policy, that selects a
+  workload of the scan records the workloads it selects and not the pods it
+  takes outside the scan, unless it names its namespaces. Widening such a
+  selector, or replacing it with the selector of every namespace, can leave
+  the relationships as they are
+  ([#73](https://github.com/will-bates11/BoundaryDiff/issues/73)). See
+  [Network policy peers outside the scan](#network-policy-peers-outside-the-scan).
 - A resource of another project that only restricts traffic, such as an
   Istio `AuthorizationPolicy` or an OpenShift `EgressFirewall`, is not read
   and is no coverage gap. What it drops still shows as a relationship.
