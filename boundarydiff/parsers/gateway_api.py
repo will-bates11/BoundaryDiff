@@ -17,6 +17,9 @@ the exposure of the call is unknown and the Gateway is a coverage gap. A
 wrong private is the dangerous error, so nothing is inferred from a name
 that only looks like one.
 
+A route that asks for default Gateways is claimed by the Gateways of the
+scan that are one, under the same listener rules.
+
 A reference that the scan cannot confirm, to a Gateway, a Service, or across
 namespaces without a ReferenceGrant, is still a call, with a gap.
 """
@@ -35,6 +38,11 @@ from boundarydiff.model.boundary import (
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers.network_policy import NAMESPACE_NAME_LABEL
 from boundarydiff.parsers.network_policy import _matches as selector_matches
+from boundarydiff.parsers.service_exposure import PROVIDERS
+from boundarydiff.parsers.service_exposure import _declared as declared_schemes
+from boundarydiff.parsers.service_exposure import (
+    _load_balancer_scheme as load_balancer_scheme,
+)
 
 GATEWAY_GROUP = "gateway.networking.k8s.io"
 HTTP_KINDS = frozenset({"GRPCRoute", "HTTPRoute"})
@@ -53,7 +61,12 @@ LISTENER_SET_UNRESOLVED = (
     "Gateway selects the namespaces of its ListenerSets by label and the "
     "labels of the ListenerSet namespace are not in the scan input"
 )
-DEFAULT_GATEWAYS = "Route asks for default Gateways, which are not evaluated"
+DEFAULT_GATEWAYS_ABSENT = (
+    "Route asks for default Gateways and the scan input holds none"
+)
+DEFAULT_SCOPE_UNKNOWN = (
+    "Route asks for default Gateways of a scope that is not evaluated"
+)
 # The route kinds that a listener of each protocol of the API takes when it
 # lists none. A TLSRoute needs a TLS listener, and a TCPRoute also forwards
 # what a TLS listener terminates. Any other protocol belongs to an
@@ -111,6 +124,39 @@ AWS_SCHEMES = {
     "internal": ExposureState.PRIVATE,
     "internet-facing": ExposureState.PUBLIC,
 }
+# Controllers that run in the cluster and create a Service of type
+# LoadBalancer for each Gateway, with the annotations of
+# spec.infrastructure.annotations on it. The cloud provider then creates the
+# load balancer that those annotations ask for, as it does for a Service in
+# the scan. Read from the source of each controller:
+#   Istio, pilot/pkg/config/kube/gatewaycommon: the default Service type of
+#     the class is LoadBalancer, the networking.istio.io/service-type
+#     annotation of the Gateway overrides it, an address makes the Gateway
+#     use a Service made by hand or a fixed IP, and a ConfigMap, named by
+#     spec.infrastructure.parametersRef or labeled as the defaults of the
+#     class, patches the Service.
+#   Envoy Gateway, internal/gatewayapi and internal/infrastructure: the
+#     Service type defaults to LoadBalancer, an EnvoyProxy named by the
+#     parametersRef of the GatewayClass or the Gateway configures the
+#     Service, and addresses become its external IPs.
+#   Cilium, operator/pkg/model: the Service type defaults to LoadBalancer,
+#     and a CiliumGatewayClassConfig named by the GatewayClass changes it.
+# Each also has settings of its installation that no manifest of a Gateway
+# shows, such as the host network mode of Cilium. The scan takes the
+# controller to run with the defaults of its installation, so private is
+# established only by an annotation that the Gateway itself carries.
+# NGINX Gateway Fabric is left out: its Helm chart always gives the
+# GatewayClass an NginxProxy that configures the Service, and before
+# version 2.0 one Service made by the chart served every Gateway.
+ISTIO_CONTROLLER = "istio.io/gateway-controller"
+SERVICE_CONTROLLERS = {
+    ISTIO_CONTROLLER: "Istio",
+    "gateway.envoyproxy.io/gatewayclass-controller": "Envoy Gateway",
+    "io.cilium/gateway-controller": "Cilium",
+}
+ISTIO_SERVICE_TYPE = "networking.istio.io/service-type"
+# The label of the ConfigMap that holds the defaults of an Istio class.
+ISTIO_CLASS_DEFAULTS = "gateway.istio.io/defaults-for-class"
 
 
 def _mapping(value: Any) -> dict:
@@ -144,6 +190,8 @@ class GatewayResources:
     # LoadBalancerConfiguration manifest of a (namespace, name).
     classes: dict[Any, list[dict]] = field(default_factory=dict)
     configurations: dict[tuple[str, Any], list[dict]] = field(default_factory=dict)
+    # The Istio classes whose defaults a ConfigMap of the scan sets.
+    class_defaults: set[str] = field(default_factory=set)
     # The labels of the Namespace manifests by name.
     namespace_labels: dict[str, dict] = field(default_factory=dict)
     # The cloud provider of the cluster, if the scan is told.
@@ -313,15 +361,78 @@ def _aws_exposure(
     return Exposure(state, f"AWS Load Balancer Controller scheme {scheme}")
 
 
+def _controller_exposure(
+    gateway_spec: dict,
+    own_annotations: dict,
+    class_name: str,
+    resources: GatewayResources,
+) -> Exposure | None:
+    """The exposure of the Service that a controller in the cluster creates
+    for a Gateway. own_annotations are those of the Gateway itself."""
+    declared = resources.classes.get(class_name) or [{}]
+    controller = declared[0].get("controllerName")
+    if (
+        not isinstance(controller, str)
+        or controller not in SERVICE_CONTROLLERS
+        or any(spec.get("controllerName") != controller for spec in declared)
+        # Parameters configure the Service, and the scan does not read them.
+        or any(spec.get("parametersRef") is not None for spec in declared)
+    ):
+        return None
+    infrastructure = _mapping(gateway_spec.get("infrastructure"))
+    annotations = _mapping(infrastructure.get("annotations"))
+    if infrastructure.get("parametersRef") is not None or _items(
+        gateway_spec.get("addresses")
+    ):
+        return None
+    product = SERVICE_CONTROLLERS[controller]
+    if controller == ISTIO_CONTROLLER:
+        if class_name in resources.class_defaults:
+            return None
+        if own_annotations.get(ISTIO_SERVICE_TYPE, "LoadBalancer") != "LoadBalancer":
+            return None
+    if resources.provider not in PROVIDERS:
+        # Which annotation the cluster reads, and what it creates without
+        # one, depends on the provider.
+        return None
+    if not annotations and (
+        declared_schemes(own_annotations, (resources.provider,))
+        or load_balancer_scheme({}, own_annotations, resources.provider)
+        != "internet-facing"
+    ):
+        # Whether a controller copies the annotations of the Gateway itself
+        # to the Service is a setting of its own, so one that would change
+        # the load balancer says neither internal nor public.
+        return None
+    scheme = load_balancer_scheme({}, annotations, resources.provider)
+    if scheme == "internal":
+        return Exposure(
+            ExposureState.PRIVATE, f"{product} Gateway Service with an internal scheme"
+        )
+    if scheme == "internet-facing":
+        return Exposure(
+            ExposureState.PUBLIC,
+            f"{product} Gateway Service without an internal scheme",
+        )
+    return None
+
+
 def gateway_exposure(
-    gateway_spec: dict, namespace: str, resources: GatewayResources
+    gateway_spec: dict,
+    own_annotations: dict,
+    namespace: str,
+    resources: GatewayResources,
 ) -> Exposure:
-    """Where a Gateway is reached from, if that is established."""
+    """Where a Gateway is reached from, if that is established.
+
+    own_annotations are those of the Gateway itself, and namespace is its
+    namespace.
+    """
     class_name = gateway_spec.get("gatewayClassName")
     exposure = None
     if not isinstance(class_name, str):
-        pass
-    elif resources.provider == "gke":
+        return Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
+    if resources.provider == "gke":
         exposure = _class_exposure(
             GKE_CLASSES, GKE_CONTROLLER, "GKE Gateway", class_name, resources
         )
@@ -343,7 +454,13 @@ def gateway_exposure(
             exposure = None
     elif resources.provider == "aws":
         exposure = _aws_exposure(gateway_spec, namespace, class_name, resources)
-    return exposure or Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
+    return (
+        exposure
+        # A class of a cloud provider is served by its controller, so a
+        # class that a controller in the cluster serves is none of those.
+        or _controller_exposure(gateway_spec, own_annotations, class_name, resources)
+        or Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
+    )
 
 
 def _allows_kind(listener: dict, route_kind: str) -> bool:
@@ -519,10 +636,6 @@ def route_graph(
     def gap(code: str, message: str) -> None:
         result.gaps.append(CoverageGap(code, route["file"], route["name"], message))
 
-    if spec.get("useDefaultGateways") not in (None, "", "None"):
-        # Which Gateways claim the route is decided by the Gateways of the
-        # cluster, not by the route.
-        gap("k8s.route_parent_unmodeled", DEFAULT_GATEWAYS)
     parents = []
     for ref in map(_mapping, _items(spec.get("parentRefs"))):
         parent_kind = _parent_kind(ref)
@@ -539,7 +652,21 @@ def route_graph(
                 ref.get("port"),
             )
         )
-    if not parents:
+    scope = spec.get("useDefaultGateways")
+    defaults_absent = False
+    if scope == "All":
+        # A default Gateway claims the route under the usual listener rules,
+        # whichever listener the route names.
+        claiming = sorted(
+            key
+            for key, gateway in resources.gateways.items()
+            if _read(gateway, "Gateway", lambda s: s.get("defaultScope")) == "All"
+        )
+        parents.extend(("Gateway", *key, None, None) for key in claiming)
+        defaults_absent = not claiming
+    elif scope not in (None, "", "None"):
+        gap("k8s.route_parent_unmodeled", DEFAULT_SCOPE_UNKNOWN)
+    if not parents and not defaults_absent:
         # No Gateway serves the route, so it is a way to nothing.
         return result
 
@@ -591,6 +718,24 @@ def route_graph(
     # The API server drops the hostnames of a kind that has none.
     route_hostnames = [] if kind in HOSTLESS_KINDS else _items(spec.get("hostnames"))
     undecided: list[str] = []
+
+    def serve(hostnames: list, exposure: Exposure, where: str) -> None:
+        for host in hostnames:
+            if host not in result.hostnames:
+                result.hostnames.append(host)
+            for target, text in calls:
+                result.edges.append(
+                    Edge(
+                        from_node=f"endpoint:{host}",
+                        to_node=target,
+                        type=EdgeType.CALLS,
+                        evidence=[evidence],
+                        reason=f"{text}; {where}",
+                        exposure=exposure,
+                        network_rule=NetworkRule.INGRESS,
+                    )
+                )
+
     for parent_kind, parent_namespace, parent_name, section, port in parents:
         where = f"{parent_kind} {parent_namespace}/{parent_name}"
         # The manifest that holds the listeners, and the Gateway behind it.
@@ -664,27 +809,30 @@ def route_graph(
                 "Gateway",
                 lambda s: (
                     s.get("gatewayClassName"),
-                    gateway_exposure(s, gateway_key[0], resources),
+                    gateway_exposure(
+                        s,
+                        _mapping(
+                            _mapping(gateway["doc"].get("metadata")).get("annotations")
+                        ),
+                        gateway_key[0],
+                        resources,
+                    ),
                 ),
             )
             if exposure.state == ExposureState.UNKNOWN:
                 result.gateways.append(gateway_key)
             where = f"{where} class {class_name or 'unspecified'}"
-        for host in hostnames:
-            if host not in result.hostnames:
-                result.hostnames.append(host)
-            for target, text in calls:
-                result.edges.append(
-                    Edge(
-                        from_node=f"endpoint:{host}",
-                        to_node=target,
-                        type=EdgeType.CALLS,
-                        evidence=[evidence],
-                        reason=f"{text}; {where}",
-                        exposure=exposure,
-                        network_rule=NetworkRule.INGRESS,
-                    )
-                )
+        serve(hostnames, exposure, where)
+    if defaults_absent:
+        # The route asks to be published, and default Gateways are often
+        # kept in another repository. One that is not in the scan cannot
+        # reject the route.
+        gap("k8s.route_gateway_unresolved", DEFAULT_GATEWAYS_ABSENT)
+        serve(
+            route_hostnames or ["*"],
+            Exposure(ExposureState.UNKNOWN, DEFAULT_GATEWAYS_ABSENT),
+            "default Gateways absent from the scan",
+        )
     if result.hostnames:
         result.gaps.extend(unconfirmed)
     for message in undecided:

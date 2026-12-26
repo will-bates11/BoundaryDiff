@@ -907,7 +907,7 @@ scan is incomplete:
 
 - `XListenerSet`, the `ListenerSet` of the experimental channel of the
   Gateway API
-  ([#50](https://github.com/will-bates11/BoundaryDiff/issues/50)).
+  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)).
 - Kinds of other projects that publish a Service (see
   [Exposure kinds of other projects](#exposure-kinds-of-other-projects)).
 - Workload kinds of other projects: an Argo `Rollout`, an OpenShift
@@ -943,6 +943,9 @@ that shares its kind with a built-in one is not read as that one:
 - A `LoadBalancerConfiguration` only configures a Gateway. One of another
   group, or without `apiVersion`, is not taken for that of the AWS Load
   Balancer Controller: it is not read and leaves no gap.
+- A `ConfigMap` is read only when it carries the label
+  `gateway.istio.io/defaults-for-class`, which makes it the defaults of an
+  Istio Gateway class. Any other ConfigMap is not read.
 - The kinds that are gaps by name, such as `XListenerSet` or `Rollout`, are
   gaps in any group.
 
@@ -969,10 +972,9 @@ like an Ingress rule:
 - **Parents.** A route is served by the Gateways and ListenerSets in its
   `parentRefs` that accept it. A route without a parent adds nothing. A
   route with several is a call through each that accepts it.
-- **Default Gateways.** A route that sets `useDefaultGateways` is also
-  claimed by Gateways it does not name. Those are not evaluated: the scan
-  records `k8s.route_parent_unmodeled` and reads the parents the route names
-  ([#50](https://github.com/will-bates11/BoundaryDiff/issues/50)).
+- **Default Gateways.** A route that sets `useDefaultGateways: All` is also
+  served by the Gateways of the scan that set `defaultScope: All`, see
+  [Default Gateways](#default-gateways).
 
 #### Which routes a Gateway serves
 
@@ -1038,12 +1040,36 @@ names the Gateway is asked of the listeners of the Gateway alone.
 - Two listeners that conflict, such as one port with two protocols, are both
   read: the scan does not work out which of them the controller accepts.
 
+#### Default Gateways
+
+A Gateway with `defaultScope: All` claims every route that sets
+`useDefaultGateways: All`, without the route naming it.
+
+- **The usual rules hold.** A default Gateway serves the route only where a
+  listener allows it, by namespace, kind, and hostname. It is asked of all
+  its listeners, also when the route names one of them as a parent. The
+  listeners of a ListenerSet are not asked.
+- **It adds to the parents.** The route is served by the parents it names
+  and by every default Gateway of the scan. One that the route also names
+  serves it once.
+- **A scan without a default Gateway cannot reject the route.** The route
+  asks to be published, and default Gateways are often kept in another
+  repository. When the scan holds no Gateway with `defaultScope: All`, the
+  route is an endpoint for each of its hostnames, or `*`, with `unknown`
+  exposure, and the scan records `k8s.route_gateway_unresolved`.
+- **A scan with a default Gateway is taken to hold all of them.** A default
+  Gateway that is kept elsewhere is then not seen, as a Gateway that a
+  route does not name cannot be missed.
+- `useDefaultGateways: None`, or no value, asks for none. Any other value
+  is a scope the API does not define: the scan records
+  `k8s.route_parent_unmodeled` and reads the parents the route names.
+
 #### Where a Gateway is reached from
 
 Whether an endpoint can be reached from the internet depends on the load
-balancer that the controller behind the class of the Gateway creates. It is
-established only when the scan is told the provider of the cluster, and only
-in these cases:
+balancer that the controller behind the class of the Gateway creates. For a
+controller of a cloud provider it is established only when the scan is told
+the provider of the cluster, and only in these cases:
 
 | Provider | What decides | Exposure |
 | --- | --- | --- |
@@ -1097,12 +1123,57 @@ sets it.
   controller defines, or when the `GatewayClass` or a configuration is
   declared more than once with different content.
 
+**Istio, Envoy Gateway, and Cilium.** These controllers run in the cluster
+and create a Service of type `LoadBalancer` for each Gateway, with the
+annotations of `spec.infrastructure.annotations` on it. The cloud provider
+then creates the load balancer those annotations ask for. The exposure of
+the Gateway is read as that of such a Service:
+
+| What decides | Exposure |
+| --- | --- |
+| `spec.infrastructure.annotations` holds the internal annotation of the provider the scan is told, as for a [Service](#node-identity) | `private` |
+| The scan is told the provider, and no annotation declares an internal scheme | `public` |
+
+- The `GatewayClass` must be in the scan and name the controller:
+  `istio.io/gateway-controller`,
+  `gateway.envoyproxy.io/gatewayclass-controller`, or
+  `io.cilium/gateway-controller`. A class name such as `istio` does not say
+  which controller serves it.
+- The basis names the controller, as in
+  `Istio Gateway Service with an internal scheme` or
+  `Cilium Gateway Service without an internal scheme`.
+- Nothing is established when something in the scan changes the Service and
+  is not read
+  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)):
+  - `spec.parametersRef` on the `GatewayClass`, or
+    `spec.infrastructure.parametersRef` on the Gateway, such as an
+    `EnvoyProxy`, a `CiliumGatewayClassConfig`, or an Istio `ConfigMap`.
+  - A `ConfigMap` with the label `gateway.istio.io/defaults-for-class` for
+    the class of an Istio Gateway.
+  - `spec.addresses` on the Gateway.
+  - An Istio `networking.istio.io/service-type` annotation on the Gateway
+    with a value other than `LoadBalancer`.
+  - An annotation on the Gateway itself (`metadata.annotations`) that
+    would change the load balancer if it were on the Service, when
+    `spec.infrastructure.annotations` holds none: a scheme annotation of the
+    provider, an internal annotation of another provider, or one that hands
+    the load balancer to another controller. Whether a controller copies
+    those to the Service is a setting of its own.
+- Nothing is established either when the annotation is one of another
+  provider, when two annotations contradict each other, or when the
+  `GatewayClass` is declared more than once with different content.
+- **Assumption.** Each controller also has settings of its installation that
+  no manifest of a Gateway shows, such as the host network mode of Cilium,
+  the default `EnvoyProxy` of an Envoy Gateway installation, or replaced
+  templates in Istio. The scan takes the controller to run with the defaults
+  of its installation, in a version that supports `spec.infrastructure`.
+  This is why `private` needs an annotation that the Gateway itself carries.
+- NGINX Gateway Fabric establishes nothing: its Helm chart always gives the
+  `GatewayClass` an `NginxProxy` that configures the Service.
+
 Every other case is `unknown` exposure, and the Gateway is a
-`k8s.gateway_exposure_unknown` coverage gap
-([#50](https://github.com/will-bates11/BoundaryDiff/issues/50)).
-That includes a class of a controller that runs in the cluster, such as
-Istio, Cilium, Envoy Gateway, or NGINX Gateway Fabric, and a Gateway without
-a class.
+`k8s.gateway_exposure_unknown` coverage gap. That includes a class of any
+other controller and a Gateway without a class.
 
 A reference that the scan cannot confirm is still a call, with a gap:
 
@@ -1110,11 +1181,11 @@ A reference that the scan cannot confirm is still a call, with a gap:
 | --- | --- |
 | `k8s.gateway_exposure_unknown` | The Gateway serves a route, itself or through a ListenerSet, and its exposure is not established. Recorded once for the Gateway. |
 | `k8s.route_attachment_unresolved` | A listener selects the namespaces of its routes by label, or a Gateway those of its ListenerSets, and the labels of that namespace are not in the scan input. The route is served. |
-| `k8s.route_gateway_unresolved` | A parent Gateway or ListenerSet, or the Gateway of a parent ListenerSet, is absent from the scan input. |
+| `k8s.route_gateway_unresolved` | A parent Gateway or ListenerSet, or the Gateway of a parent ListenerSet, is absent from the scan input, or the route asks for default Gateways and the scan input holds none. |
 | `k8s.route_service_unresolved` | A backend Service is absent from the scan input. |
 | `k8s.route_reference_not_granted` | A backend is in another namespace, and no `ReferenceGrant` in that namespace allows routes of this kind and namespace to use the Service. |
 | `k8s.route_backend_unmodeled` | A backend is not a Service of the core group, or has no name. No call is recorded. |
-| `k8s.route_parent_unmodeled` | A parent is not a Gateway or a ListenerSet, such as the Service parent of a mesh route, the parent of a ListenerSet is not a Gateway, or the route asks for default Gateways. Nothing is recorded for that parent. |
+| `k8s.route_parent_unmodeled` | A parent is not a Gateway or a ListenerSet, such as the Service parent of a mesh route, the parent of a ListenerSet is not a Gateway, or the route asks for default Gateways of a scope the API does not define. Nothing is recorded for that parent. |
 
 A parent that is absent from the scan cannot reject a route, so the route is
 an endpoint for each of its hostnames, or `*`. A ListenerSet in the scan
@@ -1336,13 +1407,19 @@ Detection:
   related to the role its pods can assume
   ([#44](https://github.com/will-bates11/BoundaryDiff/issues/44)).
 - The exposure of a Gateway API route is established only for GKE classes,
-  Azure Application Gateway for Containers classes, and the AWS Load
-  Balancer Controller, each with `--kubernetes-provider`. For a controller
-  that runs in the cluster, such as Istio, Cilium, Envoy Gateway, or NGINX
-  Gateway Fabric, it is unknown. Default Gateways (`useDefaultGateways`) are
-  not evaluated, and `XListenerSet` is a coverage gap
-  ([#50](https://github.com/will-bates11/BoundaryDiff/issues/50)).
-  A route that its Gateway does not serve is not mentioned in a report.
+  Azure Application Gateway for Containers classes, the AWS Load Balancer
+  Controller, and a Gateway of Istio, Envoy Gateway, or Cilium whose Service
+  nothing in the scan changes. The resources that configure that Service,
+  such as an `EnvoyProxy`, a `CiliumGatewayClassConfig`, or an Istio
+  `ConfigMap`, are not read, so a Gateway that uses one has unknown
+  exposure, and so has every Gateway of NGINX Gateway Fabric. `XListenerSet`
+  is a coverage gap
+  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)).
+- For a Gateway of Istio, Envoy Gateway, or Cilium, the scan takes the
+  controller to run with the defaults of its installation. A setting that
+  no manifest of the Gateway shows, such as the host network mode of
+  Cilium, is not seen.
+- A route that its Gateway does not serve is not mentioned in a report.
 - Exposure kinds of other projects, such as an OpenShift `Route` or an Istio
   `VirtualService`, are coverage gaps and are not evaluated. Only the kinds
   listed under

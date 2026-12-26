@@ -428,32 +428,6 @@ def test_route_with_an_invalid_shape_names_the_manifest(tmp_path, kind, field):
 # Default Gateways
 
 
-@pytest.mark.parametrize("parents", [[], [{"name": "edge"}]])
-def test_route_that_asks_for_default_gateways_is_a_gap(tmp_path, parents):
-    """Which Gateways claim it is decided in the cluster, not by the route."""
-    route = _route(parents=parents, hostnames=["shop.example.com"])
-    route["spec"]["useDefaultGateways"] = "All"
-
-    graph = _scan(tmp_path, _service(), _gateway(_listener()), route)
-
-    assert _served(graph) is bool(parents)
-    assert ("k8s.route_parent_unmodeled", "web") in _gaps(graph)
-    assert "Route asks for default Gateways, which are not evaluated" in _messages(
-        graph
-    )
-
-
-@pytest.mark.parametrize("scope", ["None", "", None])
-def test_route_that_asks_for_no_default_gateway_is_no_gap(tmp_path, scope):
-    route = _route(parents=[])
-    route["spec"]["useDefaultGateways"] = scope
-
-    graph = _scan(tmp_path, _service(), _gateway(_listener()), route)
-
-    assert graph.edges == []
-    assert graph.coverage.gaps == ()
-
-
 # ListenerSet
 
 

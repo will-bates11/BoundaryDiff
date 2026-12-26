@@ -7,6 +7,43 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The exposure of a Gateway of Istio, Envoy Gateway, or Cilium is
+  established ([#50](https://github.com/will-bates11/BoundaryDiff/issues/50)).
+  These controllers create a Service of type `LoadBalancer` for a Gateway
+  and copy `spec.infrastructure.annotations` onto it, so the Gateway is read
+  as that Service is: `private` with the internal annotation of the provider
+  the scan is told, `public` without one.
+  - The `GatewayClass` must be in the scan and name the controller.
+  - Whatever changes the Service and is not read keeps the exposure
+    `unknown`: parameters of the class or the Gateway, an Istio `ConfigMap`
+    of class defaults, an Istio `networking.istio.io/service-type`
+    annotation, `spec.addresses`, and a scheme annotation on the Gateway
+    itself
+    ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)).
+  - The scan takes the controller to run with the defaults of its
+    installation.
+- A route that sets `useDefaultGateways: All` is served by the Gateways of
+  the scan that set `defaultScope: All`, under the usual listener rules.
+  When the scan holds no default Gateway, the route is an endpoint with
+  `unknown` exposure and a `k8s.route_gateway_unresolved` gap, since a
+  Gateway outside the scan cannot reject it.
+
+### Changed
+
+- Compatibility with 0.21.0:
+  - A Gateway of Istio, Envoy Gateway, or Cilium that the rules cover moves
+    from `unknown` to `public` or `private` when the scan is told the
+    provider. The exposure is part of what identifies a relationship, so
+    compare snapshots written by one version.
+  - A route that asks for default Gateways recorded
+    `k8s.route_parent_unmodeled`. It no longer does, and it can gain an
+    endpoint and calls through a default Gateway, or through none in the
+    scan with `k8s.route_gateway_unresolved`.
+  - A `ConfigMap` with the label `gateway.istio.io/defaults-for-class` is a
+    scan input.
+
 ## 0.21.0 - 2026-12-25
 
 ### Added

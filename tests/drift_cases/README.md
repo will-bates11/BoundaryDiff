@@ -68,6 +68,10 @@ public ingress and any added medium-or-higher risk finding.
   through the TLS passthrough listener of a Gateway. The route is an
   endpoint that calls the Service, with unknown exposure, so the public
   ingress rule blocks it as it blocks an `HTTPRoute`.
+- `gateway-default-claim` adds an `HTTPRoute` that names no parent and asks
+  for default Gateways. The Gateway of the scan is one, so it serves the
+  route: the route is an endpoint that calls the `admin` Service, and the
+  public ingress rule blocks it.
 - `gateway-route-not-allowed` adds an `HTTPRoute` in the namespace `team`
   that names a Gateway in `prod`. The listener of the Gateway takes routes of
   its own namespace only, so the Gateway does not serve the route: nothing

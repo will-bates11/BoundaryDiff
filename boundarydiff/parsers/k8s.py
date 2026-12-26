@@ -23,6 +23,7 @@ from boundarydiff.parsers.gateway_api import (
     AWS_GROUP,
     EXPOSURE_UNKNOWN,
     GATEWAY_GROUP,
+    ISTIO_CLASS_DEFAULTS,
     ROUTE_KINDS,
     GatewayResources,
     route_graph,
@@ -552,6 +553,26 @@ def _parse_k8s_manifests(
                             unevaluated_everywhere = True
                         else:
                             unevaluated_namespaces.add(policy_namespace)
+                    continue
+                if kind == "ConfigMap":
+                    # Most repositories hold ConfigMaps. One is read only
+                    # for the label that makes it the defaults of an Istio
+                    # Gateway class, and its shape is not judged.
+                    metadata = doc.get("metadata")
+                    labels = (
+                        metadata.get("labels") if isinstance(metadata, dict) else {}
+                    )
+                    class_name = (
+                        labels.get(ISTIO_CLASS_DEFAULTS)
+                        if isinstance(labels, dict)
+                        else None
+                    )
+                    if isinstance(class_name, str) and _api_group(doc) in (
+                        None,
+                        CORE_GROUP,
+                    ):
+                        inputs.add(file_path)
+                        gateway_resources.class_defaults.add(class_name)
                     continue
                 if not isinstance(kind, str) or kind not in KIND_GROUPS:
                     continue
