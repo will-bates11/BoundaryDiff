@@ -3,8 +3,12 @@
 Kubernetes NetworkPolicy is not the only resource that decides which traffic
 a pod accepts. An AdminNetworkPolicy is decided before any NetworkPolicy, and
 the policies of Cilium, Calico, and Antrea can allow what a NetworkPolicy
-would drop. The scan evaluates none of them, so it says that it holds one and
-stops calling the workloads in its reach isolated.
+would drop. Where the scan does not evaluate one, it says that it holds it
+and stops calling the workloads in its reach isolated.
+
+The cluster-wide kinds of policy.networking.k8s.io are evaluated in some
+versions, see test_cluster_network_policy.py. A resource of one of those
+kinds in any other group is one of these.
 """
 
 import pytest
@@ -17,8 +21,8 @@ from boundarydiff.parsers.k8s import parse_k8s_manifests
 UNMODELED = "k8s.resource_kind_unmodeled"
 # Cluster-scoped kinds, with a group that serves each.
 CLUSTER_WIDE = {
-    "AdminNetworkPolicy": "policy.networking.k8s.io/v1alpha1",
-    "BaselineAdminNetworkPolicy": "policy.networking.k8s.io/v1alpha1",
+    "AdminNetworkPolicy": "policy.example.io/v1alpha1",
+    "BaselineAdminNetworkPolicy": "policy.example.io/v1alpha1",
     "ClusterNetworkPolicy": "crd.antrea.io/v1beta1",
     "CiliumClusterwideNetworkPolicy": "cilium.io/v2",
     "GlobalNetworkPolicy": "projectcalico.org/v3",
@@ -117,13 +121,14 @@ def test_policy_kind_without_a_version_is_a_gap_without_a_group(tmp_path, kind):
     ]
 
 
-def test_upstream_cluster_network_policy_is_a_gap(tmp_path):
+def test_upstream_policy_of_another_version_is_a_gap_that_names_it(tmp_path):
     graph = _scan(
-        tmp_path, _other("ClusterNetworkPolicy", "policy.networking.k8s.io/v1alpha2")
+        tmp_path, _other("ClusterNetworkPolicy", "policy.networking.k8s.io/v1alpha1")
     )
 
     assert [message for _, _, message in _gaps(graph)] == [
-        "Resource kind ClusterNetworkPolicy of policy.networking.k8s.io is not modeled"
+        "Resource kind ClusterNetworkPolicy of policy.networking.k8s.io is not "
+        "modeled in version v1alpha1"
     ]
 
 
@@ -357,7 +362,7 @@ def test_each_policy_is_a_gap_of_its_own(tmp_path):
         tmp_path,
         _other("CiliumNetworkPolicy", "cilium.io/v2", name="a"),
         _other("CiliumNetworkPolicy", "cilium.io/v2", name="b"),
-        _other("AdminNetworkPolicy", "policy.networking.k8s.io/v1alpha1", name="c"),
+        _other("AdminNetworkPolicy", "policy.networking.k8s.io/v1alpha2", name="c"),
     )
 
     assert [resource for _, resource, _ in _gaps(graph)] == ["a", "b", "c"]

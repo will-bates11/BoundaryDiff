@@ -13,6 +13,9 @@ rules may change before 1.0.
 
 - Kubernetes manifests (`.yaml`, `.yml`)
   - `Service`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
+  - `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, and
+    `ClusterNetworkPolicy` of `policy.networking.k8s.io` (see
+    [Cluster-wide network policies](#cluster-wide-network-policies))
   - Gateway API: `Gateway`, `GatewayClass`, `ListenerSet`, `HTTPRoute`,
     `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`, `ReferenceGrant`, and
     the resources that configure the load balancer or Service of a Gateway:
@@ -707,7 +710,9 @@ the manifests do not establish it:
   [Kubernetes workloads](#kubernetes-workloads)).
 - A policy selects the workload, and the scan holds a policy of another kind
   that can reach it and is not evaluated (see
-  [Policies of other kinds](#policies-of-other-kinds)).
+  [Policies of other kinds](#policies-of-other-kinds)), or a cluster-wide
+  policy that is not evaluated (see
+  [Cluster-wide network policies](#cluster-wide-network-policies)).
 
 A default-deny policy
 makes its workloads `isolated` without adding relationships. A change from
@@ -1454,16 +1459,106 @@ A kind without a group in this table is matched by name in any group. `Route`
 and `Mapping` are too general for that and are matched in their group only,
 so one without `apiVersion` is not recognized.
 
+### Cluster-wide network policies
+
+The cluster-wide policies of the Kubernetes network policy API, group
+`policy.networking.k8s.io`, are evaluated in these versions:
+
+| Kind | Versions |
+| --- | --- |
+| `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy` | `v1alpha1`, with the peers of release 0.1.7 of the API and later |
+| `ClusterNetworkPolicy` | `v1alpha2`, `v1beta1` |
+
+A cluster decides a connection in three steps:
+
+1. The admin tier: each `AdminNetworkPolicy`, and each `ClusterNetworkPolicy`
+   whose `tier` is `Admin`. The policies are read by `priority`, lowest
+   number first, and the rules of a policy in the order written. The first
+   rule that names the peer decides.
+2. NetworkPolicy, for traffic that the admin tier did not decide.
+3. The baseline tier (`BaselineAdminNetworkPolicy`, or `tier: Baseline`),
+   only for a pod that no NetworkPolicy selects.
+
+What the scan records of the admin tier:
+
+- An `Allow` rule (`Accept` in a `ClusterNetworkPolicy`) is a relationship
+  between each subject and each peer, whatever a NetworkPolicy says. Its
+  reason names the kind, as in
+  `AdminNetworkPolicy ingress on TCP 443 with peer selected workload`.
+- A `Deny` rule for all ports takes away the relationships that a
+  NetworkPolicy declares between the same subject and peer in the same
+  direction. Removing the rule shows them as new relationships.
+- A `Pass` rule hands the peer on to NetworkPolicy, so no later rule of the
+  tier decides for it.
+- Subjects and peers are workloads of the scan, selected by `namespaces` or
+  by `pods`, as for a NetworkPolicy. A peer that selects no workload of the
+  scan gives no relationship
+  ([#56](https://github.com/will-bates11/BoundaryDiff/issues/56)). An egress
+  rule to `networks` is a relationship to each address range.
+- The `network_isolation` states stay as they are. They say whether a
+  NetworkPolicy selects the workload, and a relationship of the admin tier
+  over an `isolated` workload is traffic that the isolation does not stop.
+- Ingress peers are pods, so no ingress rule of these policies admits an
+  address outside the cluster, and none is a public ingress relationship.
+
+The result is an upper bound of what the cluster admits:
+
+- Ports are named in the reason and are not compared. A rule that is limited
+  to ports (`ports`, or `protocols` in a `ClusterNetworkPolicy`) decides for
+  those ports only, so it hides no later rule, and a `Deny` with ports takes
+  no relationship away.
+- A rule for `networks` decides for no workload, since the addresses of the
+  pods are not in the manifests. After an `Allow` or `Pass` rule for
+  `networks`, a `Deny` takes no relationship away.
+- Two policies of one priority can be applied in either order. Each is read
+  as if it came first, and a relationship is taken away only where every one
+  of them that decides for the peer denies it.
+- Two policies that declare the same relationship give one relationship,
+  with the evidence of one of them, as two NetworkPolicies do.
+- Pods on the host network are neither subjects nor peers.
+
+The baseline tier is read and checked, and records nothing. It applies only
+to a pod that no NetworkPolicy selects, and such a workload is
+`unrestricted`. A `Deny` there is not isolation, so removing a baseline
+default deny does not show in a diff
+([#55](https://github.com/will-bates11/BoundaryDiff/issues/55)).
+
+Each of these makes the scan incomplete:
+
+- A policy with a part that is not read is a `k8s.network_policy_unresolved`
+  gap that names the part, as in
+  `AdminNetworkPolicy is not evaluated: egress rule 1 has a peer with nodes`.
+  That is any field the versions above do not have, the peers of releases
+  before 0.1.7 (`namespaceSelector`, `sameLabels`, or `notSameLabels` under
+  `namespaces`), a `nodes` or `domainNames` peer, a `priority` outside 0 to
+  1000, an action the kind does not have, a `BaselineAdminNetworkPolicy`
+  that is not named `default`, and a value of the wrong type.
+- A policy of another version is a `k8s.resource_kind_unmodeled` gap that
+  names the version.
+- A policy that two manifests declare is not evaluated. Neither are the
+  policies of a scan that holds an `AdminNetworkPolicy` or a
+  `BaselineAdminNetworkPolicy` next to a `ClusterNetworkPolicy`: nothing
+  orders the two against each other.
+- While the scan holds one policy that is not evaluated, no relationship is
+  read from any of them and none is taken away, since its rules may come
+  first. A workload that a NetworkPolicy selects is then `unknown` in place
+  of `isolated`.
+- A subject or a peer whose selection depends on labels the manifests do not
+  show is a `k8s.network_policy_unresolved` gap. A rule that may name a peer
+  establishes nothing for it, and neither does any rule after it. A policy
+  that may select a workload establishes nothing for that workload, and
+  neither does any policy of the same or a later priority.
+- A subject that selects no workload of the scan is a gap as well.
+
 ### Policies of other kinds
 
 Kubernetes `NetworkPolicy` is not the only resource that decides which
-traffic a pod accepts. An `AdminNetworkPolicy` is decided before any
-NetworkPolicy, and the policies of Cilium, Calico, and Antrea can allow
-traffic that a NetworkPolicy would drop. The scan evaluates none of them:
+traffic a pod accepts. The policies of Cilium, Calico, and Antrea can allow
+traffic that a NetworkPolicy would drop. The scan does not evaluate them:
 
 | Kind | Reach |
 | --- | --- |
-| `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, `ClusterNetworkPolicy`, `CiliumClusterwideNetworkPolicy`, `GlobalNetworkPolicy` | every workload |
+| `CiliumClusterwideNetworkPolicy`, `GlobalNetworkPolicy`, and an `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, or `ClusterNetworkPolicy` of any group but `policy.networking.k8s.io` (such as the `ClusterNetworkPolicy` of Antrea) | every workload |
 | `CiliumNetworkPolicy`, and a `NetworkPolicy` of any group but `networking.k8s.io` and `extensions` | the workloads of its namespace |
 
 - Each such resource is a `k8s.resource_kind_unmodeled` gap that names its
@@ -1631,13 +1726,25 @@ Detection:
   known by its name only. Of the AWS managed policies, those named under
   [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
   managed policy that is attached this way, carries none, whatever it grants.
-- Network policies of other kinds, such as `AdminNetworkPolicy`,
-  `CiliumNetworkPolicy`, and Calico `GlobalNetworkPolicy`, are coverage gaps
-  and are not evaluated
-  ([#46](https://github.com/will-bates11/BoundaryDiff/issues/46)).
-  The scan reads neither what they isolate nor what they allow, and only the
-  kinds listed under [Policies of other kinds](#policies-of-other-kinds) are
-  recognized.
+- Network policies of other projects, such as `CiliumNetworkPolicy`, Calico
+  `GlobalNetworkPolicy`, and the `ClusterNetworkPolicy` of Antrea, are
+  coverage gaps and are not evaluated. The scan reads neither what they
+  isolate nor what they allow, and only the kinds listed under
+  [Policies of other kinds](#policies-of-other-kinds) are recognized.
+- A peer of a `NetworkPolicy`, or of a cluster-wide policy, that selects no
+  workload of the scan records nothing: no relationship and no coverage gap.
+  A rule that admits a namespace whose workloads are deployed from another
+  repository is therefore not shown
+  ([#56](https://github.com/will-bates11/BoundaryDiff/issues/56)).
+- A resource of another project that only restricts traffic, such as an
+  Istio `AuthorizationPolicy` or an OpenShift `EgressFirewall`, is not read
+  and is no coverage gap. What it drops still shows as a relationship.
+- Of the cluster-wide policies of `policy.networking.k8s.io`, a `Deny` over
+  a workload that no NetworkPolicy selects is not recorded, which includes
+  every rule of the baseline tier
+  ([#55](https://github.com/will-bates11/BoundaryDiff/issues/55)). Ports are not
+  compared, and `nodes` and `domainNames` peers are not evaluated (see
+  [Cluster-wide network policies](#cluster-wide-network-policies)).
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,
   for its own service account or another one.

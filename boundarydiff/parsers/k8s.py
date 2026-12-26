@@ -18,6 +18,11 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.cluster_network_policy import GROUP as CLUSTER_POLICY_GROUP
+from boundarydiff.parsers.cluster_network_policy import (
+    VERSIONS as CLUSTER_POLICY_VERSIONS,
+)
+from boundarydiff.parsers.cluster_network_policy import evaluate_cluster_policies
 from boundarydiff.parsers.gateway_api import (
     AWS_CONFIGURATION,
     AWS_GROUP,
@@ -332,6 +337,16 @@ def _foreign_group(kind: Any, doc: dict) -> str | None:
     return None
 
 
+def _cluster_policy_version(kind: Any, doc: dict) -> str | None:
+    """The version of a cluster-wide policy of the Kubernetes network policy
+    API, and None for any other resource."""
+    if not isinstance(kind, str) or kind not in CLUSTER_POLICY_VERSIONS:
+        return None
+    if _api_group(doc) != CLUSTER_POLICY_GROUP:
+        return None
+    return doc["apiVersion"].split("/", 1)[1]
+
+
 def _policy_namespace(metadata: Any) -> str | None:
     """The namespace of a policy the scan does not evaluate.
 
@@ -501,6 +516,11 @@ def _parse_k8s_manifests(
     # or every workload.
     unevaluated_namespaces: set[str] = set()
     unevaluated_everywhere = False
+    # The cluster-wide policies of the versions that are evaluated, and
+    # whether the scan holds one of another version, whose rules may come
+    # before theirs.
+    cluster_policies: List[Dict[str, Any]] = []
+    cluster_policies_blocked = False
 
     unmodeled_kinds = {
         # NetworkPolicy is left out: it is one of these only in another group.
@@ -541,6 +561,28 @@ def _parse_k8s_manifests(
                     continue
 
                 kind = doc.get("kind")
+                version = _cluster_policy_version(kind, doc)
+                if version is not None:
+                    inputs.add(file_path)
+                    name = _mapping(doc.get("metadata")).get("name")
+                    if version in CLUSTER_POLICY_VERSIONS[kind]:
+                        if not isinstance(name, str) or not name:
+                            raise ValueError("expected a resource name")
+                        cluster_policies.append(
+                            {"doc": doc, "file": file_path, "name": name, "kind": kind}
+                        )
+                        continue
+                    gaps.append(
+                        CoverageGap(
+                            "k8s.resource_kind_unmodeled",
+                            file_path,
+                            str(name or kind),
+                            f"Resource kind {kind} of {CLUSTER_POLICY_GROUP} is "
+                            f"not modeled in version {version}",
+                        )
+                    )
+                    cluster_policies_blocked = True
+                    continue
                 foreign = _foreign_group(kind, doc)
                 if foreign is not None or (
                     isinstance(kind, str) and kind in unmodeled_kinds
@@ -1129,7 +1171,18 @@ def _parse_k8s_manifests(
                         )
                         break
 
-    # 2c. NetworkPolicies
+    # 2c. NetworkPolicies, and the cluster-wide policies that are decided
+    # around them.
+    cluster_wide = evaluate_cluster_policies(
+        cluster_policies, workloads, namespaces, host_network, cluster_policies_blocked
+    )
+    if not cluster_wide.evaluated:
+        # A policy that is not read may allow what a NetworkPolicy drops.
+        unevaluated_everywhere = True
+    for node in cluster_wide.nodes:
+        nodes_by_id.setdefault(node.id, node)
+    edges.extend(cluster_wide.edges)
+    gaps.extend(cluster_wide.gaps)
     for policy in policies:
         current_file[0] = policy["file"]
         try:
@@ -1140,7 +1193,12 @@ def _parse_k8s_manifests(
             ) from exc
         for node in graph.nodes:
             nodes_by_id.setdefault(node.id, node)
-        edges.extend(graph.edges)
+        edges.extend(
+            edge
+            for edge in graph.edges
+            if (edge.from_node, edge.to_node, edge.network_rule)
+            not in cluster_wide.denied
+        )
         if graph.coverage is not None:
             gaps.extend(graph.coverage.gaps)
     # Recorded on the node so that losing isolation shows up in a diff even

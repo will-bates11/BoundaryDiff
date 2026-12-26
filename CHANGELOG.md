@@ -7,6 +7,40 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy` (`v1alpha1`) and
+  `ClusterNetworkPolicy` (`v1alpha2`, `v1beta1`) of
+  `policy.networking.k8s.io` are evaluated
+  ([#46](https://github.com/will-bates11/BoundaryDiff/issues/46)):
+  - An `Allow` or `Accept` rule of the admin tier is a relationship between
+    each subject and each peer, whatever a NetworkPolicy says. An egress
+    rule to `networks` is a relationship to each address range.
+  - A `Deny` rule for all ports takes away the relationships that a
+    NetworkPolicy declares for the same subject and peer. Rules are read in
+    the order of the API: by priority, then as written, and `Pass` hands a
+    peer on to NetworkPolicy.
+  - The baseline tier is read and checked, and records nothing
+    ([#55](https://github.com/will-bates11/BoundaryDiff/issues/55)).
+  - A policy with a field, a peer, or a value that is not read is a
+    `k8s.network_policy_unresolved` gap that names the part, and a policy of
+    another version is a `k8s.resource_kind_unmodeled` gap that names the
+    version. No relationship is then read from any cluster-wide policy.
+
+### Changed
+
+- Compatibility with 0.26.0:
+  - A scan that holds one of these policies in an evaluated version no
+    longer has a `k8s.resource_kind_unmodeled` gap for it, and a workload
+    that a NetworkPolicy selects is `isolated` again in place of `unknown`.
+    A scan that was incomplete only for such policies can now be complete.
+  - Such a scan can hold new relationships, and can lack NetworkPolicy
+    relationships that a `Deny` of the admin tier drops. Regenerate both
+    sides of a comparison with the same version.
+  - The gap for one of these kinds in another version of
+    `policy.networking.k8s.io` now names the version. In any other group
+    the kinds are gaps as before.
+
 ## 0.26.0 - 2026-12-26
 
 ### Added
