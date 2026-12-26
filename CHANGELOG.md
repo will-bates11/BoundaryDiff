@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.30.0 - 2026-12-26
+
 ### Added
 
 - Artifacts record the BoundaryDiff version that wrote them. `boundaries.json`
