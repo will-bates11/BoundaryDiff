@@ -1092,9 +1092,10 @@ def test_subject_that_matches_no_workload_is_a_gap(tmp_path):
 
 @pytest.mark.parametrize("generation", GENERATIONS)
 @pytest.mark.parametrize("action", [ALLOW, DENY])
-def test_baseline_tier_records_nothing(tmp_path, generation, action):
+def test_baseline_tier_adds_no_relationship(tmp_path, generation, action):
     """It applies only where no NetworkPolicy selects the pod, and such a
-    workload is unrestricted already."""
+    workload is unrestricted already. What a Deny covers there is recorded
+    as cluster_network_deny (see test_cluster_network_deny.py)."""
     baseline = _policy(
         generation,
         tier="Baseline",
@@ -1118,7 +1119,20 @@ def test_baseline_tier_records_nothing(tmp_path, generation, action):
     assert _gaps(graph) == []
 
 
-def test_baseline_policy_with_a_subject_that_matches_nothing_is_no_gap(tmp_path):
+def test_baseline_allow_with_a_subject_that_matches_nothing_is_no_gap(tmp_path):
+    baseline = _policy(
+        "anp",
+        tier="Baseline",
+        subject={"namespaces": {"matchLabels": {"team": "none"}}},
+        ingress=[(ALLOW, [EVERY_POD])],
+    )
+
+    assert _gaps(_scan(tmp_path, *WORKLOADS, baseline)) == []
+
+
+def test_baseline_deny_with_a_subject_that_may_match_is_a_gap(tmp_path):
+    """No Namespace manifest shows the label, so what the Deny covers on
+    each workload is not known."""
     baseline = _policy(
         "anp",
         tier="Baseline",
@@ -1126,7 +1140,13 @@ def test_baseline_policy_with_a_subject_that_matches_nothing_is_no_gap(tmp_path)
         ingress=[(DENY, [EVERY_POD])],
     )
 
-    assert _gaps(_scan(tmp_path, *WORKLOADS, baseline)) == []
+    assert _gaps(_scan(tmp_path, *WORKLOADS, baseline)) == [
+        (
+            UNRESOLVED,
+            "default",
+            "subject selector has incomplete namespace or pod labels",
+        )
+    ]
 
 
 # Versions and fields that are not evaluated

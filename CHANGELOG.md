@@ -7,6 +7,35 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A Kubernetes workload records what a `Deny` of a cluster-wide network
+  policy covers on it, as `cluster_network_deny` with a state for `ingress`
+  and for `egress`: `all_pods`, `some`, `unknown`, or `none`. This covers the
+  baseline tier (`BaselineAdminNetworkPolicy`, or `tier: Baseline`), which
+  recorded nothing before, and a `Deny` of the admin tier over a workload
+  that no NetworkPolicy selects. See
+  [What a cluster-wide Deny covers](README.md#what-a-cluster-wide-deny-covers).
+- A diff reports a state that covers less than before as a finding on the
+  workload, with the new signals `cluster_network_deny_reduced` and
+  `cluster_network_deny_removed`, each worth 3 points for ingress and 1 for
+  egress. Removing a default deny of ingress for every pod is a high
+  finding.
+
+### Changed
+
+- **Graph change:** a workload under such a `Deny` gains the
+  `cluster_network_deny` record, so the first diff against a snapshot of an
+  earlier version reports it as a modified node with a score of 1. A scan
+  without cluster-wide policies is unchanged. `network_isolation` and
+  `require_network_isolation` keep their meaning.
+- **A complete scan can become incomplete:** a baseline policy with a `Deny`
+  whose subject depends on labels that the manifests do not show is now a
+  `k8s.network_policy_unresolved` gap, as it already was for the admin tier.
+  It was no gap while the baseline tier recorded nothing.
+- While a scan holds a cluster-wide policy that is not evaluated, each
+  workload off the host network records `unknown` in both directions.
+
 ## 0.38.0 - 2026-12-26
 
 ### Added

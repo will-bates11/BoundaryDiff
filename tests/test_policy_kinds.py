@@ -404,6 +404,8 @@ def test_adding_a_cluster_wide_policy_over_an_isolated_workload_is_a_finding(tmp
         "node_type=workload",
         "network_isolation_removed=ingress",
         "network_isolation_removed=egress",
+        # What a Deny of such a policy covers is not known either.
+        "changed=cluster_network_deny",
         "changed=network_isolation",
     ]
 

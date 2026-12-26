@@ -281,6 +281,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `aggregation_labels` | ClusterRole | The labels of the role that can decide aggregation, as an object. |
 | `aggregation_label_keys` | ClusterRole | The label keys named with `--aggregation-label-key`, when any are. |
 | `network_isolation` | Kubernetes workload | An object with `ingress` and `egress`, each `isolated`, `unrestricted`, or `unknown`: whether a NetworkPolicy selects the workload in that direction. |
+| `cluster_network_deny` | Kubernetes workload | An object with `ingress` and `egress`, each `all_pods`, `some`, `unknown`, or `none`: what a `Deny` of a cluster-wide network policy covers on the workload. Absent where no `Deny` applies or may apply. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
 | `policy_sha256` | IAM role, IAM policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. |
 | `policy_statements` | IAM role, IAM policy | The statements of that document as written, when the scan can read them. |
@@ -585,6 +586,8 @@ compares it with the score that was written.
 | `privilege_added` | node | 0 | Carries one privilege flag that the head has and the base lacks. |
 | `network_isolation_removed` | node | 6 for `ingress`, 3 for `egress` | Carries the direction in which a workload was isolated and no longer is. |
 | `network_isolation_not_replaced` | node | 6 for `ingress`, 3 for `egress` | Carries the direction in which an added workload is open, when the change removes a workload of the same namespace that was isolated in it. |
+| `cluster_network_deny_reduced` | node | 3 for `ingress`, 1 for `egress` | Carries the direction in which a cluster-wide `Deny` covered every pod and no longer does. |
+| `cluster_network_deny_removed` | node | 3 for `ingress`, 1 for `egress` | Carries the direction in which a cluster-wide `Deny` applied and none is established any more. |
 | `changed` | node | 0 | Carries one part of a modified node that differs: `type`, `name`, or a metadata key. |
 | `grants_added` | node | 0 | Carries the number of grants that a modified role or policy gains. |
 | `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |

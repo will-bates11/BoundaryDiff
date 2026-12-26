@@ -672,6 +672,22 @@ spec:
         - ipBlock:
             cidr: 10.0.0.0/8
 """
+DEFAULT_DENY = """apiVersion: policy.networking.k8s.io/v1alpha1
+kind: BaselineAdminNetworkPolicy
+metadata:
+  name: default
+spec:
+  subject:
+    namespaces: {{}}
+  ingress:
+    - action: Deny
+      from:
+        - namespaces: {peers}
+  egress:
+    - action: Deny
+      to:
+        - namespaces: {{}}
+"""
 PLAIN = SERVICE.replace('  annotations:\n    boundarydiff/datastore: "true"\n', "")
 STATES = {
     "nothing": {"rbac.yaml": NAMESPACED.format(rule="")},
@@ -679,6 +695,14 @@ STATES = {
     "load_balancer": {"svc.yaml": SERVICE.format(kind="LoadBalancer")},
     "not_a_datastore": {"svc.yaml": PLAIN.format(kind="ClusterIP")},
     "isolated": {"svc.yaml": SERVICE.format(kind="ClusterIP"), "np.yaml": ISOLATED},
+    "default_deny": {
+        "svc.yaml": SERVICE.format(kind="ClusterIP"),
+        "deny.yaml": DEFAULT_DENY.format(peers="{}"),
+    },
+    "partial_deny": {
+        "svc.yaml": SERVICE.format(kind="ClusterIP"),
+        "deny.yaml": DEFAULT_DENY.format(peers="{matchLabels: {team: ops}}"),
+    },
     "two_rules": {"rbac.yaml": NAMESPACED.format(rule=SECOND_RULE)},
     "granted_to_everyone": {
         "svc.yaml": SERVICE.format(kind="ClusterIP"),
@@ -691,6 +715,8 @@ CHANGES = [
     ("cluster_ip", "not_a_datastore"),
     ("cluster_ip", "isolated"),
     ("isolated", "cluster_ip"),
+    ("default_deny", "partial_deny"),
+    ("default_deny", "cluster_ip"),
     ("two_rules", "nothing"),
     ("nothing", "two_rules"),
     ("nothing", "granted_to_everyone"),
@@ -701,6 +727,8 @@ CHANGES = [
 SCORED = {
     "access_not_widened",
     "broad_subject",
+    "cluster_network_deny_reduced",
+    "cluster_network_deny_removed",
     "cluster_scope",
     "datastore_retyped",
     "identity_assumption",

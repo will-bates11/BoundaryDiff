@@ -29,12 +29,22 @@ peers. What is read is an upper bound of what is admitted:
   first. Each is read as if it were, and a peer counts as denied only where
   every one of them that decides for it denies it.
 
-The baseline tier records nothing. It applies only where no NetworkPolicy
-selects the pod, and such a workload is recorded as unrestricted, which is
-open to every peer. An Allow there adds nothing to that, and a Deny is not
-recorded as isolation: it stops applying once a NetworkPolicy selects the
-pod, and the peers of an ingress rule are pods, so it drops no traffic from
-outside the pod network.
+The baseline tier adds no relationship. It applies only where no
+NetworkPolicy selects the pod, and such a workload is recorded as
+unrestricted, which is open to every peer. An Allow there adds nothing to
+that, and a Deny is not recorded as isolation: it stops applying once a
+NetworkPolicy selects the pod, and the peers of an ingress rule are pods, so
+it drops no traffic from outside the pod network.
+
+What a Deny of either tier covers is recorded on the workload instead, as a
+state per direction, so that a change which removes the default deny of a
+cluster shows in a diff. The state is a lower bound of what is denied:
+
+- all_pods: a Deny for every pod on all ports is read before any rule that
+  may admit a pod or hand one on.
+- some: a Deny applies that covers less, or that comes after such a rule.
+- unknown: a Deny may apply. The policy may select the pods, or a
+  NetworkPolicy may, which would end the baseline tier for them.
 
 Pods on the host network are neither subjects nor peers of these policies.
 """
@@ -86,6 +96,11 @@ ACTIONS: dict[str, dict[str, str]] = {
 PROTOCOLS = ("TCP", "UDP", "SCTP")
 OPERATORS = {"In": True, "NotIn": True, "Exists": False, "DoesNotExist": False}
 MAX_PRIORITY = 1000
+# What a Deny covers on a workload, from most to least.
+ALL_PODS = "all_pods"
+SOME = "some"
+NOT_DENIED = "none"
+NOT_KNOWN = "unknown"
 MAX_PORT = 65535
 UNRESOLVED = "k8s.network_policy_unresolved"
 INCOMPLETE_SUBJECT = "subject selector has incomplete namespace or pod labels"
@@ -95,6 +110,13 @@ INCOMPLETE_PEER = "peer selector has incomplete namespace or pod labels"
 # The pods of the namespaces that the first selector selects, that the
 # second selects.
 Pods = tuple[dict, dict]
+
+
+# A peer that is every pod: any namespace, and any pod in it.
+EVERY_POD: Pods = (
+    {"matchLabels": {}, "matchExpressions": []},
+    {"matchLabels": {}, "matchExpressions": []},
+)
 
 
 class NotEvaluated(ValueError):
@@ -135,6 +157,9 @@ class Evaluation:
     edges: list[Edge] = field(default_factory=list)
     gaps: list[CoverageGap] = field(default_factory=list)
     denied: set[tuple[str, str, NetworkRule]] = field(default_factory=set)
+    # Workload -> what a Deny of either tier covers in each direction, for
+    # the workloads where one applies or may apply.
+    denies: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _fields(value: Any, allowed: Iterable[str], what: str) -> dict:
@@ -661,30 +686,116 @@ def _admin_tier(
                 ranged = ranged or any(of_policy[4] for of_policy in read)
 
 
+def _deny_summary(rules: tuple[Rule, ...]) -> tuple[bool, bool, bool]:
+    """Whether the rules of a policy may admit a pod or hand one on before
+    they deny every pod, whether they deny anything, and whether they deny
+    every pod.
+
+    A rule that is no Deny may decide for a pod whatever its peers and ports
+    are: an address range may hold the address of any pod.
+    """
+    opens = denies = False
+    for rule in rules:
+        if rule.action != DENY:
+            opens = True
+        elif not opens and not rule.ports and EVERY_POD in rule.pods:
+            return False, True, True
+        else:
+            denies = True
+    return opens, denies, False
+
+
+def _deny_states(
+    policies: list[ClusterPolicy],
+    evaluator: _Evaluator,
+    isolation: dict[str, dict[str, str]],
+) -> dict[str, dict[str, str]]:
+    """What a Deny covers on each workload, where one applies or may apply.
+
+    isolation says whether a NetworkPolicy selects the pods of a workload,
+    which ends the baseline tier for them. Policies of one priority are each
+    read as the first, so a Deny of every pod holds only where none of them
+    may admit a pod before it.
+    """
+    selected = {id(policy): evaluator.selected(policy.subject) for policy in policies}
+    for policy in policies:
+        # A policy that denies nothing records nothing here, whatever it
+        # selects. The admin tier reports such a subject in any case.
+        if selected[id(policy)][1] and any(
+            rule.action == DENY for rule in policy.ingress + policy.egress
+        ):
+            evaluator.diagnose(policy, INCOMPLETE_SUBJECT)
+    order = sorted({(policy.tier != ADMIN, policy.priority) for policy in policies})
+    states = {}
+    for workload in evaluator.workloads:
+        of_workload = {}
+        for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
+            by_policy = isolation[workload.id][direction.value]
+            opened = denied = maybe = False
+            state = None
+            for baseline, priority in order:
+                if baseline and by_policy == "isolated":
+                    break
+                every = opened_here = False
+                for policy in policies:
+                    if (policy.tier != ADMIN, policy.priority) != (baseline, priority):
+                        continue
+                    named, unknown = selected[id(policy)]
+                    if workload.id not in named | unknown:
+                        continue
+                    opens, denies, all_pods = _deny_summary(
+                        policy.ingress
+                        if direction is NetworkRule.INGRESS
+                        else policy.egress
+                    )
+                    opened_here = opened_here or opens
+                    if workload.id in named and not (
+                        baseline and by_policy != "unrestricted"
+                    ):
+                        denied = denied or denies
+                        every = every or all_pods
+                    else:
+                        maybe = maybe or denies
+                if every and not opened and not opened_here:
+                    state = ALL_PODS
+                    break
+                opened = opened or opened_here
+            of_workload[direction.value] = state or (
+                SOME if denied else NOT_KNOWN if maybe else NOT_DENIED
+            )
+        if set(of_workload.values()) != {NOT_DENIED}:
+            states[workload.id] = of_workload
+    return states
+
+
 def evaluate_cluster_policies(
     resources: list[dict],
     workloads: list[Workload],
     namespace_labels: dict[str, dict[str, str]],
     host_network: set[str],
+    isolation: dict[str, dict[str, str]],
     blocked: bool = False,
 ) -> Evaluation:
     """What the policies of the evaluated versions add to a scan.
 
-    blocked says that the scan holds a policy of these kinds in a version
-    that is not evaluated. Its rules may come first, so nothing is read
-    from the others either. The same holds for a policy with a part that
-    is not read.
+    isolation holds the NetworkPolicy state of each workload. blocked says
+    that the scan holds a policy of these kinds in a version that is not
+    evaluated. Its rules may come first, so nothing is read from the others
+    either. The same holds for a policy with a part that is not read.
     """
     result = Evaluation()
     policies, result.gaps = _read(resources)
+    subjects = [workload for workload in workloads if workload.id not in host_network]
     if result.gaps or blocked:
         result.evaluated = False
+        # Neither the subject nor the rules of such a policy are read.
+        result.denies = {
+            workload.id: {"ingress": NOT_KNOWN, "egress": NOT_KNOWN}
+            for workload in subjects
+        }
         return result
-    evaluator = _Evaluator(
-        [workload for workload in workloads if workload.id not in host_network],
-        namespace_labels,
-        result,
-    )
+    evaluator = _Evaluator(subjects, namespace_labels, result)
+    result.denies = _deny_states(policies, evaluator, isolation)
     _admin_tier(
         [policy for policy in policies if policy.tier == ADMIN], evaluator, result
     )

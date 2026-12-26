@@ -1259,8 +1259,14 @@ def _parse_k8s_manifests(
 
     # 2c. NetworkPolicies, and the cluster-wide policies that are decided
     # around them.
+    selection = isolation_states(policies, workloads)
     cluster_wide = evaluate_cluster_policies(
-        cluster_policies, workloads, namespaces, host_network, cluster_policies_blocked
+        cluster_policies,
+        workloads,
+        namespaces,
+        host_network,
+        selection,
+        cluster_policies_blocked,
     )
     if not cluster_wide.evaluated:
         # A policy that is not read may allow what a NetworkPolicy drops.
@@ -1294,7 +1300,7 @@ def _parse_k8s_manifests(
         for workload in workloads
         if unevaluated_everywhere or workload.namespace in unevaluated_namespaces
     }
-    for node_id, isolation in isolation_states(policies, workloads).items():
+    for node_id, isolation in selection.items():
         if node_id in host_network or node_id in unevaluated:
             # A policy that selects the pods does not establish that they are
             # isolated: it does not apply on the host network, and a policy
@@ -1305,6 +1311,10 @@ def _parse_k8s_manifests(
                 for direction, state in isolation.items()
             }
         nodes_by_id[node_id].metadata["network_isolation"] = isolation
+    # A Deny of a cluster-wide policy selects no NetworkPolicy state, so what
+    # it covers is a record of its own.
+    for node_id, denies in cluster_wide.denies.items():
+        nodes_by_id[node_id].metadata["cluster_network_deny"] = denies
     for node_id in host_network:
         nodes_by_id[node_id].metadata["host_network"] = True
 

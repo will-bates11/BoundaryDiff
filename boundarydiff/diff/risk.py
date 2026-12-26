@@ -65,6 +65,14 @@ WORD = re.compile(r"[a-z0-9]+")
 ISOLATION_LOSS_SCORE = {"ingress": 6, "egress": 3}
 
 
+# Added to a workload's score for each step by which a Deny of a cluster-wide
+# network policy covers less: from every pod to some, and from some to none.
+# The peers of such a rule are pods, so it weighs no more than the isolation
+# of a NetworkPolicy.
+CLUSTER_DENY_STEP_SCORE = {"ingress": 3, "egress": 1}
+CLUSTER_DENY_RANK = {"some": 1, "all_pods": 2}
+
+
 # Added once when a role or policy carries any privilege flag, and once when
 # a grant reaches every caller.
 PRIVILEGE_SCORE = 3
@@ -367,6 +375,34 @@ def lost_isolation(previous: Node | None, node: Node) -> List[Tuple[str, str]]:
     ]
 
 
+def _cluster_deny(node: Node | None, direction: str) -> str:
+    """all_pods, some or none, and unknown for anything else an artifact
+    holds. A scan writes the record only where a Deny applies or may apply,
+    so a node without it has none."""
+    record = (node.metadata or {}).get("cluster_network_deny") if node else None
+    if record is None:
+        return "none"
+    state = record.get(direction, "none") if isinstance(record, dict) else None
+    return state if state in ("all_pods", "some", "none") else "unknown"
+
+
+def lost_cluster_deny(previous: Node | None, node: Node) -> List[Tuple[str, str, str]]:
+    """Directions in which a cluster-wide Deny covered more before than now,
+    with both states.
+
+    Artifacts are untrusted input. A head state that is malformed is reported
+    as unknown and counts as lost, so it cannot hide a removal. Only a state
+    of the base that establishes a Deny can be lost.
+    """
+    lost = []
+    for direction in CLUSTER_DENY_STEP_SCORE:
+        before = _cluster_deny(previous, direction)
+        after = _cluster_deny(node, direction)
+        if CLUSTER_DENY_RANK.get(before, 0) > CLUSTER_DENY_RANK.get(after, 0):
+            lost.append((direction, before, after))
+    return lost
+
+
 def isolation_state(node: Node | None, direction: str) -> str:
     """isolated or unrestricted, and unknown for anything else an artifact holds."""
     state = _network_isolation(node).get(direction)
@@ -612,6 +648,14 @@ def score_node(
         score += ISOLATION_LOSS_SCORE[direction]
         signals.append(f"network_isolation_removed={direction}")
 
+    for direction, before, after in lost_cluster_deny(previous, node):
+        if before == "all_pods":
+            score += CLUSTER_DENY_STEP_SCORE[direction]
+            signals.append(f"cluster_network_deny_reduced={direction}")
+        if after not in CLUSTER_DENY_RANK:
+            score += CLUSTER_DENY_STEP_SCORE[direction]
+            signals.append(f"cluster_network_deny_removed={direction}")
+
     if previous is None:
         for direction, _ in unreplaced_isolation(node, removed)[0]:
             score += ISOLATION_LOSS_SCORE[direction]
@@ -727,6 +771,11 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         if lost:
             reason = "NetworkPolicy isolation removed: " + ", ".join(
                 f"{direction} is now {state}" for direction, state in lost
+            )
+        elif lost_cluster_deny(previous, node):
+            reason = "Cluster-wide network deny reduced: " + ", ".join(
+                f"{direction} was {before} and is now {after}"
+                for direction, before, after in lost_cluster_deny(previous, node)
             )
         elif unreplaced:
             reason = (
