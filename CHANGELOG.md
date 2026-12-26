@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.35.0 - 2026-12-26
+
 ### Added
 
 - A source scan reads OpenTofu files (`.tofu`) and the JSON configuration
