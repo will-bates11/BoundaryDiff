@@ -148,10 +148,14 @@ AWS_SCHEMES = {
 #     is named by the parametersRef of the GatewayClass or of the Gateway,
 #     and that of the Gateway replaces that of the class. From version 1.8,
 #     internal/gatewayapi/envoyproxy_merge.go merges the two instead when
-#     that of the Gateway sets a mergeType other than Replace. mergeGateways
-#     on the EnvoyProxy of the class gives every Gateway of the class one
-#     Service, built from that EnvoyProxy alone, with the annotations of
-#     whichever Gateway is handled last.
+#     that of the Gateway sets a mergeType other than Replace: that of the
+#     Gateway, as the API server stores it, is a strategic merge patch or a
+#     JSON merge patch of that of the class. mergeGateways on the EnvoyProxy
+#     of the class gives every Gateway of the class one Service, built from
+#     that EnvoyProxy alone. internal/gatewayapi/address.go and the
+#     translator give it the annotations of whichever Gateway is handled
+#     last, and its addresses, which become external IPs unless the Service
+#     is a ClusterIP.
 #   Cilium, operator/pkg/model/ingestion/gateway_config.go and
 #     translation/gateway-api/translator.go: the service of the
 #     CiliumGatewayClassConfig that the GatewayClass names sets the type,
@@ -159,16 +163,25 @@ AWS_SCHEMES = {
 #   NGINX Gateway Fabric, internal/controller/provisioner/objects.go and
 #     state/graph/nginxproxy.go: kubernetes.service of an NginxProxy sets
 #     the type, the load balancer class, and patches, which applyPatches
-#     applies to the finished Service in order: a strategic merge patch
-#     unless the type says Merge or JSONPatch, and one without a value is
-#     passed over. The NginxProxy of the Gateway is merged field by field
-#     over that of the GatewayClass, and a service that leaves its type out
-#     is a LoadBalancer, which the API server writes into the resource. A
-#     list of patches on both is decoded entry over entry, so the result
-#     depends on what each entry leaves out. Before version 2.0 one Service made
-#     by the chart served every Gateway. Version 2.0 moved NginxProxy to
-#     v1alpha2, so that version in the scan is what says a Gateway has a
-#     Service of its own.
+#     applies to the JSON of the finished Service in order: a strategic
+#     merge patch unless the type says Merge or JSONPatch, and one without a
+#     value is passed over. A JSON patch is run by evanphx/json-patch, where
+#     an operation fails that adds below a member that is not there, or
+#     replaces or removes one. A patch that fails leaves the Service without
+#     any patch. The JSON of the Service holds an annotations object only
+#     where there is an annotation, and the annotations are those of
+#     spec.infrastructure.annotations, of which later releases leave out the
+#     keys that the controller writes itself. The NginxProxy of the Gateway
+#     is merged field by field over that of the GatewayClass, and a service
+#     that leaves its type out is a LoadBalancer, which the API server
+#     writes into the resource. A list of patches on both is decoded entry
+#     over entry: the list ends where that of the Gateway ends, and a member
+#     that an entry of the Gateway leaves out stays as the class has it. The
+#     API server writes the default type into every entry, so only a value
+#     can be left out. Before version 2.0 one Service made by the chart
+#     served every Gateway. Version 2.0 moved NginxProxy to v1alpha2, so
+#     that version in the scan is what says a Gateway has a Service of its
+#     own.
 # For each, an address on the Gateway becomes an external IP, a fixed IP, or
 # a Service made by hand. Each also has settings of its installation that no
 # manifest shows, such as the host network mode of Cilium. The scan takes
@@ -204,14 +217,27 @@ ISTIO_ROOT_NAMESPACE = "istio-system"
 # does, or make a Service that the API server refuses. Istio builds a Service
 # that takes another type. Envoy Gateway and NGINX Gateway Fabric set fields
 # on theirs that the API server allows for one type alone, such as
-# externalTrafficPolicy, so a patch of the type is not read for them.
+# externalTrafficPolicy, so for them a patch of the type is read only where
+# it names the type the Service has, which changes nothing.
 PATCH_METADATA = frozenset({"annotations", "labels"})
 PATCH_SPEC = frozenset({"loadBalancerClass"})
 ISTIO_PATCH_SPEC = PATCH_SPEC | {"ports", "type"}
-# The types of patch that each controller defines. A JSON patch is a list of
-# operations, which is not applied.
+# The types of patch that each controller defines.
 ENVOY_PATCHES = (None, "StrategicMerge", "JSONMerge")
 NGINX_PATCHES = (None, "StrategicMerge", "Merge", "JSONPatch")
+ENVOY_MERGES = ("StrategicMerge", "JSONMerge")
+# The members of a Service that an operation of a JSON patch is run on.
+ANNOTATIONS_PATH = "/metadata/annotations"
+CLASS_PATH = "/spec/loadBalancerClass"
+TYPE_PATH = "/spec/type"
+# The domains of the annotations that NGINX Gateway Fabric writes on what it
+# creates. Its later releases do not copy one of its own keys from the
+# Gateway, so a Service is not known to hold an annotation of these.
+NGINX_OWN_KEYS = (
+    "app.kubernetes.io/",
+    "gateway.networking.k8s.io/",
+    "gateway.nginx.org/",
+)
 
 
 def _mapping(value: Any) -> dict:
@@ -435,10 +461,12 @@ def service_settings(kind: str, doc: dict) -> dict:
         }
         if provider is not None:
             provider = _mapping(provider)
-            service = _mapping(_mapping(provider.get("kubernetes")).get("envoyService"))
+            envoy_service = _mapping(provider.get("kubernetes")).get("envoyService")
+            service = _mapping(envoy_service)
             patch = service.get("patch")
             settings["service"] = {
                 "provider": provider.get("type"),
+                "set": envoy_service is not None,
                 "type": service.get("type"),
                 "annotations": _mapping(service.get("annotations")),
                 "class": service.get("loadBalancerClass"),
@@ -524,65 +552,118 @@ def _or_default(service_type: Any) -> Any:
     return "LoadBalancer" if service_type is None else service_type
 
 
-def _envoy_service(
+def _has_null(value: Any) -> bool:
+    """Whether a member of a mapping is null, at any depth. A list is not
+    looked into: no part of a patch that is read holds one."""
+    if isinstance(value, dict):
+        return any(_has_null(item) for item in value.values())
+    return value is None
+
+
+def _envoy_merged(of_class: dict, of_gateway: dict | None) -> dict | None:
+    """What two EnvoyProxy resources say about the Service once that of the
+    Gateway is merged into that of the class. None where the result is not
+    evaluated.
+
+    A strategic merge patch and a JSON merge patch do the same to the parts
+    that are read: a member of the Gateway replaces that of the class, and
+    the annotations are merged key by key.
+    """
+    if of_gateway is None:
+        # No provider on that of the Gateway leaves that of the class.
+        return of_class
+    if not of_gateway["set"]:
+        # A provider without an envoyService leaves that of the class.
+        return {**of_class, "provider": of_gateway["provider"]}
+    patch = of_gateway["patch"]
+    if patch is not None and (of_class["patch"] is not None or _has_null(patch)):
+        # Two patches are merged member by member, which is not read. A
+        # patch that is new to the class is taken without its nulls, so it
+        # no longer removes what it was written to remove.
+        return None
+    return {
+        "provider": of_gateway["provider"],
+        "set": True,
+        # The API server writes the default type into an envoyService.
+        "type": _or_default(of_gateway["type"]),
+        "annotations": {**of_class["annotations"], **of_gateway["annotations"]},
+        "class": (
+            of_class["class"] if of_gateway["class"] is None else of_gateway["class"]
+        ),
+        "patch": of_class["patch"] if patch is None else patch,
+    }
+
+
+def _envoy_built(service: dict | None, annotations: dict) -> Service | None:
+    """The Service that the provider of an EnvoyProxy gives a Gateway with
+    these annotations."""
+    if service is None:
+        return ("LoadBalancer", annotations, None)
+    if service["provider"] != "Kubernetes":
+        return None
+    built = (
+        _or_default(service["type"]),
+        {**annotations, **service["annotations"]},
+        service["class"],
+    )
+    patch = service["patch"]
+    if patch is None:
+        return built
+    if patch.get("type") not in ENVOY_PATCHES:
+        return None
+    return _patched(built, patch.get("value"), PATCH_SPEC)
+
+
+def _envoy_services(
     class_ref: Any,
     gateway_ref: Any,
     namespace: str,
     annotations: dict,
     resources: GatewayResources,
-) -> Service | None:
+) -> list[Service | None]:
+    """The Service of a Gateway, as each release of Envoy Gateway that
+    differs builds it."""
     of_class = of_gateway = None
     if class_ref is not None:
         of_class = _settings(
             class_ref, ENVOY_PROXY, _mapping(class_ref).get("namespace"), resources
         )
         if of_class is None:
-            return None
+            return [None]
     merged = None if of_class is None else of_class["merged"]
     if merged is True:
         # The parameters of a merged Gateway are not read.
-        chosen = of_class
-    elif merged is not None and merged is not False:
-        return None
-    elif gateway_ref is None:
-        chosen = of_class
-    else:
-        # The reference of a Gateway has no namespace: it is to its own.
-        of_gateway = _settings(gateway_ref, ENVOY_PROXY, namespace, resources)
-        if of_gateway is None or not (
-            of_gateway["merged"] is None or of_gateway["merged"] is False
-        ):
-            return None
-        if (
-            of_gateway["merge"] not in (None, "Replace")
-            and of_class is not None
-            and of_class["service"] is not None
-        ):
-            # A version that knows the mergeType merges the two, and an
-            # earlier one takes that of the Gateway alone.
-            return None
-        chosen = of_gateway
-    service = chosen and chosen["service"]
-    if service is None:
-        built: Service | None = ("LoadBalancer", annotations, None)
-    elif service["provider"] != "Kubernetes":
-        return None
-    else:
-        built = (
-            _or_default(service["type"]),
-            {**annotations, **service["annotations"]},
-            service["class"],
-        )
-        patch = service["patch"]
-        if patch is not None:
-            if patch.get("type") not in ENVOY_PATCHES:
-                return None
-            built = _patched(built, patch.get("value"), PATCH_SPEC)
-    if merged is True and built is not None and built[0] != "ClusterIP":
-        # The annotations of the one Service are those of a Gateway that
-        # need not be in the scan. Its type is that of the class alone.
-        return None
-    return built
+        built = _envoy_built(of_class["service"], annotations)
+        if built is not None and built[0] != "ClusterIP":
+            # The one Service takes its annotations, and its addresses as
+            # external IPs, from a Gateway that need not be in the scan. Its
+            # type is that of the class alone, and the address of a
+            # ClusterIP Service stays inside the cluster.
+            return [None]
+        return [built]
+    if merged is not None and merged is not False:
+        return [None]
+    if gateway_ref is None:
+        return [_envoy_built(of_class and of_class["service"], annotations)]
+    # The reference of a Gateway has no namespace: it is to its own.
+    of_gateway = _settings(gateway_ref, ENVOY_PROXY, namespace, resources)
+    if of_gateway is None or not (
+        of_gateway["merged"] is None or of_gateway["merged"] is False
+    ):
+        return [None]
+    alone = _envoy_built(of_gateway["service"], annotations)
+    if (
+        of_gateway["merge"] in (None, "Replace")
+        or of_class is None
+        or of_class["service"] is None
+    ):
+        return [alone]
+    if of_gateway["merge"] not in ENVOY_MERGES:
+        return [None]
+    # A release that knows the mergeType merges the two, and an earlier one
+    # takes that of the Gateway alone.
+    both = _envoy_merged(of_class["service"], of_gateway["service"])
+    return [alone, None if both is None else _envoy_built(both, annotations)]
 
 
 def _cilium_service(
@@ -619,22 +700,130 @@ def _nginx_service(
     if any(proxy is None or proxy["version"] != NGINX_VERSION for proxy in proxies):
         return None
     of_class, of_gateway = proxies[0], proxies[-1]
-    if gateway_ref is not None and of_class["patches"] and of_gateway["patches"]:
+    patches = _nginx_patches(of_class["patches"], of_gateway["patches"])
+    if patches is None:
         return None
-    service: Service | None = (
+    # The annotations that every release copies to the Service.
+    copied = {
+        key: value
+        for key, value in annotations.items()
+        if not key.startswith(NGINX_OWN_KEYS)
+    }
+    service: Service = (
         _or_default((of_gateway if of_gateway["set"] else of_class)["type"]),
-        annotations,
+        copied,
         of_class["class"] if of_gateway["class"] is None else of_gateway["class"],
     )
-    for patch in of_gateway["patches"] or of_class["patches"]:
-        if service is None or patch.get("type") not in NGINX_PATCHES:
+    # Whether the JSON of the Service is known to hold an annotations
+    # object, which an operation of a JSON patch can depend on.
+    held = bool(copied)
+    for patch in patches:
+        if patch.get("type") not in NGINX_PATCHES:
             return None
-        if patch.get("value") is None:
+        value = patch.get("value")
+        if value is None:
             continue
         if patch.get("type") == "JSONPatch":
+            operated = _operated(service, held, value)
+            if operated is None:
+                return None
+            service, held = operated
+            continue
+        patched = _patched(service, value, PATCH_SPEC)
+        if patched is None:
             return None
-        service = _patched(service, patch["value"], PATCH_SPEC)
+        # A merge patch that leaves no annotation may leave an empty object
+        # or none, and one that names no annotations leaves what is there.
+        held = bool(patched[1]) or (
+            held and "annotations" not in _mapping(value.get("metadata"))
+        )
+        service = patched
     return service
+
+
+def _nginx_patches(of_class: list[dict], of_gateway: list[dict]) -> list[dict] | None:
+    """The patches of the NginxProxy of a Gateway laid over those of its
+    class. None where the result is not evaluated.
+
+    The controller decodes the one list over the other. An entry of the
+    Gateway that holds a value takes the place of the entry of the class at
+    its position. One without a value would keep the value of the class
+    under a type of its own, which rests on how the JSON decoder of a Go
+    release treats a list, so it establishes nothing.
+    """
+    if not of_gateway:
+        return of_class
+    for position, entry in enumerate(of_gateway[: len(of_class)]):
+        if entry.get("value") is None and of_class[position].get("value") is not None:
+            return None
+    return of_gateway
+
+
+def _operated(
+    service: Service, held: bool, operations: Any
+) -> tuple[Service, bool] | None:
+    """A Service after the operations of a JSON patch, and whether its JSON
+    then holds an annotations object. None when an operation fails, which
+    makes the controller drop every patch, or is one the scan does not
+    evaluate.
+
+    held says whether the JSON is known to hold an annotations object. An
+    operation that needs the object fails without it.
+    """
+    if not isinstance(operations, list):
+        return None
+    service_type, annotations, load_balancer_class = service
+    annotations = dict(annotations)
+    for operation in operations:
+        if not isinstance(operation, dict):
+            return None
+        kind, path, value = (operation.get(key) for key in ("op", "path", "value"))
+        # test, move, and copy read the Service, which is not modeled.
+        if kind not in ("add", "replace", "remove") or not isinstance(path, str):
+            return None
+        writes = kind != "remove"
+        if path == TYPE_PATH:
+            # Writing the type that the Service has changes nothing.
+            if not writes or value != service_type:
+                return None
+        elif path == CLASS_PATH:
+            # Replacing or removing needs a class, and no Service holds one
+            # that is no text.
+            if kind != "add" and load_balancer_class is None:
+                return None
+            if writes and not isinstance(value, str):
+                return None
+            load_balancer_class = value if writes else None
+        elif path == ANNOTATIONS_PATH:
+            if kind != "add" and not held:
+                return None
+            if writes and not _strings(value):
+                return None
+            annotations, held = (dict(value), True) if writes else ({}, False)
+        elif path.startswith(ANNOTATIONS_PATH + "/"):
+            key = path[len(ANNOTATIONS_PATH) + 1 :]
+            if not key or "/" in key or not held:
+                return None
+            # A JSON pointer writes a slash as ~1 and a tilde as ~0.
+            key = key.replace("~1", "/").replace("~0", "~")
+            if kind != "add" and key not in annotations:
+                return None
+            if not writes:
+                del annotations[key]
+            elif isinstance(value, str):
+                annotations[key] = value
+            else:
+                return None
+        else:
+            return None
+    return (service_type, annotations, load_balancer_class), held
+
+
+def _strings(part: Any) -> bool:
+    """Whether a value is an annotations object, which holds strings."""
+    return isinstance(part, dict) and all(
+        isinstance(value, str) for value in part.values()
+    )
 
 
 def _texts(part: Any) -> bool:
@@ -660,7 +849,9 @@ def _patched(
     evaluate.
 
     In the parts that are read the two kinds of patch do the same: a value
-    replaces what is there, and a null removes it.
+    replaces what is there, and a null removes it. spec_parts are the parts
+    of the spec that are read. The type is read beyond them where the patch
+    names the one the Service has.
     """
     if not isinstance(patch, dict) or not patch.keys() <= {"metadata", "spec"}:
         return None
@@ -671,13 +862,15 @@ def _patched(
         not isinstance(metadata, dict)
         or not metadata.keys() <= PATCH_METADATA
         or not isinstance(spec, dict)
-        or not spec.keys() <= spec_parts
+        or not spec.keys() <= spec_parts | {"type"}
     ):
         return None
     added = metadata.get("annotations", {})
     if not _texts(added) or not _texts(metadata.get("labels", {})):
         return None
     service_type, annotations, load_balancer_class = service
+    if "type" not in spec_parts and spec.get("type", service_type) != service_type:
+        return None
     annotations = {
         key: value
         for key, value in {**annotations, **added}.items()
@@ -742,6 +935,55 @@ def _istio_service(
     return service
 
 
+def _built_exposure(
+    service: Service | None,
+    product: str,
+    annotations: dict,
+    own_annotations: dict,
+    provider: str | None,
+) -> Exposure | None:
+    """The exposure of a Service that a controller builds for a Gateway.
+    annotations are those of spec.infrastructure of the Gateway, and
+    own_annotations those of the Gateway itself."""
+    if service is None:
+        return None
+    service_type, service_annotations, load_balancer_class = service
+    if service_type == "ClusterIP":
+        # No address outside the cluster, whatever the provider.
+        return Exposure(
+            ExposureState.PRIVATE, f"{product} Gateway Service type ClusterIP"
+        )
+    if service_type != "LoadBalancer":
+        # Reachability of a NodePort depends on node networking.
+        return None
+    if provider not in PROVIDERS:
+        # Which annotation the cluster reads, and what it creates without
+        # one, depends on the provider.
+        return None
+    if not annotations and (
+        declared_schemes(own_annotations, (provider,))
+        or load_balancer_scheme({}, own_annotations, provider) != "internet-facing"
+    ):
+        # Whether a controller copies the annotations of the Gateway itself
+        # to the Service depends on its version and its settings, so one
+        # that would change the load balancer says neither internal nor
+        # public.
+        return None
+    scheme = load_balancer_scheme(
+        {"loadBalancerClass": load_balancer_class}, service_annotations, provider
+    )
+    if scheme == "internal":
+        return Exposure(
+            ExposureState.PRIVATE, f"{product} Gateway Service with an internal scheme"
+        )
+    if scheme == "internet-facing":
+        return Exposure(
+            ExposureState.PUBLIC,
+            f"{product} Gateway Service without an internal scheme",
+        )
+    return None
+
+
 def _controller_exposure(
     gateway_spec: dict,
     own_annotations: dict,
@@ -768,66 +1010,41 @@ def _controller_exposure(
     if _items(gateway_spec.get("addresses")):
         return None
     if controller == ISTIO_CONTROLLER:
-        service = _istio_service(
-            class_ref,
-            gateway_ref,
-            namespace,
-            class_name,
-            own_annotations,
-            annotations,
-            resources,
-        )
+        services = [
+            _istio_service(
+                class_ref,
+                gateway_ref,
+                namespace,
+                class_name,
+                own_annotations,
+                annotations,
+                resources,
+            )
+        ]
     elif controller == ENVOY_CONTROLLER:
-        service = _envoy_service(
+        services = _envoy_services(
             class_ref, gateway_ref, namespace, annotations, resources
         )
     elif controller == CILIUM_CONTROLLER:
-        service = _cilium_service(class_ref, gateway_ref, annotations, resources)
+        services = [_cilium_service(class_ref, gateway_ref, annotations, resources)]
     else:
-        service = _nginx_service(
-            class_ref, gateway_ref, namespace, annotations, resources
+        services = [
+            _nginx_service(class_ref, gateway_ref, namespace, annotations, resources)
+        ]
+    exposures = [
+        _built_exposure(
+            service,
+            SERVICE_CONTROLLERS[controller],
+            annotations,
+            own_annotations,
+            resources.provider,
         )
-    if service is None:
+        for service in services
+    ]
+    # Releases that build different Services have to agree on the exposure.
+    if any(exposure != exposures[0] for exposure in exposures):
         return None
-    service_type, service_annotations, load_balancer_class = service
-    product = SERVICE_CONTROLLERS[controller]
-    if service_type == "ClusterIP":
-        # No address outside the cluster, whatever the provider.
-        return Exposure(
-            ExposureState.PRIVATE, f"{product} Gateway Service type ClusterIP"
-        )
-    if service_type != "LoadBalancer":
-        # Reachability of a NodePort depends on node networking.
-        return None
-    if resources.provider not in PROVIDERS:
-        # Which annotation the cluster reads, and what it creates without
-        # one, depends on the provider.
-        return None
-    if not annotations and (
-        declared_schemes(own_annotations, (resources.provider,))
-        or load_balancer_scheme({}, own_annotations, resources.provider)
-        != "internet-facing"
-    ):
-        # Whether a controller copies the annotations of the Gateway itself
-        # to the Service depends on its version and its settings, so one
-        # that would change the load balancer says neither internal nor
-        # public.
-        return None
-    scheme = load_balancer_scheme(
-        {"loadBalancerClass": load_balancer_class},
-        service_annotations,
-        resources.provider,
-    )
-    if scheme == "internal":
-        return Exposure(
-            ExposureState.PRIVATE, f"{product} Gateway Service with an internal scheme"
-        )
-    if scheme == "internet-facing":
-        return Exposure(
-            ExposureState.PUBLIC,
-            f"{product} Gateway Service without an internal scheme",
-        )
-    return None
+    return exposures[0]
 
 
 def gateway_exposure(

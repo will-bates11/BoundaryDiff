@@ -1211,7 +1211,7 @@ The scan applies a patch where it can say what the Service is afterwards:
 | --- | --- | --- |
 | Istio | The `service` key of the `ConfigMap`, as YAML | A strategic merge patch, the one kind Istio applies |
 | Envoy Gateway | `envoyService.patch`, with a `type` and a `value` | `StrategicMerge`, which a patch without a type is, and `JSONMerge` |
-| NGINX Gateway Fabric | Each entry of `service.patches`, with a `type` and a `value`, in order | `StrategicMerge`, which an entry without a type is, and `Merge`. An entry without a value is passed over, as the controller does. |
+| NGINX Gateway Fabric | Each entry of `service.patches`, with a `type` and a `value`, in order | `StrategicMerge`, which an entry without a type is, `Merge`, and `JSONPatch`, a list of operations. An entry without a value is passed over, as the controller does. |
 
 - `metadata.annotations` of a patch are added to the annotations the
   Service has, and a null value removes one. The Service has those of
@@ -1224,21 +1224,54 @@ The scan applies a patch where it can say what the Service is afterwards:
   `spec.externalIPs`, `spec.selector`, or `metadata.name`. It can decide
   where the Service is reached from, or make a Service that the API server
   refuses, and the controller then creates none or drops the patch.
-- For Envoy Gateway and NGINX Gateway Fabric, `spec.type` and `spec.ports`
-  of a patch establish nothing. Both controllers set fields on the Service
-  that the API server allows for one type alone, such as
-  `externalTrafficPolicy`, so whether a patched type gives a Service that
-  the API server takes is not known. Set the type in `envoyService.type` or
-  `service.type` instead, which is read.
+- For Envoy Gateway and NGINX Gateway Fabric, `spec.type` of a patch is
+  read where it names the type the Service already has, which changes
+  nothing. Any other type establishes nothing, and so does `spec.ports`.
+  Both controllers set fields on the Service that the API server allows
+  for one type alone, such as `externalTrafficPolicy`. Whether the API
+  server takes the patched Service then depends on those fields, on
+  whether the Service is created or updated, and on the version of
+  Kubernetes, and the controller drops a patch or creates no Service when
+  it does not. Set the type in `envoyService.type` or `service.type`
+  instead, which is read.
 - So does a patch that the scan cannot be sure the controller applies as
   written: a key that begins with `$`, which is a directive of a strategic
   merge patch, an annotation or label value or a `spec.loadBalancerClass`
   that is not text, a null in place of a part that is read, and a value
   that is not a mapping.
-- So does a patch of a type that is not applied: `JSONPatch` of NGINX
-  Gateway Fabric, which is a list of operations that the scan does not run,
-  and a type that the controller does not define.
+- So does a patch of a type that the controller does not define.
 - A patch of the annotations leaves a `ClusterIP` Service `private`.
+
+*JSON patches.* A `JSONPatch` entry of NGINX Gateway Fabric holds a list of
+operations (RFC 6902). The scan runs them in order, as the library of the
+controller does:
+
+| Path | `add` | `replace` | `remove` |
+| --- | --- | --- | --- |
+| `/metadata/annotations` | Sets the annotations to the value, a mapping of text | The same, and fails when the Service has no annotations | Removes them all, and fails when the Service has none |
+| `/metadata/annotations/<key>` | Sets the annotation, and fails when the Service has no annotations | Sets it, and fails when the Service does not have it | Removes it, and fails when the Service does not have it |
+| `/spec/loadBalancerClass` | Sets the class | Sets it, and fails when the Service has none | Removes it, and fails when the Service has none |
+| `/spec/type` | Read where the value is the type the Service already has | The same | Establishes nothing |
+
+- In a key, `~1` stands for a slash and `~0` for a tilde, so the path of
+  `service.beta.kubernetes.io/aws-load-balancer-scheme` ends in
+  `service.beta.kubernetes.io~1aws-load-balancer-scheme`.
+- The Service has annotations before the first patch only when
+  `spec.infrastructure.annotations` of the Gateway holds one. A patch that
+  adds a single key to a Service without annotations fails, so add the
+  whole of `/metadata/annotations` there. Annotations whose key begins
+  with `app.kubernetes.io/`, `gateway.networking.k8s.io/`, or
+  `gateway.nginx.org/` are not counted: later releases of the controller
+  keep some of those keys for themselves and do not copy them.
+- An operation that fails establishes nothing. The controller then creates
+  the Service without any of its patches, the earlier ones included, so
+  the Service is not the one the `NginxProxy` describes.
+- So does `test`, `move`, or `copy`, an operation on any other path, an
+  operation without a path, a value that is not text where text belongs,
+  and a `JSONPatch` whose value is not a list. `test`, `move`, and `copy`
+  read parts of the Service that the scan does not hold, and another path
+  can decide where the Service is reached from, such as
+  `/spec/externalIPs`.
 
 *Istio.*
 
@@ -1266,18 +1299,31 @@ The scan applies a patch where it can say what the Service is afterwards:
   the Gateway replaces that of the class, whatever that of the class says
   of the Service. An `EnvoyProxy` of the Gateway without a `spec.provider`
   therefore gives the default Service, a `LoadBalancer`.
-- An `EnvoyProxy` of the Gateway that sets `spec.mergeType` to anything but
-  `Replace` establishes nothing when that of the class sets a
-  `spec.provider`: Envoy Gateway 1.8 and later then merges the two, and
-  earlier releases take that of the Gateway alone. A `spec.mergeType` on
-  the `EnvoyProxy` of the class says how it is laid over the defaults of
-  the installation and changes nothing here.
+- An `EnvoyProxy` of the Gateway that sets `spec.mergeType` to
+  `StrategicMerge` or `JSONMerge` is merged into that of the class by
+  Envoy Gateway 1.8 and later, where that of the class sets a
+  `spec.provider`. Earlier releases take that of the Gateway alone. The
+  scan builds the Service both ways and establishes an exposure only
+  where the two agree, so the result holds for every release. In the
+  merge, a setting of the Gateway replaces that of the class, the
+  annotations of `envoyService.annotations` are merged key by key, and an
+  `envoyService` of the Gateway without a `type` is a `LoadBalancer`,
+  which the API server writes into it. A `patch` on both, or one of the
+  Gateway that holds a null, establishes nothing: the two patches are
+  merged member by member, and a patch that is new to the class loses its
+  nulls. Any other `spec.mergeType` but `Replace` establishes nothing. A
+  `spec.mergeType` on the `EnvoyProxy` of the class says how it is laid
+  over the defaults of the installation and changes nothing here.
 - `spec.mergeGateways: true` on the `EnvoyProxy` of the class gives every
   Gateway of the class one Service. Its type is that of the `EnvoyProxy` of
   the class, and the parameters of a Gateway are not read. Such a Gateway
   is `private` when that type is `ClusterIP`. Any other type establishes
-  nothing: the one Service takes its annotations from whichever Gateway of
-  the class the controller handles last, which need not be in the scan.
+  nothing, whatever the `EnvoyProxy` says of the scheme: the one Service
+  takes its annotations from whichever Gateway of the class the controller
+  handles last, and the IP addresses of `spec.addresses` of the Gateways
+  of the class as external IPs. A Gateway of the class need not be in the
+  scan, and the scan cannot be told that every one is
+  ([#54](https://github.com/will-bates11/BoundaryDiff/issues/54)).
 - `spec.mergeGateways` that is not `true` or `false`, or that is set on the
   `EnvoyProxy` of a Gateway, establishes nothing.
 
@@ -1302,9 +1348,13 @@ The scan applies a patch where it can say what the Service is afterwards:
   otherwise. The `loadBalancerClass` is that of the Gateway when it sets
   one, and that of the class otherwise.
 - The `patches` are those of the `NginxProxy` of the Gateway when it has
-  any, and those of the class otherwise. `patches` on both establish
-  nothing: the controller lays the one list over the other entry by entry,
-  and the result depends on what each entry leaves out.
+  any, and those of the class otherwise. The list of the Gateway takes the
+  place of that of the class as a whole, so no patch of the class is
+  applied beside one of the Gateway. One case establishes nothing: an
+  entry of the Gateway without a `value` at a position where the class has
+  an entry with one. The controller lays the one list over the other entry
+  by entry, and such an entry would keep the value of the class under a
+  type of its own.
 
 **Assumption.** Each controller also has settings of its installation that
 no manifest of a Gateway shows, such as the host network mode of Cilium,
@@ -1318,12 +1368,9 @@ Gateway, and NGINX Gateway Fabric 2.0 the `patches`. Among the defaults is
 the `EnvoyProxyPatch` runtime flag of Envoy Gateway, which is on: an
 installation that turns it off creates the Service without the patch.
 
-What the manifests could decide and the scan does not evaluate yet is
-tracked in [#53](https://github.com/will-bates11/BoundaryDiff/issues/53): a JSON patch,
-a patch of the Service type for Envoy Gateway and NGINX Gateway Fabric,
-`patches` on both the class and the Gateway, merged Gateways behind a load
-balancer, and an `EnvoyProxy` that asks to be merged with that of the
-class.
+Merged Gateways behind a load balancer could be decided by a scan that
+holds every Gateway of the class, which is tracked in
+[#54](https://github.com/will-bates11/BoundaryDiff/issues/54).
 
 Every other case is `unknown` exposure, and the Gateway is a
 `k8s.gateway_exposure_unknown` coverage gap. That includes a Gateway without
@@ -1568,11 +1615,12 @@ Detection:
   Azure Application Gateway for Containers classes, the AWS Load Balancer
   Controller, and a Gateway of Istio, Envoy Gateway, Cilium, or NGINX
   Gateway Fabric. For those four, a patch of the Service is applied to its
-  annotations and its load balancer class alone. A JSON patch, a patch of
-  another part, `patches` on both the class and the Gateway of NGINX
-  Gateway Fabric, and merged Gateways of Envoy Gateway on anything but a
-  `ClusterIP` Service give unknown exposure
-  ([#53](https://github.com/will-bates11/BoundaryDiff/issues/53)).
+  annotations and its load balancer class alone. A patch of another part,
+  a patch that gives the Service of Envoy Gateway or NGINX Gateway Fabric
+  another type, and a JSON patch with an operation that fails or is not
+  run give unknown exposure. So do merged Gateways of Envoy Gateway on
+  anything but a `ClusterIP` Service
+  ([#54](https://github.com/will-bates11/BoundaryDiff/issues/54)).
 - A `NodePort` Service, a Gateway whose Service is one, and a Gateway with
   `spec.addresses` have unknown exposure: what reaches them is decided by
   node addresses, firewall rules, and address pools that the manifests do

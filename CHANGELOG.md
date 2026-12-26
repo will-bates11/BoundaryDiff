@@ -7,6 +7,45 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- More of what configures the Service of a Gateway is evaluated
+  ([#53](https://github.com/will-bates11/BoundaryDiff/issues/53)):
+  - NGINX Gateway Fabric: a `JSONPatch` entry of `service.patches` is run.
+    `add`, `replace`, and `remove` are read on `/metadata/annotations`, on
+    one of its keys, and on `/spec/loadBalancerClass`, and fail where the
+    library of the controller fails them. An operation that fails, `test`,
+    `move`, `copy`, and any other path keep the exposure `unknown`: the
+    controller creates the Service without any patch when one fails.
+  - NGINX Gateway Fabric: `patches` on the `NginxProxy` of the class and on
+    that of the Gateway. The list of the Gateway takes the place of that
+    of the class.
+  - Envoy Gateway and NGINX Gateway Fabric: `spec.type` of a patch that
+    names the type the Service already has. Any other type keeps the
+    exposure `unknown`.
+  - Envoy Gateway: an `EnvoyProxy` of the Gateway with `spec.mergeType`
+    `StrategicMerge` or `JSONMerge` over one of the class that sets a
+    `spec.provider`. Releases before 1.8 take that of the Gateway alone
+    and later ones merge the two, so an exposure is established where both
+    give the same one.
+
+### Changed
+
+- Compatibility with 0.24.0:
+  - A Gateway in one of the cases above moves from `unknown` to `public`
+    or `private`. The exposure is part of what identifies a relationship,
+    so compare snapshots written by one version.
+  - Merged Gateways of Envoy Gateway behind a load balancer stay `unknown`.
+    The README now gives the second reason: the one Service takes the
+    addresses of the Gateways of the class as external IPs. Telling the
+    scan that it holds every Gateway of a class is tracked in
+    [#54](https://github.com/will-bates11/BoundaryDiff/issues/54).
+  - A `JSONPatch` on a Service of NGINX Gateway Fabric does not count on
+    an annotation of `spec.infrastructure.annotations` whose key begins
+    with `app.kubernetes.io/`, `gateway.networking.k8s.io/`, or
+    `gateway.nginx.org/`. Later releases of the controller do not copy
+    some of those keys to the Service.
+
 ## 0.24.0 - 2026-12-25
 
 ### Added

@@ -3,7 +3,7 @@ on both the GatewayClass and the Gateway.
 
 A patch is applied only where the scan can say what the Service is
 afterwards: its annotations and its load balancer class. A patch of anything
-else, or of a type that is not applied, establishes nothing.
+else establishes nothing, and so does one that the controller would drop.
 """
 
 import pytest
@@ -150,10 +150,11 @@ def _annotated(annotations):
 # also sets the internal annotation, so it is the other part that decides.
 PATCH_NOT_EVALUATED = [
     # The Service the controller built holds fields of its type, so whether
-    # a patched type gives a Service the API server takes is not known.
+    # another type gives a Service the API server takes is not known.
     {**_annotated(INTERNAL), "spec": {"type": "ClusterIP"}},
-    {**_annotated(INTERNAL), "spec": {"type": "LoadBalancer"}},
     {**_annotated(INTERNAL), "spec": {"type": "NodePort"}},
+    {**_annotated(INTERNAL), "spec": {"type": "loadbalancer"}},
+    {**_annotated(INTERNAL), "spec": {"type": None}},
     {**_annotated(INTERNAL), "spec": {"ports": [{"port": 80}]}},
     {**_annotated(INTERNAL), "spec": {"externalIPs": ["203.0.113.7"]}},
     {**_annotated(INTERNAL), "spec": {"selector": {"app": "other"}}},
@@ -363,6 +364,23 @@ def test_envoy_patch_of_what_is_not_evaluated_on_a_cluster_ip(tmp_path):
     assert _not_established(_envoy(tmp_path, _envoy_proxy(service)))
 
 
+@pytest.mark.parametrize("patch_type", ["StrategicMerge", "JSONMerge"])
+def test_envoy_patch_of_the_type_the_service_has_changes_nothing(tmp_path, patch_type):
+    internal = {**_annotated(INTERNAL), "spec": {"type": "LoadBalancer"}}
+    facing = {"spec": {"type": "LoadBalancer"}}
+    inside = {**_annotated(FACING), "spec": {"type": "ClusterIP"}}
+    cases = [
+        (_envoy_patch(internal, patch_type), _private(ENVOY)),
+        (_envoy_patch(internal, patch_type, type="LoadBalancer"), _private(ENVOY)),
+        (_envoy_patch(facing, patch_type), _public(ENVOY)),
+        (_envoy_patch(inside, patch_type, type="ClusterIP"), _cluster_ip(ENVOY)),
+    ]
+    for number, (service, expected) in enumerate(cases):
+        graph = _envoy(tmp_path / str(number), _envoy_proxy(service))
+
+        assert _established(graph, expected)
+
+
 def test_envoy_patch_of_the_proxy_of_a_gateway(tmp_path):
     graph = _envoy(
         tmp_path,
@@ -430,13 +448,12 @@ def test_envoy_proxy_of_the_gateway_replaces_that_of_the_class(tmp_path, merge_t
         assert _exposure(graph) == expected
 
 
-@pytest.mark.parametrize(
-    "merge_type", ["StrategicMerge", "JSONMerge", "replace", "", 1, True, ["Replace"]]
-)
-def test_envoy_proxy_of_the_gateway_that_asks_for_a_merge(tmp_path, merge_type):
-    """Release 1.8 and later merge it with that of the class, and earlier
-    ones do not know the field. Both give the same Service when that of the
-    class sets no provider."""
+@pytest.mark.parametrize("merge_type", ["replace", "", 1, True, ["Replace"]])
+def test_envoy_proxy_of_the_gateway_with_a_merge_type_that_is_none(
+    tmp_path, merge_type
+):
+    """No release defines what such a value does to the provider of the
+    class."""
     with_provider = _both(
         tmp_path / "a", {"type": "ClusterIP"}, {"annotations": INTERNAL}, merge_type
     )
@@ -451,6 +468,192 @@ def test_envoy_proxy_of_the_gateway_that_asks_for_a_merge(tmp_path, merge_type):
     assert _not_established(with_provider)
     assert _not_established(with_one_alike)
     assert _established(without, _private(ENVOY))
+
+
+DEPLOYMENT = {
+    "type": "Kubernetes",
+    "kubernetes": {"envoyDeployment": {"replicas": 2}},
+}
+OTHER_INTERNAL = {AWS_INTERNAL: "true"}
+BOTH_INTERNAL = {AWS_SCHEME: "internal", AWS_INTERNAL: "true"}
+# The envoyService of the class, that of the Gateway, the annotations of the
+# Gateway, and the exposure. Release 1.8 and later merge the EnvoyProxy of
+# the Gateway into that of the class, and earlier ones take it alone.
+MERGES_THAT_AGREE = [
+    # The API server writes the default type into an envoyService, so that
+    # of the Gateway outweighs the type of the class.
+    ({"type": "ClusterIP"}, {"annotations": INTERNAL}, UNSET, _private(ENVOY)),
+    ({"type": "NodePort"}, {}, UNSET, _public(ENVOY)),
+    ({"type": "NodePort"}, {"type": "ClusterIP"}, UNSET, _cluster_ip(ENVOY)),
+    ({"annotations": INTERNAL}, {"annotations": INTERNAL}, UNSET, _private(ENVOY)),
+    ({"annotations": FACING}, {"annotations": INTERNAL}, UNSET, _private(ENVOY)),
+    ({"annotations": INTERNAL}, {"annotations": FACING}, UNSET, _public(ENVOY)),
+    # An annotation of the class that says nothing about the scheme.
+    (
+        {"annotations": {"team": "shop"}},
+        {"annotations": INTERNAL},
+        UNSET,
+        _private(ENVOY),
+    ),
+    ({"annotations": {"team": "shop"}}, {}, UNSET, _public(ENVOY)),
+    ({"annotations": {"team": "shop"}}, {}, INTERNAL, _private(ENVOY)),
+    ({"annotations": INTERNAL}, {}, INTERNAL, _private(ENVOY)),
+    (
+        {"loadBalancerClass": "one"},
+        {"loadBalancerClass": "other", "annotations": INTERNAL},
+        UNSET,
+        _private(ENVOY),
+    ),
+    # A declared scheme decides, whatever the load balancer class.
+    ({"loadBalancerClass": "one"}, {"annotations": FACING}, UNSET, _public(ENVOY)),
+    # A patch on one of the two.
+    (
+        _envoy_patch(_annotated(INTERNAL)),
+        {"annotations": INTERNAL},
+        UNSET,
+        _private(ENVOY),
+    ),
+    (
+        {"annotations": INTERNAL},
+        _envoy_patch(_annotated(INTERNAL)),
+        UNSET,
+        _private(ENVOY),
+    ),
+    ({}, _envoy_patch(_annotated(INTERNAL)), UNSET, _private(ENVOY)),
+    ({}, _envoy_patch(_annotated(FACING)), UNSET, _public(ENVOY)),
+]
+MERGES_THAT_DIFFER = [
+    # What the class sets reaches the Service of the later releases alone.
+    ({"annotations": INTERNAL}, {}, UNSET),
+    ({"annotations": INTERNAL}, {"annotations": {"team": "shop"}}, UNSET),
+    ({"annotations": OTHER_INTERNAL}, {"annotations": FACING}, UNSET),
+    ({"annotations": {AWS_INTERNAL: "false"}}, {"annotations": INTERNAL}, UNSET),
+    ({"annotations": FACING}, {}, INTERNAL),
+    ({"loadBalancerClass": "one"}, {}, UNSET),
+    (_envoy_patch(_annotated(INTERNAL)), {}, UNSET),
+    (_envoy_patch(_annotated(OTHER_INTERNAL)), {"annotations": FACING}, UNSET),
+    (_envoy_patch({"spec": {"externalIPs": ["203.0.113.7"]}}), {}, UNSET),
+    # How two patches are merged is not read.
+    (
+        _envoy_patch(_annotated(INTERNAL)),
+        _envoy_patch(_annotated(INTERNAL)),
+        UNSET,
+    ),
+    (_envoy_patch({}), _envoy_patch(_annotated(INTERNAL)), UNSET),
+    # A merge drops a null of a patch that the class has no part of, so the
+    # patch no longer removes the annotation.
+    (
+        {},
+        _envoy_patch(_annotated({**INTERNAL, AWS_INTERNAL: None})),
+        {AWS_INTERNAL: "false"},
+    ),
+    ({}, _envoy_patch({"metadata": {"labels": {"team": None}}}), UNSET),
+    ({}, _envoy_patch({"metadata": None}), UNSET),
+]
+
+
+@pytest.mark.parametrize("merge_type", ["StrategicMerge", "JSONMerge"])
+@pytest.mark.parametrize(
+    ("of_class", "of_gateway", "scheme", "expected"), MERGES_THAT_AGREE
+)
+def test_envoy_proxy_merge_that_gives_every_release_the_same_exposure(
+    tmp_path, merge_type, of_class, of_gateway, scheme, expected
+):
+    graph = _envoy(
+        tmp_path,
+        _envoy_proxy(of_class),
+        _envoy_proxy(of_gateway, "own", "shop", merge_type=merge_type),
+        gateway=_gateway(scheme, parameters=ENVOY_OWN),
+    )
+
+    assert _established(graph, expected)
+
+
+@pytest.mark.parametrize("merge_type", ["StrategicMerge", "JSONMerge"])
+@pytest.mark.parametrize(("of_class", "of_gateway", "scheme"), MERGES_THAT_DIFFER)
+def test_envoy_proxy_merge_that_depends_on_the_release_establishes_nothing(
+    tmp_path, merge_type, of_class, of_gateway, scheme
+):
+    graph = _envoy(
+        tmp_path,
+        _envoy_proxy(of_class),
+        _envoy_proxy(of_gateway, "own", "shop", merge_type=merge_type),
+        gateway=_gateway(scheme, parameters=ENVOY_OWN),
+    )
+
+    assert _not_established(graph)
+
+
+@pytest.mark.parametrize("merge_type", ["StrategicMerge", "JSONMerge"])
+def test_envoy_proxy_merge_where_one_sets_no_service(tmp_path, merge_type):
+    """An EnvoyProxy that sets no envoyService leaves that of the other in
+    place, and one that sets no provider leaves the provider."""
+    own = {"merge_type": merge_type}
+    cases = [
+        # That of the class sets a provider and no Service.
+        (_envoy_proxy(provider=DEPLOYMENT), {"service": {}}, UNSET, _public(ENVOY)),
+        (_envoy_proxy(provider=DEPLOYMENT), {}, UNSET, _public(ENVOY)),
+        (_envoy_proxy(provider=DEPLOYMENT), {}, INTERNAL, _private(ENVOY)),
+        (
+            _envoy_proxy(provider=DEPLOYMENT),
+            {"service": {"annotations": INTERNAL}},
+            UNSET,
+            _private(ENVOY),
+        ),
+        (
+            _envoy_proxy(provider=DEPLOYMENT),
+            {"provider": DEPLOYMENT},
+            UNSET,
+            _public(ENVOY),
+        ),
+        # That of the Gateway leaves the Service of the class in place.
+        (_envoy_proxy({"annotations": INTERNAL}), {}, UNSET, UNKNOWN),
+        (
+            _envoy_proxy({"annotations": INTERNAL}),
+            {"provider": DEPLOYMENT},
+            UNSET,
+            UNKNOWN,
+        ),
+        (_envoy_proxy({"type": "ClusterIP"}), {"provider": DEPLOYMENT}, UNSET, UNKNOWN),
+        (_envoy_proxy({"type": "ClusterIP"}), {}, UNSET, UNKNOWN),
+        (
+            _envoy_proxy({"annotations": {"team": "shop"}}),
+            {"provider": DEPLOYMENT},
+            UNSET,
+            _public(ENVOY),
+        ),
+        (_envoy_proxy({"annotations": INTERNAL}), {}, INTERNAL, _private(ENVOY)),
+        # The provider is that of the Gateway.
+        (
+            _envoy_proxy(provider={"type": "Host"}),
+            {"provider": DEPLOYMENT},
+            UNSET,
+            _public(ENVOY),
+        ),
+        # A provider of the Gateway that is not Kubernetes.
+        (
+            _envoy_proxy({"annotations": INTERNAL}),
+            {"provider": {"type": "Host"}},
+            INTERNAL,
+            UNKNOWN,
+        ),
+        (
+            _envoy_proxy(provider={"type": "Host"}),
+            {"service": {}},
+            UNSET,
+            _public(ENVOY),
+        ),
+        (_envoy_proxy(provider={"type": "Host"}), {}, UNSET, UNKNOWN),
+    ]
+    for number, (of_class, of_gateway, scheme, expected) in enumerate(cases):
+        graph = _envoy(
+            tmp_path / str(number),
+            of_class,
+            _envoy_proxy(name="own", namespace="shop", **of_gateway, **own),
+            gateway=_gateway(scheme, parameters=ENVOY_OWN),
+        )
+
+        assert _exposure(graph) == expected, number
 
 
 @pytest.mark.parametrize("class_merge_type", ["StrategicMerge", "JSONMerge", "Replace"])
@@ -498,13 +701,23 @@ def test_merged_gateways_on_a_cluster_ip_service_are_private(
         {"type": "LoadBalancer", "annotations": INTERNAL},
         {"type": "NodePort"},
         _envoy_patch(_annotated(INTERNAL)),
+        # Every annotation that tells the provider the scheme.
+        {"annotations": BOTH_INTERNAL},
+        {"annotations": BOTH_INTERNAL, "loadBalancerClass": "service.k8s.aws/nlb"},
+        _envoy_patch(_annotated(BOTH_INTERNAL)),
+        _envoy_patch(_annotated(BOTH_INTERNAL), annotations=BOTH_INTERNAL),
+        _envoy_patch({"spec": {"type": "LoadBalancer"}}, annotations=BOTH_INTERNAL),
     ],
 )
-def test_merged_gateways_on_another_service_establish_nothing(tmp_path, service):
-    """The one Service takes its annotations from whichever Gateway of the
-    class the controller handles last, in the scan or not."""
+@pytest.mark.parametrize("scheme", [UNSET, INTERNAL, BOTH_INTERNAL])
+def test_merged_gateways_on_another_service_establish_nothing(
+    tmp_path, service, scheme
+):
+    """The one Service takes its annotations, and its addresses as external
+    IPs, from whichever Gateway of the class the controller handles last, in
+    the scan or not. No setting of the EnvoyProxy rules out an external IP."""
     proxy = _envoy_proxy(service, merge=True)
-    graph = _envoy(tmp_path, proxy, gateway=_gateway(INTERNAL))
+    graph = _envoy(tmp_path, proxy, gateway=_gateway(scheme))
 
     assert _not_established(graph)
 
@@ -634,11 +847,10 @@ def test_nginx_patch_of_what_is_not_evaluated_establishes_nothing(
 @pytest.mark.parametrize(
     "entry",
     [
-        _entry(
-            [{"op": "add", "path": "/metadata/annotations", "value": INTERNAL}],
-            "JSONPatch",
-        ),
         _entry(_annotated(INTERNAL), "JSONPatch"),
+        _entry("add", "JSONPatch"),
+        _entry(5, "JSONPatch"),
+        _entry(True, "JSONPatch"),
         _entry(_annotated(INTERNAL), "JSONMerge"),
         _entry(_annotated(INTERNAL), "merge"),
         _entry(_annotated(INTERNAL), ""),
@@ -656,7 +868,7 @@ def test_nginx_patch_of_what_is_not_evaluated_establishes_nothing(
     ],
 )
 def test_nginx_patch_that_is_not_applied_establishes_nothing(tmp_path, entry):
-    """A JSON patch is a list of operations, which the scan does not run."""
+    """The controller cannot apply it, and then applies no patch at all."""
     before = _nginx(
         tmp_path / "a", _nginx_proxy({"patches": [entry, _entry(_annotated(INTERNAL))]})
     )
@@ -753,10 +965,55 @@ def test_nginx_patches_of_the_gateway_or_of_the_class(tmp_path):
         ({}, {"patches": internal}, _private(NGINX)),
         (UNSET, {"patches": internal}, _private(NGINX)),
         ({"patches": []}, {"patches": internal}, _private(NGINX)),
-        # How two lists are laid over each other depends on their entries.
-        ({"patches": facing}, {"patches": internal}, UNKNOWN),
-        ({"patches": internal}, {"patches": internal}, UNKNOWN),
+        # An entry of the Gateway that holds a value takes the place of the
+        # entry of the class at its position, and the list ends where that
+        # of the Gateway ends.
+        ({"patches": facing}, {"patches": internal}, _private(NGINX)),
+        ({"patches": internal}, {"patches": facing}, _public(NGINX)),
+        ({"patches": internal}, {"patches": internal}, _private(NGINX)),
+        ({"patches": [*facing, *internal]}, {"patches": facing}, _public(NGINX)),
+        ({"patches": [*internal, *facing]}, {"patches": internal}, _private(NGINX)),
+        ({"patches": internal}, {"patches": [*facing, *internal]}, _private(NGINX)),
+        ({"patches": internal}, {"patches": [*internal, *facing]}, _public(NGINX)),
+        ({"patches": internal}, {"patches": [*facing, _entry()]}, _public(NGINX)),
+        (
+            {"patches": [_entry(), *internal]},
+            {"patches": [_entry(), *facing]},
+            _public(NGINX),
+        ),
+        # The type of an entry is that of the Gateway, which the API server
+        # writes where it is left out.
+        (
+            {"patches": [_entry(_annotated(INTERNAL), "Merge")]},
+            {"patches": facing},
+            _public(NGINX),
+        ),
+        (
+            {"patches": [_entry([_added(INTERNAL)], "JSONPatch")]},
+            {"patches": internal},
+            _private(NGINX),
+        ),
+        (
+            {"patches": internal},
+            {"patches": [_entry([_added(INTERNAL)], "JSONPatch")]},
+            _private(NGINX),
+        ),
+        (
+            {"patches": [_entry([_added(INTERNAL)], "JSONPatch")]},
+            {"patches": [_entry(_annotated(INTERNAL), "JSONPatch")]},
+            UNKNOWN,
+        ),
+        # An entry of the Gateway without a value is laid over the value of
+        # the class with a type of its own.
         ({"patches": internal}, {"patches": [_entry()]}, UNKNOWN),
+        ({"patches": internal}, {"patches": [_entry(None)]}, UNKNOWN),
+        ({"patches": facing}, {"patches": [_entry(), *internal]}, UNKNOWN),
+        ({"patches": [*facing, *facing]}, {"patches": [*internal, _entry()]}, UNKNOWN),
+        (
+            {"patches": internal},
+            {"patches": [_entry(patch_type="Merge"), *internal]},
+            UNKNOWN,
+        ),
     ]
     for number, (of_class, of_gateway, expected) in enumerate(cases):
         graph = _nginx(
@@ -781,6 +1038,499 @@ def test_invalid_shape_of_nginx_patches_names_its_manifest(tmp_path, patches):
 
 
 # Istio: the labels of a patch
+
+
+@pytest.mark.parametrize("patch_type", ["StrategicMerge", "Merge"])
+def test_nginx_patch_of_the_type_the_service_has_changes_nothing(tmp_path, patch_type):
+    internal = {**_annotated(INTERNAL), "spec": {"type": "LoadBalancer"}}
+    facing = {"spec": {"type": "LoadBalancer"}}
+    inside = {**_annotated(FACING), "spec": {"type": "ClusterIP"}}
+    cases = [
+        ({"patches": [_entry(internal, patch_type)]}, _private(NGINX)),
+        (
+            {"type": "LoadBalancer", "patches": [_entry(internal, patch_type)]},
+            _private(NGINX),
+        ),
+        ({"patches": [_entry(facing, patch_type)]}, _public(NGINX)),
+        (
+            {"type": "ClusterIP", "patches": [_entry(inside, patch_type)]},
+            _cluster_ip(NGINX),
+        ),
+    ]
+    for number, (service, expected) in enumerate(cases):
+        graph = _nginx(tmp_path / str(number), _nginx_proxy(service))
+
+        assert _established(graph, expected)
+
+
+@pytest.mark.parametrize("patch_type", ["StrategicMerge", "Merge"])
+def test_nginx_patch_of_another_type_on_a_cluster_ip(tmp_path, patch_type):
+    value = {"spec": {"type": "LoadBalancer"}}
+    service = {"type": "ClusterIP", "patches": [_entry(value, patch_type)]}
+
+    assert _not_established(_nginx(tmp_path, _nginx_proxy(service)))
+
+
+# NGINX Gateway Fabric: a JSON patch
+
+
+ANNOTATIONS = "/metadata/annotations"
+SCHEME = ANNOTATIONS + "/service.beta.kubernetes.io~1aws-load-balancer-scheme"
+CLASS = "/spec/loadBalancerClass"
+TYPE = "/spec/type"
+TEAM = {"team": "shop"}
+
+
+def _op(op, path, value=UNSET):
+    operation = {"op": op, "path": path}
+    if value is not UNSET:
+        operation["value"] = value
+    return operation
+
+
+def _added(annotations):
+    return _op("add", ANNOTATIONS, annotations)
+
+
+def _operations(*operations):
+    return _entry(list(operations), "JSONPatch")
+
+
+def _json(tmp_path, *operations, scheme=UNSET, service=None):
+    """A scan of a Gateway whose NginxProxy holds one JSON patch."""
+    service = {**(service or {}), "patches": [_operations(*operations)]}
+    return _nginx(tmp_path, _nginx_proxy(service), gateway=_gateway(scheme))
+
+
+def _state(state):
+    return {"private": _private(NGINX), "public": _public(NGINX)}[state]
+
+
+def test_nginx_json_patch_of_the_issue_is_private(tmp_path):
+    operation = {"op": "add", "path": "/metadata/annotations", "value": INTERNAL}
+    service = {"patches": [{"type": "JSONPatch", "value": [operation]}]}
+
+    with_provider = _nginx(tmp_path / "a", _nginx_proxy(service))
+    without = _nginx(tmp_path / "b", _nginx_proxy(service), provider=None)
+
+    assert _established(with_provider, _private(NGINX))
+    assert _not_established(without)
+
+
+@pytest.mark.parametrize("scheme", [UNSET, {}, TEAM, FACING, INTERNAL])
+def test_nginx_json_patch_that_adds_the_annotations(tmp_path, scheme):
+    """Adding the whole object needs none to be there, and replaces one."""
+    internal = _json(tmp_path / "a", _added(INTERNAL), scheme=scheme)
+    facing = _json(tmp_path / "b", _added(FACING), scheme=scheme)
+    other = _json(tmp_path / "c", _added(TEAM), scheme=scheme)
+    empty = _json(tmp_path / "d", _added({}), scheme=scheme)
+
+    assert _established(internal, _private(NGINX))
+    assert _established(facing, _public(NGINX))
+    assert _established(other, _public(NGINX))
+    assert _established(empty, _public(NGINX))
+
+
+# The annotations of the Gateway, the operations, and the exposure.
+JSON_PATCHES = [
+    # A key is added to an annotations object that is there.
+    (TEAM, [_op("add", SCHEME, "internal")], "private"),
+    (FACING, [_op("add", SCHEME, "internal")], "private"),
+    (INTERNAL, [_op("add", SCHEME, "internet-facing")], "public"),
+    (UNSET, [_added({}), _op("add", SCHEME, "internal")], "private"),
+    (UNSET, [_added(TEAM), _op("add", SCHEME, "internal")], "private"),
+    # A key that is there is replaced or removed.
+    (FACING, [_op("replace", SCHEME, "internal")], "private"),
+    (INTERNAL, [_op("replace", SCHEME, "internet-facing")], "public"),
+    (INTERNAL, [_op("remove", SCHEME)], "public"),
+    (INTERNAL, [_op("remove", SCHEME), _op("add", SCHEME, "internal")], "private"),
+    (
+        UNSET,
+        [_added(FACING), _op("remove", SCHEME), _op("add", SCHEME, "internal")],
+        "private",
+    ),
+    (UNSET, [_added(FACING), _op("replace", SCHEME, "internal")], "private"),
+    # The whole object is replaced or removed where it is there.
+    (TEAM, [_op("replace", ANNOTATIONS, INTERNAL)], "private"),
+    (INTERNAL, [_op("replace", ANNOTATIONS, TEAM)], "public"),
+    (INTERNAL, [_op("replace", ANNOTATIONS, {})], "public"),
+    (INTERNAL, [_op("remove", ANNOTATIONS)], "public"),
+    (INTERNAL, [_op("remove", ANNOTATIONS), _added(INTERNAL)], "private"),
+    (UNSET, [_added(INTERNAL), _op("remove", ANNOTATIONS)], "public"),
+    (UNSET, [_added({}), _op("replace", ANNOTATIONS, INTERNAL)], "private"),
+    (UNSET, [_added({}), _op("remove", ANNOTATIONS), _added(INTERNAL)], "private"),
+    # Operations run in order.
+    (UNSET, [_added(INTERNAL), _added(FACING)], "public"),
+    (UNSET, [_added(FACING), _added(INTERNAL)], "private"),
+    (UNSET, [], "public"),
+    (INTERNAL, [], "private"),
+    # A member that the operation does not read.
+    (UNSET, [{**_added(INTERNAL), "from": "/spec"}], "private"),
+    (INTERNAL, [{**_op("remove", SCHEME), "value": "internal"}], "public"),
+]
+JSON_PATCHES_THAT_FAIL = [
+    # No annotations object to add a key to, to replace, or to remove.
+    (UNSET, [_op("add", SCHEME, "internal")]),
+    ({}, [_op("add", SCHEME, "internal")]),
+    (UNSET, [_op("replace", ANNOTATIONS, INTERNAL)]),
+    (UNSET, [_op("remove", ANNOTATIONS)]),
+    (INTERNAL, [_op("remove", ANNOTATIONS), _op("add", SCHEME, "internal")]),
+    (INTERNAL, [_op("remove", ANNOTATIONS), _op("remove", ANNOTATIONS)]),
+    (INTERNAL, [_op("remove", ANNOTATIONS), _op("replace", ANNOTATIONS, INTERNAL)]),
+    # No such key to replace or to remove.
+    (TEAM, [_op("replace", SCHEME, "internal")]),
+    (TEAM, [_op("remove", SCHEME)]),
+    (INTERNAL, [_op("remove", SCHEME), _op("remove", SCHEME)]),
+    (INTERNAL, [_op("remove", SCHEME), _op("replace", SCHEME, "internal")]),
+    (INTERNAL, [_added(TEAM), _op("replace", SCHEME, "internal")]),
+    (INTERNAL, [_added(TEAM), _op("remove", SCHEME)]),
+]
+
+
+@pytest.mark.parametrize(("scheme", "operations", "state"), JSON_PATCHES)
+def test_nginx_json_patch_of_the_annotations(tmp_path, scheme, operations, state):
+    graph = _json(tmp_path, *operations, scheme=scheme)
+
+    assert _established(graph, _state(state))
+
+
+@pytest.mark.parametrize(("scheme", "operations"), JSON_PATCHES_THAT_FAIL)
+def test_nginx_json_patch_that_fails_establishes_nothing(tmp_path, scheme, operations):
+    """The controller then applies no patch at all, which is another Service
+    than the one the manifest asks for."""
+    assert _not_established(_json(tmp_path, *operations, scheme=scheme))
+
+
+JSON_OPERATIONS_NOT_EVALUATED = [
+    # Operations that read the Service.
+    _op("test", SCHEME, "internal"),
+    _op("test", ANNOTATIONS, INTERNAL),
+    _op("test", "/metadata/annotations/team", "shop"),
+    {"op": "move", "from": "/metadata/annotations/team", "path": SCHEME},
+    {"op": "copy", "from": "/metadata/annotations/team", "path": SCHEME},
+    # No operation of a JSON patch.
+    _op("Add", ANNOTATIONS, INTERNAL),
+    _op("merge", ANNOTATIONS, INTERNAL),
+    _op("", ANNOTATIONS, INTERNAL),
+    _op(None, ANNOTATIONS, INTERNAL),
+    _op(5, ANNOTATIONS, INTERNAL),
+    _op(["add"], ANNOTATIONS, INTERNAL),
+    {"path": ANNOTATIONS, "value": INTERNAL},
+    {"op": "add", "value": INTERNAL},
+    _op("add", None, INTERNAL),
+    _op("add", 5, INTERNAL),
+    _op("add", [ANNOTATIONS], INTERNAL),
+    "add",
+    None,
+    5,
+    [_added(INTERNAL)],
+    # Another part of the Service.
+    _op("add", "/metadata/labels/team", "shop"),
+    _op("add", "/metadata/labels", TEAM),
+    _op("replace", "/metadata/name", "other"),
+    _op("add", "/metadata/namespace", "other"),
+    _op("add", "/metadata", {"annotations": INTERNAL}),
+    _op("add", "/spec/externalIPs", ["203.0.113.7"]),
+    _op("add", "/spec/externalIPs/-", "203.0.113.7"),
+    _op("replace", "/spec/ports/0/port", 8080),
+    _op("add", "/spec/externalTrafficPolicy", "Local"),
+    _op("add", "/spec/loadBalancerSourceRanges", ["0.0.0.0/0"]),
+    _op("replace", "/spec", {"type": "ClusterIP"}),
+    _op("add", "/status", {}),
+    _op("add", "", {}),
+    _op("add", "/", "internal"),
+    # A path that names no key of the annotations.
+    _op("add", ANNOTATIONS + "/", "internal"),
+    _op("add", SCHEME + "/", "internal"),
+    _op("add", SCHEME + "/x", "internal"),
+    _op("add", ANNOTATIONS + "/a/b", "internal"),
+    _op("add", "metadata/annotations", INTERNAL),
+    _op("add", "/Metadata/annotations", INTERNAL),
+    _op("add", "//metadata/annotations", INTERNAL),
+    _op("add", "/metadata//annotations", INTERNAL),
+    _op("add", ANNOTATIONS + " ", INTERNAL),
+    _op("add", "/metadata/annotationsx", INTERNAL),
+    _op("add", CLASS + "/", "other"),
+    _op("add", CLASS + "x", "other"),
+    _op("add", TYPE + "/", "LoadBalancer"),
+    # A value that no annotation holds.
+    _op("add", SCHEME),
+    _op("add", SCHEME, None),
+    _op("add", SCHEME, 5),
+    _op("add", SCHEME, True),
+    _op("add", SCHEME, ["internal"]),
+    _op("add", SCHEME, {"scheme": "internal"}),
+    _op("replace", "/metadata/annotations/team"),
+    _op("replace", "/metadata/annotations/team", None),
+    _op("replace", "/metadata/annotations/team", 5),
+    _op("add", ANNOTATIONS),
+    _op("add", ANNOTATIONS, None),
+    _op("add", ANNOTATIONS, "internal"),
+    _op("add", ANNOTATIONS, [INTERNAL]),
+    _op("add", ANNOTATIONS, {AWS_SCHEME: 5}),
+    _op("add", ANNOTATIONS, {AWS_SCHEME: None}),
+    _op("add", ANNOTATIONS, {AWS_SCHEME: "internal", "team": True}),
+    _op("replace", ANNOTATIONS),
+    _op("replace", ANNOTATIONS, None),
+    _op("replace", ANNOTATIONS, [INTERNAL]),
+    # Another type, or none.
+    _op("add", TYPE, "ClusterIP"),
+    _op("replace", TYPE, "NodePort"),
+    _op("replace", TYPE, "loadbalancer"),
+    _op("replace", TYPE, None),
+    _op("replace", TYPE),
+    _op("remove", TYPE),
+    # A load balancer class that is no text, or none to replace or remove.
+    _op("add", CLASS, 5),
+    _op("add", CLASS, None),
+    _op("add", CLASS),
+    _op("add", CLASS, ["other"]),
+    _op("replace", CLASS, "other"),
+    _op("remove", CLASS),
+]
+
+
+@pytest.mark.parametrize("operation", JSON_OPERATIONS_NOT_EVALUATED)
+def test_nginx_json_patch_operation_that_is_not_evaluated(tmp_path, operation):
+    """One operation that fails drops every patch, and one on another part
+    of the Service can decide where it is reached from. So it establishes
+    nothing, whatever the operations beside it do."""
+    before = _json(tmp_path / "a", operation, _added(INTERNAL), scheme=TEAM)
+    after = _json(tmp_path / "b", _added(INTERNAL), operation, scheme=TEAM)
+    facing = _json(tmp_path / "c", operation, _added(FACING), scheme=TEAM)
+
+    assert _not_established(before)
+    assert _not_established(after)
+    assert _not_established(facing)
+
+
+@pytest.mark.parametrize("value", [_annotated(INTERNAL), "add", 5, True, {}, ""])
+def test_nginx_json_patch_that_is_no_list_establishes_nothing(tmp_path, value):
+    service = {"patches": [_entry(value, "JSONPatch")]}
+
+    assert _not_established(_nginx(tmp_path, _nginx_proxy(service)))
+
+
+@pytest.mark.parametrize(
+    ("key", "path", "found"),
+    [
+        ("a/b", "/a~1b", True),
+        ("a~b", "/a~0b", True),
+        ("a~1b", "/a~01b", True),
+        ("a~/b", "/a~0~1b", True),
+        ("a~", "/a~0", True),
+        ("~", "/~", True),
+        ("a~2b", "/a~2b", True),
+        ("a/b", "/a~01b", False),
+        ("a~1b", "/a~1b", False),
+        ("a~0b", "/a~0b", False),
+        ("a/b", "/a/b", False),
+        ("a/b", "/a%2Fb", False),
+    ],
+)
+def test_nginx_json_patch_path_is_read_as_a_json_pointer(tmp_path, key, path, found):
+    """~1 stands for a slash and ~0 for a tilde, read in one pass."""
+    operations = [
+        _op("replace", ANNOTATIONS + path, "other"),
+        _op("add", SCHEME, "internal"),
+    ]
+    graph = _json(tmp_path, *operations, scheme={key: "x"})
+
+    if found:
+        assert _established(graph, _private(NGINX))
+    else:
+        assert _not_established(graph)
+
+
+def test_nginx_json_patch_of_the_load_balancer_class(tmp_path):
+    """A Service with a class and no annotation has a scheme that its
+    controller decides, which is not established."""
+    named = {"loadBalancerClass": "service.k8s.aws/nlb"}
+    cases = [
+        (named, [], UNKNOWN),
+        (named, [_op("remove", CLASS)], _public(NGINX)),
+        (named, [_op("replace", CLASS, "other")], UNKNOWN),
+        (named, [_op("replace", CLASS, "other"), _op("remove", CLASS)], _public(NGINX)),
+        (named, [_op("add", CLASS, "other"), _op("remove", CLASS)], _public(NGINX)),
+        (named, [_op("remove", CLASS), _op("add", CLASS, "other")], UNKNOWN),
+        ({}, [_op("add", CLASS, "other")], UNKNOWN),
+        ({}, [_op("add", CLASS, "other"), _op("remove", CLASS)], _public(NGINX)),
+        ({}, [_op("add", CLASS, "one"), _op("replace", CLASS, "other")], UNKNOWN),
+        ({}, [_op("add", CLASS, "other"), _added(INTERNAL)], _private(NGINX)),
+        # There is no class to replace or to remove.
+        ({}, [_op("remove", CLASS), _added(INTERNAL)], UNKNOWN),
+        ({}, [_op("replace", CLASS, "other"), _op("remove", CLASS)], UNKNOWN),
+        (named, [_op("remove", CLASS), _op("remove", CLASS)], UNKNOWN),
+        (
+            named,
+            [_op("remove", CLASS), _op("replace", CLASS, "x"), _op("remove", CLASS)],
+            UNKNOWN,
+        ),
+        # A class that is no text.
+        (named, [_op("add", CLASS, 5), _op("remove", CLASS)], UNKNOWN),
+        (named, [_op("replace", CLASS, None), _op("remove", CLASS)], UNKNOWN),
+        (named, [_op("replace", CLASS), _op("remove", CLASS)], UNKNOWN),
+        (named, [_op("add", CLASS, ["other"]), _op("remove", CLASS)], UNKNOWN),
+    ]
+    for number, (service, operations, expected) in enumerate(cases):
+        graph = _json(tmp_path / str(number), *operations, service=service)
+
+        assert _exposure(graph) == expected, number
+
+
+def test_nginx_json_patch_of_the_type_the_service_has_changes_nothing(tmp_path):
+    inside = {"type": "ClusterIP"}
+    cases = [
+        ({}, [_op("add", TYPE, "LoadBalancer"), _added(INTERNAL)], _private(NGINX)),
+        ({}, [_op("replace", TYPE, "LoadBalancer")], _public(NGINX)),
+        (
+            {"type": "LoadBalancer"},
+            [_added(INTERNAL), _op("replace", TYPE, "LoadBalancer")],
+            _private(NGINX),
+        ),
+        (inside, [_op("replace", TYPE, "ClusterIP")], _cluster_ip(NGINX)),
+        (inside, [_op("add", TYPE, "ClusterIP"), _added(FACING)], _cluster_ip(NGINX)),
+        (inside, [_op("replace", TYPE, "LoadBalancer"), _added(INTERNAL)], UNKNOWN),
+        (inside, [_op("remove", TYPE)], UNKNOWN),
+        ({}, [_op("replace", TYPE, "ClusterIP")], UNKNOWN),
+    ]
+    for number, (service, operations, expected) in enumerate(cases):
+        graph = _json(tmp_path / str(number), *operations, service=service)
+
+        assert _exposure(graph) == expected, number
+
+
+def test_nginx_json_patch_among_other_patches(tmp_path):
+    keyed = _operations(_op("add", SCHEME, "internal"))
+    cases = [
+        (
+            UNSET,
+            [
+                _operations(_added(FACING)),
+                _operations(_op("replace", SCHEME, "internal")),
+            ],
+            _private(NGINX),
+        ),
+        (UNSET, [_operations(_added(TEAM)), keyed], _private(NGINX)),
+        (
+            UNSET,
+            [_entry(_annotated(INTERNAL)), _operations(_op("remove", SCHEME))],
+            _public(NGINX),
+        ),
+        (
+            UNSET,
+            [
+                _entry(_annotated(FACING), "Merge"),
+                _operations(_op("replace", SCHEME, "internal")),
+            ],
+            _private(NGINX),
+        ),
+        (UNSET, [_entry(_annotated(TEAM)), keyed], _private(NGINX)),
+        (
+            UNSET,
+            [_operations(_added(INTERNAL)), _entry(_annotated(FACING))],
+            _public(NGINX),
+        ),
+        (
+            UNSET,
+            [_operations(_added(TEAM)), _entry(_annotated(INTERNAL))],
+            _private(NGINX),
+        ),
+        (
+            UNSET,
+            [_operations(_added(INTERNAL)), _entry(None, "JSONPatch")],
+            _private(NGINX),
+        ),
+        # A patch that leaves the annotations alone leaves their object.
+        (TEAM, [_entry({"metadata": {"labels": TEAM}}), keyed], _private(NGINX)),
+        (TEAM, [_entry({"spec": {}}), keyed], _private(NGINX)),
+        (
+            INTERNAL,
+            [_operations(_op("remove", SCHEME)), _entry({"spec": {}}), keyed],
+            _private(NGINX),
+        ),
+        (
+            INTERNAL,
+            [_operations(_op("remove", SCHEME)), _operations(), keyed],
+            _private(NGINX),
+        ),
+        # One that takes the last annotation away, or adds none, may leave
+        # an empty object or no object.
+        (INTERNAL, [_entry(_annotated({AWS_SCHEME: None})), keyed], UNKNOWN),
+        (UNSET, [_entry(_annotated({})), keyed], UNKNOWN),
+        (UNSET, [_entry(_annotated({AWS_SCHEME: None}), "Merge"), keyed], UNKNOWN),
+        (
+            INTERNAL,
+            [_operations(_op("remove", SCHEME)), _entry(_annotated({})), keyed],
+            UNKNOWN,
+        ),
+        # A patch that is not evaluated beside a JSON patch.
+        (
+            UNSET,
+            [_operations(_added(INTERNAL)), _entry({"spec": {"externalIPs": []}})],
+            UNKNOWN,
+        ),
+        (
+            UNSET,
+            [_operations(_added(INTERNAL)), _operations(_op("remove", CLASS))],
+            UNKNOWN,
+        ),
+    ]
+    for number, (scheme, patches, expected) in enumerate(cases):
+        graph = _nginx(
+            tmp_path / str(number),
+            _nginx_proxy({"patches": patches}),
+            gateway=_gateway(scheme),
+        )
+
+        assert _exposure(graph) == expected, number
+
+
+OWN_KEYS = [
+    "app.kubernetes.io/name",
+    "app.kubernetes.io/instance",
+    "app.kubernetes.io/managed-by",
+    "gateway.networking.k8s.io/gateway-name",
+    "gateway.nginx.org/traffic-service",
+    "gateway.nginx.org/metrics-service",
+]
+
+
+@pytest.mark.parametrize("key", OWN_KEYS)
+def test_nginx_json_patch_does_not_count_on_an_annotation_the_controller_keeps(
+    tmp_path, key
+):
+    """Later releases do not copy such an annotation of the Gateway to the
+    Service, so whether the Service holds it is not known."""
+    path = f"{ANNOTATIONS}/{key.replace('/', '~1')}"
+    cases = [
+        ({key: "x"}, [_op("add", SCHEME, "internal")], UNKNOWN),
+        ({key: "x"}, [_op("remove", ANNOTATIONS), _added(INTERNAL)], UNKNOWN),
+        ({key: "x"}, [_op("replace", ANNOTATIONS, INTERNAL)], UNKNOWN),
+        ({key: "x"}, [_op("replace", path, "other"), _added(INTERNAL)], UNKNOWN),
+        ({key: "x"}, [_op("remove", path), _added(INTERNAL)], UNKNOWN),
+        (
+            {key: "x", "team": "shop"},
+            [_op("replace", path, "other"), _added(INTERNAL)],
+            UNKNOWN,
+        ),
+        # Another annotation of the Gateway is copied by every release.
+        ({key: "x", "team": "shop"}, [_op("add", SCHEME, "internal")], _private(NGINX)),
+        ({key: "x"}, [_added(INTERNAL)], _private(NGINX)),
+        ({key: "x"}, [_added(TEAM), _op("add", SCHEME, "internal")], _private(NGINX)),
+    ]
+    for number, (scheme, operations, expected) in enumerate(cases):
+        graph = _json(tmp_path / str(number), *operations, scheme=scheme)
+
+        assert _exposure(graph) == expected, number
+
+
+@pytest.mark.parametrize("key", OWN_KEYS)
+def test_nginx_merge_patch_beside_an_annotation_the_controller_keeps(tmp_path, key):
+    service = {"patches": [_entry(_annotated(INTERNAL))]}
+    graph = _nginx(tmp_path, _nginx_proxy(service), gateway=_gateway({key: "x"}))
+
+    assert _established(graph, _private(NGINX))
 
 
 ISTIO_OWN = {"group": "", "kind": "ConfigMap", "name": "options"}
