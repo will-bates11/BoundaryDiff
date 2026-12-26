@@ -161,9 +161,10 @@ rules:
 
 ### Policy rules
 
-A YAML policy is a mapping with one key, `rules`, holding a nonempty list. Every
-rule has a `type` and may have a `description`. Unknown rule types and unknown
-settings are rejected, and the file is limited to 1 MiB.
+A YAML policy is a mapping with a `rules` key, holding a nonempty list, and an
+optional `exceptions` key (see [Exceptions](#exceptions)). Every rule has a
+`type` and may have a `description`. Unknown keys, unknown rule types, and
+unknown settings are rejected, and the file is limited to 1 MiB.
 
 | Rule type | Settings | Blocks when |
 | --- | --- | --- |
@@ -174,6 +175,83 @@ settings are rejected, and the file is limited to 1 MiB.
 | `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
 | `block_severity_at_or_above` | `severity` (`low`, `medium`, `high`, or `critical`; default `high`) | Any finding is at or above `severity`. |
 | `max_findings_at_or_above` | `count` (required, non-negative integer), `severity` (default `high`) | More than `count` findings are at or above `severity`. |
+
+### Exceptions
+
+A rule applies to everything a change adds. To accept one reviewed
+relationship or node and keep the rules for everything else, name it in an
+`exceptions` list beside `rules`:
+
+```yaml
+rules:
+  - type: no_new_public_ingress
+  - type: block_severity_at_or_above
+    severity: high
+exceptions:
+  - from_node: endpoint:www.example.com
+    to_node: workload:web:site
+    type: calls
+    reason: Public website, reviewed in SEC-123
+    expires: 2027-06-30
+  - node: endpoint:www.example.com
+    reason: Hostname of the public website
+```
+
+An entry names a relationship by `from_node`, `to_node`, and `type`, or a
+node by `node`. The IDs are those of `diff.json` and `diff.md`, and they are
+compared exactly: there are no patterns.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `from_node`, `to_node`, `type` | all three, or `node` | The relationship that is accepted. `type` is a relationship type, such as `calls`. |
+| `node` | or the three above | The node that is accepted. |
+| `reason` | yes | Why it is accepted. It is shown wherever the exception is used. |
+| `expires` | no | The last day the exception applies, as `YYYY-MM-DD`. The day is compared in UTC. From the next day on, the rules evaluate the node or relationship again. |
+
+Unknown fields are rejected, and so are an entry that names both a node and a
+relationship or neither, an `expires` that is not a date, and a second entry
+for the same node or relationship.
+
+While an exception applies:
+
+- `no_new_public_ingress` does not evaluate the relationship, whatever its
+  exposure is.
+- `require_network_isolation` does not evaluate the node.
+- `max_total_risk_score`, `block_severity_at_or_above`, and
+  `max_findings_at_or_above` do not count the finding of the node or
+  relationship.
+- `require_complete_coverage` and `require_same_version` are unchanged. They
+  are about the scans and not about a node or a relationship.
+
+Three things follow from how exceptions are matched:
+
+- A relationship and its nodes are separate findings. A new public Ingress
+  adds the relationship and the endpoint of its hostname, and both are high
+  when the exposure is public. The example above accepts both. With the first
+  entry alone, `no_new_public_ingress` passes and the severity rule still
+  blocks on the endpoint.
+- An exception names a node or a relationship, not one state of it. While it
+  applies, every change to what it names passes: another path on the accepted
+  Ingress, another rule in an accepted Role. Keep exceptions few, and give
+  each an `expires`.
+- An entry for a relationship covers every added relationship of that type
+  between the two nodes.
+
+Each exception that names something in the diff is printed by
+`boundarydiff policy` and listed in the report written with `--report`, with
+its reason, as applied or as expired. An exception that names nothing the
+change adds or modifies is not mentioned, which is the usual case once the
+accepted change is merged.
+
+Exceptions are read from the policy file and from nowhere else. No
+annotation, label, or file in the scanned source can add one. Read the policy
+from the base revision or from a location the change author cannot edit, as
+[CI/CD Integration](#cicd-integration) shows: a policy that comes from the
+change under review lets that change accept itself. With the policy read from
+the base revision, an exception has to be merged before the change it accepts
+can pass.
+
+Rego policies do not read exceptions. Write the condition into the policy.
 
 ### Risk scoring
 
@@ -999,7 +1077,8 @@ the scores it computes are not the ones recorded in the diff file, it ends
 with a note that says so.
 
 Use `--report output/policy.md` to preserve a policy decision alongside the
-before and after relationships, source references, and scan coverage. When
+before and after relationships, source references, scan coverage, and the
+[exceptions](#exceptions) that took part in it. When
 multiple relationships share the same endpoints and type, the report shows
 them as individual additions and removals unless there is one clear pair.
 The JSON diff remains available for integrations. The policy report is written
@@ -2002,8 +2081,6 @@ Usability:
   without a finding
   ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
-- YAML policies cannot express reviewed exceptions
-  ([#18](https://github.com/will-bates11/BoundaryDiff/issues/18)).
 
 ## Security
 

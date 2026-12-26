@@ -31,6 +31,17 @@ def coverage_summary(report: ScanCoverage | None) -> str:
     return f"{report.status} ({counts})"
 
 
+def exception_line(item: dict) -> str:
+    """One line for an exception of a policy that names something in the diff."""
+    if item["status"] == "expired":
+        return (
+            f"Exception expired on {item['expires']}, not applied: "
+            f"{item['subject']}: {item['reason']}"
+        )
+    until = f", expires {item['expires']}" if item["expires"] else ""
+    return f"Exception applied: {item['subject']}{until}: {item['reason']}"
+
+
 def _identifier(value: str) -> str:
     if re.fullmatch(r"[A-Za-z0-9_.-]+", value):
         return f"`{value}`"
@@ -173,6 +184,7 @@ def write_review(
     risk: dict,
     violations: list[dict] | None = None,
     notices: list[dict] | None = None,
+    exceptions: list[dict] | None = None,
 ) -> None:
     with output_file(path) as file:
         file.write(
@@ -202,6 +214,21 @@ def write_review(
                         file.write(
                             f"  - Finding: {markdown_text(finding['id'])} ({markdown_text(finding['severity'])})\n"
                         )
+            if exceptions:
+                file.write("\n## Exceptions\n\n")
+                for item in exceptions:
+                    subject = markdown_text(item["subject"])
+                    reason = markdown_text(item["reason"])
+                    if item["status"] == "expired":
+                        file.write(
+                            f"- Expired on {item['expires']}, not applied: {subject}: {reason}\n"
+                        )
+                    else:
+                        until = (
+                            f", expires {item['expires']}" if item["expires"] else ""
+                        )
+                        file.write(f"- Applied: {subject}{until}: {reason}\n")
+                file.write("\n")
 
         summary = risk["summary"]
         file.write("## Risk Summary\n\n")

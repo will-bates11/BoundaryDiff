@@ -9,3 +9,15 @@ rules:
   - type: block_severity_at_or_above
     description: Fail on high or critical findings
     severity: high
+
+# A reviewed exception accepts one relationship or one node and leaves the
+# rules in place for everything else. See "Exceptions" in the README.
+#
+# exceptions:
+#   - from_node: endpoint:www.example.com
+#     to_node: workload:web:site
+#     type: calls
+#     reason: Public website, reviewed in SEC-123
+#     expires: 2027-06-30
+#   - node: endpoint:www.example.com
+#     reason: Hostname of the public website

@@ -38,7 +38,11 @@ from boundarydiff.render.json import (
     render_json,
 )
 from boundarydiff.render.md import render_md
-from boundarydiff.render.review import coverage_summary, write_review
+from boundarydiff.render.review import (
+    coverage_summary,
+    exception_line,
+    write_review,
+)
 
 
 class Renderer(str, Enum):
@@ -914,6 +918,7 @@ def policy(
         raise typer.Exit(code=1)
 
     notices: list[dict[str, Any]] = []
+    exceptions: list[dict[str, Any]] = []
     rego = policy.endswith(".rego")
     try:
         if rego:
@@ -928,15 +933,23 @@ def policy(
             ]
         else:
             violations = check_policy(
-                diff_obj, policy, risk_report=risk_report, notices=notices
+                diff_obj,
+                policy,
+                risk_report=risk_report,
+                notices=notices,
+                exceptions=exceptions,
             )
         if report is not None:
             report.parent.mkdir(parents=True, exist_ok=True)
-            write_review(report, diff_obj, risk_report, violations, notices)
+            write_review(report, diff_obj, risk_report, violations, notices, exceptions)
     except Exception as e:
         operation = "running OPA policy" if rego else "checking policy"
         typer.secho(f"Error {operation}: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
+
+    # An exception stays visible in every decision it takes part in.
+    for item in exceptions:
+        typer.secho(exception_line(item), fg=typer.colors.YELLOW)
 
     if violations:
         for violation in violations:

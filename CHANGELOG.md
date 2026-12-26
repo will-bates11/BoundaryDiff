@@ -7,6 +7,26 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A YAML policy can hold reviewed exceptions, in an `exceptions` list beside
+  `rules`. An entry names one relationship by `from_node`, `to_node`, and
+  `type`, or one node by `node`, with a required `reason` and an optional
+  `expires` date. While it applies, `no_new_public_ingress` and
+  `require_network_isolation` do not evaluate what it names, and its finding
+  is not counted by `max_total_risk_score`, `block_severity_at_or_above`, and
+  `max_findings_at_or_above`. After the `expires` day the rules evaluate it
+  again. `boundarydiff policy` prints each exception that names something in
+  the diff, applied or expired, and the report lists them. Exceptions are
+  read from the policy file alone
+  ([#18](https://github.com/will-bates11/BoundaryDiff/issues/18)).
+
+### Changed
+
+- A YAML policy reads a date as the text that was written. A rule setting
+  that is written as a date, such as `description: 2027-01-01`, is now text
+  where it was rejected before.
+
 ## 0.31.0 - 2026-12-26
 
 ### Added

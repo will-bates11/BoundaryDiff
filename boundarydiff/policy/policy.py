@@ -1,6 +1,8 @@
+import datetime
+import re
 import warnings
-from dataclasses import asdict
-from typing import Any, Dict, List
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, List, Tuple
 
 import yaml
 
@@ -34,6 +36,42 @@ RULE_FIELDS = {
 }
 
 
+RELATIONSHIP_FIELDS = ("from_node", "to_node", "type")
+EXCEPTION_FIELDS = {"node", *RELATIONSHIP_FIELDS, "reason", "expires"}
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+@dataclass(frozen=True)
+class PolicyException:
+    """A reviewed exception: one node, or one relationship by its nodes and type.
+
+    It names what is accepted and not one state of it, so while it applies
+    every change to that node or relationship passes. That is why it has to
+    say why, can say until when, and is reported whenever it is used.
+    """
+
+    node: str | None
+    relationship: Tuple[str, str, str] | None
+    reason: str
+    expires: datetime.date | None
+
+    @property
+    def subject(self) -> str:
+        if self.relationship is None:
+            return str(self.node)
+        source, target, edge_type = self.relationship
+        return f"{source} -> {target} ({edge_type})"
+
+    def record(self, status: str) -> Dict[str, Any]:
+        return {
+            "status": status,
+            "kind": "node" if self.relationship is None else "relationship",
+            "subject": self.subject,
+            "reason": self.reason,
+            "expires": None if self.expires is None else self.expires.isoformat(),
+        }
+
+
 class _PolicyLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
         self.flatten_mapping(node)
@@ -43,7 +81,75 @@ class _PolicyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def _read_rules(policy_path: str) -> List[Dict[str, Any]]:
+# A date stays the text that was written, so one that does not exist, such as
+# 2027-02-30, is refused by the check of the field that holds it and not by
+# the YAML reader with an error that names no field.
+_PolicyLoader.add_constructor(
+    "tag:yaml.org,2002:timestamp",
+    lambda loader, node: loader.construct_scalar(node),
+)
+
+
+def _expiry(value: Any, index: int) -> datetime.date:
+    if isinstance(value, str) and ISO_DATE.fullmatch(value):
+        try:
+            return datetime.date.fromisoformat(value)
+        except ValueError:
+            pass
+    raise ValueError(f"Exception {index} expires must be a date, as in 2027-06-30")
+
+
+def _read_exceptions(entries: Any) -> List[PolicyException]:
+    if not isinstance(entries, list):
+        raise ValueError("Policy exceptions must be a list")
+    exceptions: List[PolicyException] = []
+    seen: Dict[Any, int] = {}
+    for index, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Exception {index} must be a mapping")
+        if set(entry) - EXCEPTION_FIELDS:
+            raise ValueError(f"Exception {index} has unknown settings")
+        named = [key for key in ("node", *RELATIONSHIP_FIELDS) if key in entry]
+        if named != ["node"] and named != list(RELATIONSHIP_FIELDS):
+            raise ValueError(
+                f"Exception {index} must name a node, or a relationship by "
+                "from_node, to_node, and type"
+            )
+        for key in named:
+            value = entry[key]
+            if key == "type":
+                if not isinstance(value, str) or value not in EDGE_TYPES:
+                    raise ValueError(
+                        f"Exception {index} includes an unsupported edge type"
+                    )
+            elif not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Exception {index} {key} must be nonempty text")
+        reason = entry.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"Exception {index} requires a reason")
+        expires = _expiry(entry["expires"], index) if "expires" in entry else None
+        relationship = (
+            None
+            if named == ["node"]
+            else (entry["from_node"], entry["to_node"], entry["type"])
+        )
+        # One entry for one thing, so that what is reported as applied is the
+        # reason and the expiry that decided.
+        key = relationship or entry["node"]
+        if key in seen:
+            raise ValueError(f"Exception {index} repeats exception {seen[key]}")
+        seen[key] = index
+        exceptions.append(
+            PolicyException(
+                entry.get("node"), relationship, " ".join(reason.split()), expires
+            )
+        )
+    return exceptions
+
+
+def _read_policy(
+    policy_path: str,
+) -> Tuple[List[Dict[str, Any]], List[PolicyException]]:
     try:
         with open(policy_path, "rb") as file:
             raw = file.read(1024 * 1024 + 1)
@@ -52,8 +158,15 @@ def _read_rules(policy_path: str) -> List[Dict[str, Any]]:
         policy = yaml.load(raw, Loader=_PolicyLoader)
     except yaml.YAMLError as exc:
         raise ValueError("Invalid YAML policy") from exc
-    if not isinstance(policy, dict) or set(policy) != {"rules"}:
-        raise ValueError("Policy must be a mapping with a rules list")
+    if (
+        not isinstance(policy, dict)
+        or "rules" not in policy
+        or set(policy) - {"rules", "exceptions"}
+    ):
+        raise ValueError(
+            "Policy must be a mapping with a rules list and an optional "
+            "exceptions list"
+        )
     rules = policy["rules"]
     if not isinstance(rules, list) or not rules:
         raise ValueError("Policy must contain at least one rule")
@@ -102,7 +215,10 @@ def _read_rules(policy_path: str) -> List[Dict[str, Any]]:
                 item not in ISOLATION_LOSS_SCORE for item in items
             ):
                 raise ValueError(f"Rule {index} directions must be ingress or egress")
-    return rules
+    exceptions = (
+        _read_exceptions(policy["exceptions"]) if "exceptions" in policy else []
+    )
+    return rules, exceptions
 
 
 def _list_setting(value: Any) -> List[str]:
@@ -131,12 +247,62 @@ def check_policy(
     risk_report: Dict[str, Any] = None,
     *,
     notices: list[dict[str, Any]] | None = None,
+    exceptions: list[dict[str, Any]] | None = None,
+    today: datetime.date | None = None,
 ) -> List[Dict[str, Any]]:
-    rules = _read_rules(policy_path)
+    """Check a diff against a YAML policy and return what it blocks.
+
+    notices collects what a rule warns about. exceptions collects the
+    exceptions of the policy that name something in the diff, each marked
+    applied or expired. today is the day an expiry is compared with, the
+    current day in UTC when it is not given.
+    """
+    rules, declared = _read_policy(policy_path)
 
     risk = risk_report or assess_diff_risk(diff)
     risk_summary = risk.get("summary", {})
     findings = risk.get("findings", [])
+
+    day = today or datetime.datetime.now(datetime.timezone.utc).date()
+    added_edges = {
+        (edge.from_node, edge.to_node, edge.type.value) for edge in diff.added_edges
+    }
+    added_nodes = {node.id for node in diff.added_nodes}
+    excepted_edges: set[Tuple[str, str, str]] = set()
+    excepted_nodes: set[str] = set()
+    for exception in declared:
+        if exception.relationship is None:
+            met = exception.node in added_nodes
+        else:
+            met = exception.relationship in added_edges
+        if not met:
+            # A removal is not evaluated, and an exception for something the
+            # change does not touch has nothing to say about this decision.
+            continue
+        # An exception applies through the day it names.
+        expired = exception.expires is not None and day > exception.expires
+        if not expired and exception.relationship is None:
+            excepted_nodes.add(str(exception.node))
+        elif not expired:
+            excepted_edges.add(exception.relationship)
+        if exceptions is not None:
+            exceptions.append(exception.record("expired" if expired else "applied"))
+
+    def set_aside(finding: Dict[str, Any]) -> bool:
+        if finding.get("kind") == "edge":
+            return (
+                finding.get("from_node"),
+                finding.get("to_node"),
+                finding.get("edge_type"),
+            ) in excepted_edges
+        return finding.get("kind") == "node" and finding.get("id") in excepted_nodes
+
+    # The findings the score and severity rules count. An excepted node or
+    # relationship is not evaluated by any rule, so its finding is not here.
+    excepted_score = sum(
+        int(finding.get("score", 0)) for finding in findings if set_aside(finding)
+    )
+    findings = [finding for finding in findings if not set_aside(finding)]
 
     risk_by_edge = {}
     for finding in findings:
@@ -163,6 +329,8 @@ def check_policy(
 
             for edge in diff.added_edges:
                 if edge.type.value not in ingress_edge_types:
+                    continue
+                if (edge.from_node, edge.to_node, edge.type.value) in excepted_edges:
                     continue
                 context = {
                     "from_node": edge.from_node,
@@ -219,6 +387,8 @@ def check_policy(
                 if namespace is None or (
                     namespaces is not None and namespace not in namespaces
                 ):
+                    continue
+                if node.id in excepted_nodes:
                     continue
                 previous = before.get(node.id)
                 # A workload that was open before the change is not this
@@ -298,7 +468,7 @@ def check_policy(
 
         elif rule_type == "max_total_risk_score":
             threshold = int(rule.get("threshold", 0))
-            total_score = int(risk_summary.get("total_score", 0))
+            total_score = int(risk_summary.get("total_score", 0)) - excepted_score
             if total_score > threshold:
                 violations.append(
                     _violation(
