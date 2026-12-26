@@ -377,6 +377,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "excluded_inputs": {
+          "description": "Files under the excluded paths that the scan would otherwise have read, by name. Written with excluded, also when it is empty. Absent in a scan of a version before 0.41.0.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -667,6 +674,67 @@
         }
       }
     },
+    "inputs_finding": {
+      "description": "Inputs that the head no longer reads while files are new under its excluded paths.",
+      "type": "object",
+      "required": [
+        "kind",
+        "change",
+        "id",
+        "score",
+        "severity",
+        "signals",
+        "reason",
+        "removed_inputs",
+        "excluded_inputs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "inputs"
+        },
+        "change": {
+          "const": "excluded"
+        },
+        "id": {
+          "const": "scan:excluded_inputs"
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity": {
+          "$ref": "#/definitions/severity"
+        },
+        "signals": {
+          "description": "What the score is made of.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "description": "What changed, as text.",
+          "type": "string"
+        },
+        "removed_inputs": {
+          "description": "Input files of the base that the head does not read.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "excluded_inputs": {
+          "description": "Files under an excluded path of the head that the base does not list.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "risk": {
       "description": "The risk report of a diff.",
       "type": "object",
@@ -732,7 +800,7 @@
           }
         },
         "findings": {
-          "description": "One finding for each added or modified node and relationship, highest score first.",
+          "description": "One finding for each added or modified node and relationship, and one for inputs that left the scan while files appeared under an excluded path, highest score first.",
           "type": "array",
           "items": {
             "oneOf": [
@@ -741,6 +809,9 @@
               },
               {
                 "$ref": "#/definitions/edge_finding"
+              },
+              {
+                "$ref": "#/definitions/inputs_finding"
               }
             ]
           }

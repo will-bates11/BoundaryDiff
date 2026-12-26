@@ -7,6 +7,32 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A scan with `--exclude` records the files under the excluded paths that it
+  would otherwise have read, as `coverage.excluded_inputs` in
+  `boundaries.json` and `diff.json`. They are found by name, and nothing
+  under an excluded path is opened.
+- A diff raises a finding when the head no longer reads an input file of the
+  base while a file is new under an excluded path, which is what moving a
+  manifest into the templates of a chart looks like. The finding has the ID
+  `scan:excluded_inputs`, the new kind `inputs`, and the score 5, and it
+  names the files. `diff.md` lists the files that are new under an excluded
+  path. See
+  [Files that appear under an excluded path](README.md#files-that-appear-under-an-excluded-path).
+- The policy rule `no_new_excluded_inputs` blocks a diff whose head lists a
+  file under an excluded path that the base does not.
+
+### Changed
+
+- **Findings.** `risk.findings` of `diff.json` can hold a finding of the kind
+  `inputs`, which has no node and no relationship. A Rego policy or another
+  reader that expects `node` and `edge` alone has to pass over it. The finding
+  counts in the total score and under the severity rules.
+- **A scan can stop where it went through.** An excluded directory is now
+  listed for the names of its files, so one that cannot be listed ends the
+  scan.
+
 ## 0.40.1 - 2026-12-26
 
 ### Fixed

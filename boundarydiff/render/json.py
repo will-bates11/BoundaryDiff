@@ -58,6 +58,10 @@ def coverage_to_dict(coverage: ScanCoverage | None):
         record["unmodeled_resources"] = coverage.unmodeled_resources
     if coverage.excluded:
         record["excluded"] = list(coverage.excluded)
+        # Written with the paths, also when empty, so that a reader can tell
+        # a scan that found no such file from one that recorded no list.
+        if coverage.excluded_inputs is not None:
+            record["excluded_inputs"] = list(coverage.excluded_inputs)
     return record
 
 

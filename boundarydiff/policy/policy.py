@@ -18,6 +18,7 @@ from boundarydiff.diff.risk import (
     matches_marker,
 )
 from boundarydiff.model.boundary import EdgeType, ExposureState
+from boundarydiff.model.coverage import listed, new_excluded_inputs
 from boundarydiff.model.generator import mismatches
 
 EDGE_TYPES = {edge_type.value for edge_type in EdgeType}
@@ -28,6 +29,7 @@ DEFAULT_INGRESS_EDGE_TYPES = ["calls", "crosses_boundary"]
 RULE_FIELDS = {
     "require_complete_coverage": set(),
     "require_same_version": set(),
+    "no_new_excluded_inputs": set(),
     "no_new_public_ingress": {"public_markers", "edge_types", "unknown_exposure"},
     "require_network_isolation": {"directions", "namespaces"},
     "max_total_risk_score": {"threshold", "severity"},
@@ -465,6 +467,39 @@ def check_policy(
                             },
                         )
                     )
+
+        elif rule_type == "no_new_excluded_inputs":
+            # A side that does not say what it excluded could hide what is
+            # new, so it blocks as a new file does.
+            for side, report in (
+                ("base", diff.base_coverage),
+                ("head", diff.head_coverage),
+            ):
+                if report is None:
+                    message = f"Scan coverage unavailable for {side}"
+                elif report.excluded_inputs is None:
+                    message = (
+                        f"The {side} scan does not record the files under "
+                        "its excluded paths"
+                    )
+                else:
+                    continue
+                violations.append(_violation(rule_type, message, "high", 7))
+            added = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
+            if added:
+                count = "1 file is" if len(added) == 1 else f"{len(added)} files are"
+                violations.append(
+                    _violation(
+                        rule_type,
+                        f"{count} new under an excluded path: {listed(added)}",
+                        "high",
+                        7,
+                        {
+                            "excluded_inputs": list(added),
+                            "evidence": [{"file": name} for name in added],
+                        },
+                    )
+                )
 
         elif rule_type == "max_total_risk_score":
             threshold = int(rule.get("threshold", 0))

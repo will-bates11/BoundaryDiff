@@ -71,6 +71,11 @@ WHOLE_COVERAGE = ScanCoverage.collect(
     ["kubernetes-source"],
     2,
     ["vendor/"],
+    ["vendor/bad.yaml"],
+)
+# A base that read one more file and lists nothing under the excluded path.
+EARLIER_COVERAGE = ScanCoverage.collect(
+    ["k8s.yaml", "old.yaml"], WHOLE_COVERAGE.gaps, ["kubernetes-source"], 2, ["vendor/"]
 )
 PUBLIC = Node("endpoint:public", NodeType.ENDPOINT, "public", {}, [EVIDENCE])
 WEB = Node("workload:shop:web", NodeType.WORKLOAD, "web", {"host_network": True})
@@ -134,6 +139,7 @@ KEYWORDS = {
     "description",
     "enum",
     "items",
+    "minItems",
     "minimum",
     "oneOf",
     "pattern",
@@ -270,7 +276,7 @@ def _payload(base, head):
 
 def test_diff_writer_and_schema_have_the_same_fields():
     schema = SCHEMAS["diff"]
-    base = BoundaryGraph([], [], "1.0", WHOLE_COVERAGE, GENERATOR)
+    base = BoundaryGraph([], [], "1.0", EARLIER_COVERAGE, GENERATOR)
     head = BoundaryGraph([PUBLIC, WEB], [WHOLE_EDGE], "1.0", WHOLE_COVERAGE, GENERATOR)
     whole = _payload(base, head)
     assert written(whole, schema) == set(schema["properties"])
@@ -288,9 +294,11 @@ def test_diff_writer_and_schema_have_the_same_fields():
     assert set(summary["required"]) == set(summary["properties"])
     assert sorted(whole["risk"]["summary"]["counts"]) == sorted(SEVERITIES)
     findings = {item["kind"]: item for item in whole["risk"]["findings"]}
-    for kind in ("node", "edge"):
+    for kind in ("node", "edge", "inputs"):
         finding = definition("diff", f"{kind}_finding")
         assert written(findings[kind], finding) == set(finding["properties"])
+    inputs = definition("diff", "inputs_finding")
+    assert set(inputs["required"]) == set(inputs["properties"])
     # Removed records carry no risk, and a diff of graphs that no scan
     # command built has neither coverage nor a generator of its own scans.
     bare = _payload(head, BoundaryGraph([], []))
@@ -382,19 +390,26 @@ def _scan(source, out, *options):
     return json.loads((out / "boundaries.json").read_text(encoding="utf-8"))
 
 
+def _inputs_finding(diff):
+    (finding,) = [item for item in diff["risk"]["findings"] if item["kind"] == "inputs"]
+    return finding
+
+
 @pytest.fixture(scope="module")
 def outputs(tmp_path_factory):
     """Scans of the bundled example and of two states of a small cluster,
     and the diff of those two."""
     root = tmp_path_factory.mktemp("formats")
+    # The head stops reading one file and has one more under the excluded
+    # path, so that the diff holds a finding of every kind.
+    _tree(root / "a", "ClusterIP")
+    (root / "a" / "old.yaml").write_text(ROLE.replace("name: reader", "name: old"))
+    _tree(root / "b", "LoadBalancer")
+    (root / "b" / "vendor" / "old.yaml").write_text("a: {{ b }}\n")
     graphs = {
         "example": _scan(ROOT / "examples", root / "example"),
-        "base": _scan(
-            _tree(root / "a", "ClusterIP"), root / "base", "--exclude", "vendor"
-        ),
-        "head": _scan(
-            _tree(root / "b", "LoadBalancer"), root / "head", "--exclude", "vendor"
-        ),
+        "base": _scan(root / "a", root / "base", "--exclude", "vendor"),
+        "head": _scan(root / "b", root / "head", "--exclude", "vendor"),
     }
     result = CliRunner().invoke(
         app,
@@ -411,6 +426,10 @@ def test_real_scans_satisfy_the_schema(outputs):
     for graph in graphs.values():
         VALID["boundaries"](graph)
     assert graphs["head"]["coverage"]["excluded"] == ["vendor/"]
+    assert graphs["head"]["coverage"]["excluded_inputs"] == [
+        "vendor/bad.yaml",
+        "vendor/old.yaml",
+    ]
     assert graphs["example"]["coverage"]["gaps"]
 
 
@@ -418,6 +437,8 @@ def test_real_diff_satisfies_the_schema(outputs):
     _, diff = outputs
     VALID["diff"](diff)
     assert diff["added_edges"] and diff["risk"]["findings"]
+    kinds = {item["kind"] for item in diff["risk"]["findings"]}
+    assert kinds == {"node", "edge", "inputs"}
     assert diff["snapshot_generators"]["base"] == diff["generator"]
 
 
@@ -434,6 +455,8 @@ def test_real_diff_satisfies_the_schema(outputs):
         lambda graph: graph["edges"][0]["evidence"][0].update(line=1),
         lambda graph: graph["coverage"].update(status="partial"),
         lambda graph: graph["coverage"].update(unmodeled_resources=0),
+        lambda graph: graph["coverage"].update(excluded_inputs="vendor/a.yaml"),
+        lambda graph: graph["coverage"].update(excluded_inputs=[1]),
         lambda graph: graph["coverage"]["gaps"][0].pop("code"),
         lambda graph: graph["generator"].update(version="0.0.1 beta"),
         lambda graph: graph.pop("nodes"),
@@ -454,6 +477,13 @@ def test_schema_refuses_a_scan_that_the_writer_cannot_produce(outputs, change):
         lambda diff: diff["risk"]["summary"].update(max_severity="severe"),
         lambda diff: diff["risk"]["findings"][0].update(kind="graph"),
         lambda diff: diff["risk"]["findings"][0].update(change="removed"),
+        lambda diff: _inputs_finding(diff).update(change="added"),
+        lambda diff: _inputs_finding(diff).update(id="scan:inputs"),
+        lambda diff: _inputs_finding(diff).update(removed_inputs=[]),
+        lambda diff: _inputs_finding(diff).update(excluded_inputs=[]),
+        lambda diff: _inputs_finding(diff).pop("removed_inputs"),
+        lambda diff: _inputs_finding(diff).update(node_type="workload"),
+        lambda diff: diff["coverage"]["head"].update(excluded_inputs=None),
         lambda diff: diff["removed_nodes"].append({"id": "x"}),
         lambda diff: diff["added_edges"][0].update(risk_score="12"),
         lambda diff: diff["snapshot_generators"].pop("head"),
@@ -461,6 +491,7 @@ def test_schema_refuses_a_scan_that_the_writer_cannot_produce(outputs, change):
     ],
 )
 def test_schema_refuses_a_diff_that_the_writer_cannot_produce(outputs, change):
+    assert _inputs_finding(outputs[1])["removed_inputs"] == ["old.yaml"]
     diff = json.loads(json.dumps(outputs[1]))
     change(diff)
     with pytest.raises(fastjsonschema.JsonSchemaException):
@@ -770,7 +801,12 @@ def documented_score(finding):
     """The score of a finding by the tables of the reference alone."""
     base = {row[0].strip("`"): int(row[1]) for row in rows("### Base scores")}
     points = {row[0].strip("`"): row[2] for row in rows("## Risk signals")}
-    score = base[finding.get("edge_type") or finding["node_type"]]
+    # A finding about the inputs of the scan has no base score.
+    score = (
+        0
+        if finding["kind"] == "inputs"
+        else base[finding.get("edge_type") or finding["node_type"]]
+    )
     counted = set()
     for signal in finding["signals"]:
         name, _, value = signal.partition("=")
@@ -809,6 +845,13 @@ def test_documented_points_give_the_scores_that_are_written(findings):
     assert SCORED - {"network_isolation_removed"} <= below, sorted(SCORED - below)
     for finding in findings:
         assert finding["score"] == documented_score(finding), finding
+
+
+def test_documented_points_give_the_score_of_an_inputs_finding(outputs):
+    finding = _inputs_finding(outputs[1])
+    assert finding["signals"] == ["inputs_removed=1", "excluded_inputs_added=1"]
+    assert finding["score"] == documented_score(finding) == 5
+    assert finding["severity"] == "medium"
 
 
 def test_documented_base_scores_are_those_of_the_code():

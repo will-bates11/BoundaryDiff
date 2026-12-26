@@ -7,7 +7,7 @@ from typing import TextIO
 
 from boundarydiff.diff.diff import Diff
 from boundarydiff.model.boundary import Edge, Node
-from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.model.coverage import ScanCoverage, listed, new_excluded_inputs
 from boundarydiff.model.generator import mismatches, written_by
 from boundarydiff.render.files import output_file
 
@@ -263,6 +263,15 @@ def write_review(
                     file.write(
                         "  - Excluded from the scan: "
                         + ", ".join(map(markdown_text, report.excluded))
+                        + "\n"
+                    )
+                added = side == "Head" and new_excluded_inputs(
+                    diff.base_coverage, diff.head_coverage
+                )
+                if added:
+                    file.write(
+                        "  - New under an excluded path: "
+                        + listed([markdown_text(name) for name in added], 20)
                         + "\n"
                     )
                 for gap in report.gaps:

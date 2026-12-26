@@ -15,6 +15,7 @@ from boundarydiff.model.boundary import (
     Node,
     NodeType,
 )
+from boundarydiff.model.coverage import listed, new_excluded_inputs, removed_inputs
 from boundarydiff.model.environment import split_environment
 
 SEVERITY_RANK = {
@@ -681,6 +682,48 @@ def score_node(
     return min(score, 10), signals
 
 
+# An input that is no longer read while a file appears under an excluded path
+# may be a resource that a change moved out of sight. An excluded file is not
+# read, so a moved manifest cannot be told from a new template: the score
+# shows the change to a reviewer and stays below the scores that say what a
+# resource does.
+EXCLUDED_INPUTS_SCORE = 5
+EXCLUDED_INPUTS_ID = "scan:excluded_inputs"
+
+
+def _counted(count: int, one: str, several: str) -> str:
+    return f"{count} {one if count == 1 else several}"
+
+
+def excluded_inputs_finding(diff: Diff) -> Dict[str, Any] | None:
+    """The finding for inputs that left the scan while files appeared under
+    an excluded path, when both happened and both scans say what they
+    excluded."""
+    removed = removed_inputs(diff.base_coverage, diff.head_coverage)
+    added = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
+    if not removed or not added:
+        return None
+    signals: List[str] = []
+    signals.append(f"inputs_removed={len(removed)}")
+    signals.append(f"excluded_inputs_added={len(added)}")
+    return {
+        "kind": "inputs",
+        "change": "excluded",
+        "id": EXCLUDED_INPUTS_ID,
+        "score": EXCLUDED_INPUTS_SCORE,
+        "severity": severity_from_score(EXCLUDED_INPUTS_SCORE),
+        "signals": signals,
+        "reason": (
+            _counted(len(removed), "input is", "inputs are")
+            + f" no longer read ({listed(removed)}) and "
+            + _counted(len(added), "file is", "files are")
+            + f" new under an excluded path ({listed(added)})"
+        ),
+        "removed_inputs": list(removed),
+        "excluded_inputs": list(added),
+    }
+
+
 def _empty_summary() -> Dict[str, Any]:
     return {
         "total_score": 0,
@@ -806,6 +849,10 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 "reason": reason,
             }
         )
+
+    inputs = excluded_inputs_finding(diff)
+    if inputs is not None:
+        findings.append(inputs)
 
     findings.sort(key=lambda item: item["score"], reverse=True)
 

@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Iterable, Iterator, Tuple
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
+# Directories of tools, which a scan passes over wherever they are.
+SKIPPED_DIRECTORIES = frozenset({".git", ".terraform"})
 
 
 def _segment(text: str) -> str:
@@ -88,7 +90,7 @@ def _scan_paths(
         directory = Path(current)
         kept = []
         for name in sorted(directories):
-            if name in {".git", ".terraform"}:
+            if name in SKIPPED_DIRECTORIES:
                 continue
             path = directory / name
             relative = path.relative_to(root_path).as_posix()
@@ -148,6 +150,57 @@ def excluded_paths(
         for path, link in found
         if link or path.endswith("/") or path.endswith(endings)
     )
+
+
+def scanned_name(relative: str, endings: Tuple[str, ...]) -> bool:
+    """Whether a scan would read the file at this path, going by the path
+    alone: its name ends as given and is more than an ending, and it is in no
+    directory that a scan passes over."""
+    *directories, name = relative.split("/")
+    return (
+        name.endswith(endings)
+        and name not in endings
+        and SKIPPED_DIRECTORIES.isdisjoint(directories)
+    )
+
+
+def excluded_inputs(
+    root: str, exclusions: PathExclusions, endings: Tuple[str, ...]
+) -> list[str]:
+    """The files under the excluded paths of root that a scan would
+    otherwise have read.
+
+    They are found by name. An excluded directory is listed and nothing in it
+    is opened or followed, and a link is an entry by its name, as it is in a
+    commit. A directory that cannot be listed ends the scan, since its files
+    could not be compared with those of another scan.
+    """
+    found: list[Tuple[str, bool]] = []
+    for _ in _scan_paths(root, exclusions, found):
+        pass
+    root_path = Path(root).resolve()
+    names = []
+    for path, _ in found:
+        # Only a directory that is no link has the slash, and is listed.
+        if not path.endswith("/"):
+            names.append(path)
+            continue
+        for current, directories, files in os.walk(
+            root_path / path, onerror=_raise_walk_error
+        ):
+            directory = Path(current)
+            entries = list(files)
+            kept = []
+            for name in directories:
+                if (directory / name).is_symlink():
+                    entries.append(name)
+                elif name not in SKIPPED_DIRECTORIES:
+                    kept.append(name)
+            directories[:] = kept
+            names.extend(
+                (directory / name).relative_to(root_path).as_posix() for name in entries
+            )
+    return sorted(name for name in names if scanned_name(name, endings))
 
 
 def source_file(path: Path, suffixes: Tuple[str, ...]) -> Tuple[str, str]:

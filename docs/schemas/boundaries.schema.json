@@ -300,6 +300,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "excluded_inputs": {
+          "description": "Files under the excluded paths that the scan would otherwise have read, by name. Written with excluded, also when it is empty. Absent in a scan of a version before 0.41.0.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     }

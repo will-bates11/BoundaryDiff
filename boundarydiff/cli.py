@@ -25,7 +25,9 @@ from boundarydiff.parsers.rbac_aggregation import named_label_keys
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
     PathExclusions,
+    excluded_inputs,
     excluded_paths,
+    scanned_name,
 )
 from boundarydiff.parsers.terraform import SOURCE_ENDINGS, parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
@@ -121,6 +123,8 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
                         "Kubernetes and Terraform resources share this node ID",
                     )
                 )
+    # One scan that recorded no list leaves the whole without one.
+    files = [report.excluded_inputs for report in reports]
     coverage = (
         ScanCoverage.collect(
             (item for report in reports for item in report.inputs),
@@ -128,6 +132,11 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
             (origin for report in reports for origin in report.origins),
             sum(report.unmodeled_resources for report in reports),
             (item for report in reports for item in report.excluded),
+            (
+                None
+                if any(names is None for names in files)
+                else [item for names in files for item in names]
+            ),
         )
         if len(reports) == len(graphs)
         else None
@@ -190,9 +199,11 @@ def _build_graph(
     exclusions: PathExclusions = NO_EXCLUSIONS,
     excluded: Iterable[str] = (),
     environments: Iterable[str] = (),
+    excluded_files: Iterable[str] = (),
 ) -> BoundaryGraph:
     """Scan a directory. excluded are paths that were already taken out of
-    it, which a snapshot of a commit is."""
+    it, which a snapshot of a commit is, and excluded_files the files under
+    them that a scan would have read."""
     k8s_graph = parse_k8s_environments(
         scan_path,
         environments,
@@ -205,6 +216,10 @@ def _build_graph(
     graph = merge_graphs([match_declared_roles(k8s_graph, tf_graph), tf_graph])
     if exclusions:
         excluded = [*excluded, *excluded_paths(scan_path, exclusions, SCANNED_ENDINGS)]
+        excluded_files = [
+            *excluded_files,
+            *excluded_inputs(scan_path, exclusions, SCANNED_ENDINGS),
+        ]
     if graph.coverage is not None:
         graph.coverage = ScanCoverage.collect(
             graph.coverage.inputs,
@@ -212,6 +227,7 @@ def _build_graph(
             graph.coverage.origins,
             graph.coverage.unmodeled_resources,
             excluded,
+            excluded_files,
         )
     return graph
 
@@ -262,9 +278,10 @@ def _resolve_first_ref(repo_path: str, candidates: List[str]) -> Optional[str]:
 
 def _snapshot_entries(
     repo_path: str, commit: str, exclusions: PathExclusions = NO_EXCLUSIONS
-) -> Tuple[List[Tuple[str, str]], List[str]]:
-    """List the regular files of a commit as (object ID, relative path), and
-    the paths that the exclusions take out of it."""
+) -> Tuple[List[Tuple[str, str]], List[str], List[str]]:
+    """List the regular files of a commit as (object ID, relative path), the
+    paths that the exclusions take out of it, and the files under those paths
+    that a scan would have read."""
     listing = subprocess.run(
         [
             "git",
@@ -284,6 +301,7 @@ def _snapshot_entries(
         raise RuntimeError("Git snapshot export failed")
     entries = []
     excluded = []
+    excluded_files = []
     total = 0
     for record in listing.stdout.split(b"\0"):
         if not record:
@@ -310,6 +328,9 @@ def _snapshot_entries(
             # and is refused above.
             if covered.endswith("/") or not regular or name.endswith(SCANNED_ENDINGS):
                 excluded.append(covered)
+            # Listed by its name, as a scan of the directory lists it.
+            if scanned_name(name, SCANNED_ENDINGS):
+                excluded_files.append(name)
             continue
         if not regular:
             raise ValueError("Git snapshot contains an unsupported entry")
@@ -326,7 +347,7 @@ def _snapshot_entries(
         if total > MAX_SNAPSHOT_BYTES:
             raise ValueError("Git snapshot exceeds 128 MiB")
         entries.append((object_id, name))
-    return entries, sorted(set(excluded))
+    return entries, sorted(set(excluded)), sorted(excluded_files)
 
 
 def _export_git_ref(
@@ -334,15 +355,16 @@ def _export_git_ref(
     ref: str,
     destination: str,
     exclusions: PathExclusions = NO_EXCLUSIONS,
-) -> List[str]:
+) -> Tuple[List[str], List[str]]:
     """Write the files of a commit below destination, and return the paths
-    that the exclusions left out."""
+    that the exclusions left out and the files under them that a scan would
+    have read."""
     resolved = _run_git(
         repo_path, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]
     )
     if resolved.returncode != 0:
         raise RuntimeError("Cannot resolve Git ref to a commit")
-    entries, excluded = _snapshot_entries(
+    entries, excluded, excluded_files = _snapshot_entries(
         repo_path, resolved.stdout.strip(), exclusions
     )
     root = Path(destination)
@@ -384,7 +406,7 @@ def _export_git_ref(
                 deadline.cancel()
                 if proc.poll() is None:
                     proc.kill()
-    return excluded
+    return excluded, excluded_files
 
 
 def _scan_graph(
@@ -412,7 +434,7 @@ def _scan_graph(
     with tempfile.TemporaryDirectory(prefix="boundarydiff-ref-") as temp_dir:
         # The exclusions are applied to the commit, so an excluded entry is
         # never written and the directory is then scanned whole.
-        excluded = _export_git_ref(path, ref, temp_dir, exclusions)
+        excluded, excluded_files = _export_git_ref(path, ref, temp_dir, exclusions)
         return _build_graph(
             temp_dir,
             label_keys,
@@ -420,6 +442,7 @@ def _scan_graph(
             complete_classes,
             excluded=excluded,
             environments=environments,
+            excluded_files=excluded_files,
         )
 
 
@@ -893,11 +916,13 @@ def explain(
                     f"{finding.get('from_node')} -> {finding.get('to_node')} "
                     f"({finding.get('edge_type')}){reason}"
                 )
-            else:
+            elif finding.get("kind") == "node":
                 typer.echo(
                     f"[{severity} score={score}] "
                     f"{finding.get('id')} ({finding.get('node_type')}){reason}"
                 )
+            else:
+                typer.echo(f"[{severity} score={score}] {finding.get('id')}{reason}")
     else:
         typer.echo("No risk findings.")
     if context_missing and findings:

@@ -186,6 +186,7 @@ file is no change.
 | `origins` | array of strings | when not empty | The [kinds of input](#input-origins) that were read. |
 | `unmodeled_resources` | integer | when above zero | Count of Terraform resources of types that are not evaluated. One of a type that can grant access or expose an endpoint is also a gap. The others are counted and nothing more. |
 | `excluded` | array of strings | when not empty | The paths left out with `--exclude`. A directory ends with `/`. See [Excluding paths](../README.md#excluding-paths). |
+| `excluded_inputs` | array of strings | with `excluded`, from 0.41.0 | The files under the excluded paths that the scan would otherwise have read, by name, sorted. Empty when there are none. A scan of an earlier version has no such field. See [Files that appear under an excluded path](../README.md#files-that-appear-under-an-excluded-path). |
 
 A gap has four fields, all strings and all present:
 
@@ -529,8 +530,9 @@ Removed entries carry none of the three.
 ### Risk
 
 `risk` has two fields. `findings` holds one finding for each entry of
-`added_nodes` and `added_edges`, highest score first. `summary` holds the
-totals:
+`added_nodes` and `added_edges`, and one for inputs that left the scan while
+files appeared under an excluded path, highest score first. `summary` holds
+the totals:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -543,24 +545,31 @@ A finding:
 
 | Field | Type | Present | Meaning |
 | --- | --- | --- | --- |
-| `kind` | string | always | `node` or `edge`. |
-| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. |
-| `id` | string | always | The node ID, or `<from_node>-><to_node>:<type>` for a relationship. |
+| `kind` | string | always | `node`, `edge`, or `inputs`. |
+| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. `excluded` on an inputs finding. |
+| `id` | string | always | The node ID, `<from_node>-><to_node>:<type>` for a relationship, or `scan:excluded_inputs` for an inputs finding. |
 | `score` | integer | always | At most 10. |
 | `severity` | string | always | `low` below 3, `medium` from 3, `high` from 6, `critical` from 9. |
 | `signals` | array of strings | always | What the score is made of. See [Risk signals](#risk-signals). |
-| `reason` | string or null | always | For a relationship its `reason`. For a node a text that says what changed. |
+| `reason` | string or null | always | For a relationship its `reason`. For a node a text that says what changed. For an inputs finding a text that names up to five files of each of its lists. |
 | `node_type` | string | on a node finding | The `type` of the node. |
 | `from_node` | string | on a relationship finding | ID of the source node. |
 | `to_node` | string | on a relationship finding | ID of the target node. |
 | `edge_type` | string | on a relationship finding | The `type` of the relationship. |
 | `exposure` | object | on a relationship finding with exposure | The `exposure` of the relationship. |
+| `removed_inputs` | array of strings | on an inputs finding | The `inputs` of the base coverage that the head coverage lacks, sorted. |
+| `excluded_inputs` | array of strings | on an inputs finding | The `excluded_inputs` of the head coverage that the base coverage lacks, sorted. |
+
+There is at most one inputs finding in a diff, and only when both of its
+lists hold a file and both scans record `excluded_inputs`. See
+[Files that appear under an excluded path](../README.md#files-that-appear-under-an-excluded-path).
 
 ## Risk signals
 
 A signal is a name, or a name and a value joined by `=`. A score is the
 [base score](#base-scores) of the node or relationship plus the points of its
-signals, and at most 10. The table gives the points each signal stands for.
+signals, and at most 10. An inputs finding has no base score. The table gives
+the points each signal stands for.
 Where a signal carries a value, the first column is the name in front of the
 `=`. The test suite computes the score of real findings from these tables and
 compares it with the score that was written.
@@ -597,6 +606,8 @@ compares it with the score that was written.
 | `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |
 | `access_not_widened` | node | sets 1 | A modified role or policy whose change adds no grant. The score is 1 in place of the sum so far. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
+| `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |
+| `excluded_inputs_added` | inputs | 0 | Carries the number of files under an excluded path of the head that the base does not list. |
 
 ### Base scores
 

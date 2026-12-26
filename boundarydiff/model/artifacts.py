@@ -180,7 +180,32 @@ def read_coverage(value: Any) -> ScanCoverage | None:
         isinstance(name, str) and name for name in excluded
     ):
         raise ValueError("coverage excluded must be an array of paths")
-    report = ScanCoverage.collect(inputs, gaps, origins, unmodeled, excluded)
+    if "excluded_inputs" not in value:
+        # A scan before 0.41.0 recorded no list. Without an excluded path
+        # there is nothing that a list could hold.
+        excluded_inputs = None if excluded else []
+    else:
+        excluded_inputs = value["excluded_inputs"]
+        if not isinstance(excluded_inputs, list) or not all(
+            isinstance(name, str) and name for name in excluded_inputs
+        ):
+            raise ValueError("coverage excluded_inputs must be an array of paths")
+        # A file is listed because a path of excluded covers it, so one that
+        # none covers is not something that a scan wrote.
+        if not all(
+            not name.endswith("/")
+            and any(
+                name == path or (path.endswith("/") and name.startswith(path))
+                for path in excluded
+            )
+            for name in excluded_inputs
+        ):
+            raise ValueError(
+                "coverage excluded_inputs must be under the excluded paths"
+            )
+    report = ScanCoverage.collect(
+        inputs, gaps, origins, unmodeled, excluded, excluded_inputs
+    )
     if value.get("status") != report.status:
         raise ValueError("coverage status disagrees with its diagnostics")
     return report

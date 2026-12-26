@@ -178,6 +178,7 @@ unknown settings are rejected, and the file is limited to 1 MiB.
 | `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default none; see [Name matching](#name-matching)) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
 | `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
 | `require_same_version` | none | The two scans do not record the same BoundaryDiff version, or either records none. See [Artifact versions](#artifact-versions). |
+| `no_new_excluded_inputs` | none | The head lists a file under an excluded path that the base does not, or either scan does not record such files. See [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path). |
 | `require_network_isolation` | `directions` (`ingress`, `egress`; default both), `namespaces` (default every namespace) | A Kubernetes workload that the change adds is not isolated by a NetworkPolicy in a listed direction, or an existing workload loses isolation in one. |
 | `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
 | `block_severity_at_or_above` | `severity` (`low`, `medium`, `high`, or `critical`; default `high`) | Any finding is at or above `severity`. |
@@ -301,6 +302,9 @@ zero, except for NetworkPolicy isolation as described below.
   flag. A new workload that runs as an administrator role is therefore
   `critical`. See
   [Privileges held through another node](#privileges-held-through-another-node).
+- Inputs that the head no longer reads while files are new under an excluded
+  path score 5, as one finding for the diff that names no node. See
+  [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path).
 
 The finding of a modified node says what changed:
 
@@ -868,6 +872,13 @@ The scan records what it left out:
   scan would have read it: a `.yaml` or `.yml` file, or a
   [Terraform or OpenTofu file](#terraform-and-opentofu-files). A link is
   listed by its name. A pattern that matches nothing lists nothing.
+- `coverage.excluded_inputs` lists the files under those paths that the scan
+  would otherwise have read, at any depth of an excluded directory: every
+  `.yaml` and `.yml` file and every
+  [Terraform or OpenTofu file](#terraform-and-opentofu-files). They are
+  found by name. Nothing is opened, and a link is listed by its name and not
+  followed. The list is written whenever a path is excluded, also when it is
+  empty. An excluded directory that cannot be listed ends the scan.
 
 An exclusion is not a coverage gap. The scan stays complete, and
 `--require-complete` and `require_complete_coverage` pass. Completeness then
@@ -880,13 +891,55 @@ When the scan is a gate:
 
 - Set the patterns where the author of a change cannot edit them, as with the
   policy. `pr-diff` reads both sides with the same patterns.
-- A resource that a change moves under an excluded path leaves the graph. The
-  diff shows it as removed and raises no finding for what it now does
-  ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Keep the
-  patterns narrow.
+- What an excluded directory holds is up to the author of a change. A
+  resource that a change moves under an excluded path leaves the graph, and
+  the diff shows it as removed. Keep the patterns narrow, and see
+  [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path).
 - For a Helm chart, excluding the templates means that the chart is not
   evaluated. To evaluate it, render it and scan the result with
   `--rendered-kubernetes`, as in [Resolved inputs](#resolved-inputs).
+
+#### Files that appear under an excluded path
+
+An excluded file is not read, so a manifest that is moved into an excluded
+directory is no longer evaluated, whatever it declares there. A diff compares
+`coverage.excluded_inputs` of its two sides to show this:
+
+- `diff.md` names the files that are under an excluded path of the head and
+  not of the base, as `New under an excluded path`, up to 20 of them.
+- When the head also no longer reads an input file that the base read, the
+  diff raises one finding with the ID `scan:excluded_inputs`, the kind
+  `inputs`, and the score 5, which is `medium`. An input file is one that
+  held a resource the scan evaluated. The reason names up to five files of
+  each list, as in
+  `1 input is no longer read (db.yaml) and 1 file is new under an excluded path (chart/templates/db.yaml)`,
+  and the fields `removed_inputs` and `excluded_inputs` name all of them.
+- The finding counts in the total score and under the severity rules like
+  any other. It names no node and no relationship, so an
+  [exception](#exceptions) cannot set it aside.
+- A new file alone raises no finding, since adding a template to a chart is
+  an ordinary change. Neither does an edit or a removal under an excluded
+  path, nor an input that is removed while nothing appears there.
+
+The files are compared by name. The scan cannot tell a moved manifest from a
+new template beside an unrelated removal, and it cannot tell what a file
+under an excluded path declares. To block every new file there, add the rule
+`no_new_excluded_inputs` to the policy:
+
+```yaml
+rules:
+  - type: no_new_excluded_inputs
+```
+
+It blocks when the head lists a file under an excluded path that the base
+does not, whether or not an input left the scan, so it also blocks a manifest
+that is written there to begin with. A change that it blocks needs a look at
+the file, or a path for it that the scan reads.
+
+A scan of a version before 0.41.0 that excluded a path records no list. A
+diff with such a scan on either side raises no such finding, and
+`no_new_excluded_inputs` blocks it, as it blocks a side without coverage.
+Regenerate both scans with one version.
 
 ### Artifact versions
 
@@ -2446,9 +2499,9 @@ Usability:
 
 - A source scan stops at the first YAML or Terraform file it cannot parse
   unless the path is named with `--exclude`. An excluded path is not
-  evaluated, and a resource that a change moves under one leaves the graph
-  without a finding
-  ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Helm
+  evaluated. A diff reports a file that appears under one by its name and
+  cannot tell what the file declares; see
+  [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
 - `scan --ref` and `pr-diff` fail on Python 3.15, which removed a function
   they call. Run BoundaryDiff on Python 3.12, 3.13, or 3.14
