@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.28.1 - 2026-12-26
+
 ### Changed
 
 - Every action in the workflow of this repository and in the GitHub templates
