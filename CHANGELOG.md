@@ -7,6 +7,18 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- Every action in the workflow of this repository and in the GitHub templates
+  under `examples/ci/` is named by a full commit SHA, with the release as a
+  comment, in place of a tag that can be moved
+  ([#3](https://github.com/will-bates11/BoundaryDiff/issues/3)). The commits are
+  those the tags pointed at, so the jobs run what they ran before:
+  `actions/checkout` 4.4.0, `actions/setup-python` 5.6.0,
+  `actions/upload-artifact` 4.6.2, and `pypa/gh-action-pypi-publish` 1.14.3.
+- `.github/dependabot.yml` has Dependabot propose newer releases of those
+  actions, for the workflow and for the templates.
+
 ## 0.28.0 - 2026-12-26
 
 ### Added
