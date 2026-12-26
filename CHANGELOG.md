@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.41.1 - 2026-12-26
+
 ### Changed
 
 - On Python 3.13 and 3.14, `scan --ref` and `pr-diff` no longer reject a
