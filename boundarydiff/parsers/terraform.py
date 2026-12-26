@@ -79,6 +79,20 @@ REFERENCE = re.compile(
 )
 BRACED = re.compile(r"\$?\{[^{}]*\}")
 INTERPOLATED = "\x00"
+# A value that is one local and nothing else. An index or an attribute after
+# the name selects a part of the local, which is not the local.
+LOCAL = re.compile(r"\$\{\s*local\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}")
+# The data sources that look up one role or one policy, each with the
+# arguments that name it, in the order they are tried.
+ROLE_DATA = "aws_iam_role"
+POLICY_DATA = "aws_iam_policy"
+DATA_ARGUMENTS = {ROLE_DATA: ("name",), POLICY_DATA: ("arn", "name")}
+# An attribute of such a data source that identifies what it found.
+DATA_IDENTITY = re.compile(
+    r"\$\{\s*data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)"
+    r"(?:\[[^\[\]]*\])?\.(?:arn|id|name)\s*\}"
+)
+AMBIGUOUS = object()
 
 
 def _resolve_ref(ref_value: Any, resource_map: Dict[str, str]) -> str:
@@ -119,6 +133,76 @@ def _literal_name(value: Any, arn_pattern: re.Pattern) -> str:
     if INTERPOLATED in name or "{" in name or "}" in name:
         return ""
     return name
+
+
+def _declare(known: Dict[Any, Any], key: Any, value: Any) -> None:
+    """Record a named value. A name with two different values has neither."""
+    known[key] = value if known.get(key, value) == value else AMBIGUOUS
+
+
+def named_values(parsed: list[tuple[str, dict]]) -> Callable[..., Any]:
+    """What a reference to a local or to an IAM data source stands for.
+
+    The files of one directory can state the value of such a reference:
+    a local whose value is one reference or a literal, and a data source
+    that names its role or policy. The returned function replaces a
+    reference of that kind with the stated value, through any number of
+    locals, and returns every other value as it is. What Terraform has to
+    evaluate, such as a variable, a function call or a part of a local,
+    is left for the caller to report as unresolved.
+    """
+    local_values: Dict[str, Any] = {}
+    data_sources: Dict[tuple[str, str], Any] = {}
+    for _, content in parsed:
+        for block in _as_list(content.get("locals")):
+            for name, value in (block if isinstance(block, dict) else {}).items():
+                _declare(local_values, name, value)
+        for entry in _as_list(content.get("data")):
+            for kind in DATA_ARGUMENTS:
+                found = entry.get(kind) if isinstance(entry, dict) else None
+                for name, body in (found or {}).items():
+                    _declare(data_sources, (kind, name), body)
+
+    def follow(value: Any, kind: str = "") -> Any:
+        """The value in place of a local, or of a data source of the kind."""
+        written = value
+        looked_up = False
+        seen: set[tuple[str, str]] = set()
+        # A loop and not a recursion: the length of a chain of locals is up
+        # to whoever wrote the files.
+        while isinstance(value, str):
+            local = LOCAL.fullmatch(value)
+            data = DATA_IDENTITY.fullmatch(value)
+            if local:
+                key = ("local", local.group(1))
+                target = local_values.get(local.group(1))
+            elif data and data.group(1) == kind:
+                key = (kind, data.group(2))
+                body = data_sources.get(key)
+                given = [
+                    argument
+                    for argument in DATA_ARGUMENTS[kind]
+                    if isinstance(body, dict) and body.get(argument) is not None
+                ]
+                target = body[given[0]] if given else None
+                looked_up = True
+            else:
+                break
+            if key in seen or not isinstance(target, str):
+                # A cycle, a name that is not declared or is declared twice,
+                # or a value that is not one string: nothing is stated.
+                return written
+            seen.add(key)
+            value = target
+        if looked_up and kind == POLICY_DATA:
+            # A lookup by name finds the AWS managed policy of that name, so
+            # its flags apply as if its ARN had been written. Only a bare
+            # name can complete this ARN to one that carries a flag.
+            managed = f"arn:aws:iam::aws:policy/{value}"
+            return managed if managed_policy_privileges(managed) else value
+        return value
+
+    return follow
 
 
 def _resolve_role_node_id(
@@ -389,6 +473,7 @@ def _parse_module(
 
     # Map "resource_type.resource_name" -> Node ID
     resource_map: Dict[str, str] = {}
+    follow = named_values(parsed)
 
     # Secondary processing structures
     sg_rules: List[Dict[str, Any]] = []
@@ -776,7 +861,7 @@ def _parse_module(
         )
 
     def resolve_sg_node(ref_value: Any) -> str:
-        resolved = _resolve_ref(ref_value, resource_map)
+        resolved = _resolve_ref(follow(ref_value), resource_map)
         if resolved.startswith("boundary:"):
             return resolved
         return ""
@@ -785,6 +870,7 @@ def _parse_module(
 
     def declared(ref_value: Any, resource_type: str) -> str:
         """Node ID of the declared resource of a type that a value refers to."""
+        ref_value = follow(ref_value)
         reference = (
             REFERENCE.fullmatch(ref_value.strip())
             if isinstance(ref_value, str)
@@ -849,7 +935,7 @@ def _parse_module(
 
         role_node_id = ""
         if binding.get("kind") == "instance_profile":
-            profile_ref = ref_value
+            profile_ref = follow(ref_value)
             resolved_profile_id = _resolve_ref(profile_ref, resource_map)
             profile_role_ref = (
                 iam_profile_role_lookup.get(resolved_profile_id)
@@ -858,10 +944,12 @@ def _parse_module(
             )
             if profile_role_ref:
                 role_node_id = _resolve_role_node_id(
-                    profile_role_ref, resource_map, nodes_by_id
+                    follow(profile_role_ref, ROLE_DATA), resource_map, nodes_by_id
                 )
         else:
-            role_node_id = _resolve_role_node_id(ref_value, resource_map, nodes_by_id)
+            role_node_id = _resolve_role_node_id(
+                follow(ref_value, ROLE_DATA), resource_map, nodes_by_id
+            )
 
         if not role_node_id:
             record_gap(
@@ -895,9 +983,11 @@ def _parse_module(
         # both ends resolve, so half of an unresolved grant leaves no trace.
         named: Dict[str, Node] = {}
         role_node_id = role or _resolve_role_node_id(
-            source.get("role"), resource_map, named
+            follow(source.get("role"), ROLE_DATA), resource_map, named
         )
-        policy_node_id = _resolve_policy_node_id(policy_ref, resource_map, named)
+        policy_node_id = _resolve_policy_node_id(
+            follow(policy_ref, POLICY_DATA), resource_map, named
+        )
         for end, node_id in (("role", role_node_id), ("policy", policy_node_id)):
             if not node_id:
                 record_gap(
@@ -952,7 +1042,7 @@ def _parse_module(
     # Process inline IAM role policies
     for inline_policy in iam_inline_policies:
         role_node_id = _resolve_role_node_id(
-            inline_policy.get("role"), resource_map, nodes_by_id
+            follow(inline_policy.get("role"), ROLE_DATA), resource_map, nodes_by_id
         )
         if not role_node_id:
             record_gap(

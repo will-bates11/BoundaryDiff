@@ -1959,7 +1959,7 @@ A `.tofu` file without such a pair is read in any case.
 ### Terraform references
 
 In source mode a reference to a security group, role, policy, or instance
-profile resolves in two cases:
+profile resolves in these cases:
 
 - It names a resource that the same directory declares, such as
   `aws_iam_role.app.arn`. An index selects an instance of that resource, so
@@ -1969,11 +1969,49 @@ profile resolves in two cases:
   `"arn:aws:iam::aws:policy/ReadOnlyAccess"`. An ARN may interpolate its
   account or partition, as long as the name after `role/` or `policy/` is
   literal.
+- It is a local of the same directory, such as `local.role`, whose value is
+  one of the cases in this list. A local can hold another local.
+- For a role, it is the `arn`, `id`, or `name` of a data source that states
+  the name of the role, such as `data.aws_iam_role.deploy.arn` with
+  `name = "deploy"`.
+- For a policy, it is the `arn`, `id`, or `name` of a data source that states
+  the ARN or the name of the policy, such as `data.aws_iam_policy.admin.arn`
+  with `arn = "arn:aws:iam::aws:policy/AdministratorAccess"`. The argument of
+  a data source can be a local.
 
-Anything else is unknown until Terraform evaluates it: a variable, a local, a
-module output, a data source, a function call, a conditional, or a name built
-by interpolation. No node or relationship is created for it, and the scan is
-incomplete:
+```hcl
+locals {
+  role = aws_iam_role.app.arn
+}
+
+data "aws_iam_policy" "admin" {
+  arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+}
+
+resource "aws_lambda_function" "fn" {
+  function_name = "fn"
+  role          = local.role # identity:iam_role:app
+}
+
+resource "aws_iam_role_policy_attachment" "a" {
+  role       = aws_iam_role.app.name
+  policy_arn = data.aws_iam_policy.admin.arn # boundary:iam_policy:AdministratorAccess
+}
+```
+
+A policy data source that gives a `name` and no `arn` finds the AWS managed
+policy of that name when there is one. A name that carries a privilege flag
+as an AWS managed policy, such as `AdministratorAccess`, is therefore read as
+that managed policy, with its flag (see [Risk scoring](#risk-scoring)).
+
+Anything else is unknown until Terraform evaluates it: a variable, a module
+output, any other data source, a function call, a conditional, a name built
+by interpolation, a part of a local such as `local.roles["app"]` or
+`local.role.arn`, a local that holds a list or an object, a local or data
+source that is declared twice with different values, and a local or data
+source whose own value is one of these. A default of a variable is not
+followed, because the caller of a module can override it. No node or
+relationship is created for such a reference, and the scan is incomplete:
 
 | Code | Reported when |
 | --- | --- |
@@ -2179,10 +2217,11 @@ Detection:
 
 Coverage and identity:
 
-- A Terraform role or policy reference through a variable, local, module
-  output, or data source is not resolved. It is a coverage gap, so code that
-  wires IAM through modules cannot reach complete coverage in source mode
-  ([#25](https://github.com/will-bates11/BoundaryDiff/issues/25)).
+- A Terraform role or policy reference through a variable or a module output
+  is not resolved, and Terraform plan mode does not evaluate IAM. Such a
+  reference is a coverage gap, so code that wires IAM through modules cannot
+  reach complete coverage
+  ([#67](https://github.com/will-bates11/BoundaryDiff/issues/67)).
 - Several Kubernetes environments in one scan have to be named with
   `--kubernetes-environment`, each as a directory of complete manifests. The
   scan does not find them itself and does not apply overlays to a base. See

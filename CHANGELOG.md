@@ -7,6 +7,26 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A Terraform reference through a local resolves when the local holds one
+  reference or a literal, through any number of locals of the same
+  directory. This applies to every reference that a source scan resolves:
+  roles, policies, security groups, and instance profiles
+  ([#25](https://github.com/will-bates11/BoundaryDiff/issues/25)).
+- A role or policy reference through an `aws_iam_role` or `aws_iam_policy`
+  data source resolves when the data source states the name or ARN
+  literally. A policy that is looked up by the name of a flagged AWS managed
+  policy, such as `AdministratorAccess`, carries that flag. See
+  [Terraform references](README.md#terraform-references).
+
+### Changed
+
+- Scans of code that passes roles, policies, or security groups through
+  locals or these data sources gain the relationships that were coverage
+  gaps before. The first diff against a snapshot of an earlier version
+  reports them as added.
+
 ## 0.35.0 - 2026-12-26
 
 ### Added
