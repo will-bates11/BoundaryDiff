@@ -59,6 +59,7 @@ rules may change before 1.0.
 BoundaryDiff requires Python 3.12 or later. It is not published on PyPI, so
 install it from a clone. The `--ref` option and the `pr-diff` command need `git`
 on `PATH`. Rego policies need an `opa` executable; the test suite pins OPA 1.23.3.
+The [Docker image](#docker) has both.
 
 ```bash
 git clone https://github.com/will-bates11/BoundaryDiff.git
@@ -83,6 +84,66 @@ boundarydiff explain --diff /diff/dir/diff.json \
 
 boundarydiff --version
 ```
+
+## Docker
+
+The `Dockerfile` of this repository builds an image with the CLI, `git`, and
+OPA 1.23.3, so every command works in it, `--ref`, `pr-diff`, and Rego policies
+included. The image is not published to a registry. Build it from a clone:
+
+```bash
+docker build -t boundarydiff .
+```
+
+The image holds the installed package and nothing else of the source tree, and
+`.dockerignore` keeps the Git history, local environments, and caches out of the
+build. The container runs as an unprivileged user (UID 10001), not as root.
+
+Mount the checkout read-only and a directory for the output, and run as the
+owner of the checkout:
+
+```bash
+mkdir -p out
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD:/repo:ro" -v "$PWD/out:/out" \
+  boundarydiff pr-diff --repo /repo --base-ref origin/main --out /out/diff
+
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD:/repo:ro" -v "$PWD/out:/out" \
+  boundarydiff scan --path /repo --ref origin/main --out /out/main
+
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD:/repo:ro" -v "$PWD/out:/out" \
+  boundarydiff policy --diff /out/diff/diff.json --policy /repo/policy.rego
+```
+
+`--user` does two things. The output is written as you, into a directory that
+you own. And Git reads a repository only for its owner: `--ref` and `pr-diff`
+run `git` in the container, and Git refuses a checkout that another user owns.
+BoundaryDiff then stops with
+
+```
+Git refuses the repository at '/repo' because it is owned by another user.
+```
+
+On a Linux host, `--user` as above makes the owner match. Where the mount does
+not carry the owner of the checkout into the container, as with Docker Desktop
+on Windows, where every mounted file belongs to root, Git still refuses. Then
+name the mounted path in Git's `safe.directory` setting for that one run:
+
+```bash
+docker run --rm \
+  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+  -v "$PWD:/repo:ro" -v "$PWD/out:/out" \
+  boundarydiff pr-diff --repo /repo --base-ref origin/main --out /out/diff
+```
+
+This sets the check aside for `/repo` alone, so name only a checkout whose
+`.git` directory you trust: Git then reads the configuration in it. The image
+trusts no path on its own. Do not set `safe.directory` to `*`.
+
+`scan --path` without `--ref`, `diff`, `explain`, and `policy` do not run `git`
+and need none of this.
 
 ## Example Policy
 
@@ -1820,8 +1881,6 @@ Usability:
   ([#16](https://github.com/will-bates11/BoundaryDiff/issues/16)).
 - YAML policies cannot express reviewed exceptions
   ([#18](https://github.com/will-bates11/BoundaryDiff/issues/18)).
-- The Docker image lacks `git` and `opa`
-  ([#2](https://github.com/will-bates11/BoundaryDiff/issues/2)).
 
 ## Security
 

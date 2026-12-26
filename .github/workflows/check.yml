@@ -19,3 +19,12 @@ jobs:
         run: make install-opa
       - name: Verify the installed wheel
         run: make verify-wheel-opa
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the image and verify it
+        run: make verify-image

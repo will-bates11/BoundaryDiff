@@ -28,7 +28,8 @@ make check
 
 The CI validation command builds and installs a wheel in a fresh Python 3.12+
 environment, then runs the dependency check, lint, static checks, tests and bundled
-CLI smoke test. On Linux x86-64, provision the pinned OPA binary before running it:
+CLI smoke test. On Linux x86-64 or arm64, provision the pinned OPA binary before
+running it:
 
 ```bash
 make install-opa
@@ -38,6 +39,14 @@ make verify-wheel-opa
 For another platform, put OPA 1.23.3 on your PATH. Run `make verify-wheel` when
 OPA is unavailable. The OPA cases are skipped on that path if no executable is
 present.
+
+After a change to the `Dockerfile`, to `.dockerignore`, or to how the CLI calls
+`git` or `opa`, build the image and check it against a mounted checkout. This
+needs Docker and Git on a Linux host:
+
+```bash
+make verify-image
+```
 
 The `make` targets and the scripts under `scripts/` need GNU Make and a POSIX
 shell. On Windows, run them in WSL or a Linux container. `python -m pytest tests/`

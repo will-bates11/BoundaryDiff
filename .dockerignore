@@ -1,0 +1,10 @@
+# Only what the image is built from enters the build context. The Git
+# history, local environments, caches, and tests stay out.
+*
+!LICENSE
+!README.md
+!pyproject.toml
+!boundarydiff/
+!scripts/install-opa.sh
+**/__pycache__/
+**/*.py[cod]

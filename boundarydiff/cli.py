@@ -164,16 +164,31 @@ def _build_graph(
 def _run_git(
     repo_path: str, args: List[str], text: bool = True
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", repo_path] + args,
-        capture_output=True,
-        text=text,
-        timeout=30,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", repo_path] + args,
+            capture_output=True,
+            text=text,
+            timeout=30,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(
+            "Git executable 'git' not found in PATH. Install Git to use --ref "
+            "and pr-diff."
+        ) from None
 
 
 def _is_git_repo(path: str) -> bool:
     result = _run_git(path, ["rev-parse", "--is-inside-work-tree"])
+    if result.returncode != 0 and "safe.directory" in result.stderr:
+        # Git names the setting when it refuses a repository for its owner.
+        # A checkout mounted into a container is the usual case, and calling
+        # it "not a repository" would send the reader the wrong way.
+        raise RuntimeError(
+            f"Git refuses the repository at '{path}' because it is owned by "
+            "another user. Run as the owner of the checkout, or name this "
+            "path in Git's safe.directory setting."
+        )
     return result.returncode == 0 and result.stdout.strip() == "true"
 
 

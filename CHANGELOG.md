@@ -7,6 +7,34 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The Docker image runs the whole CLI. It now has `git`, so `scan --ref` and
+  `pr-diff` work in it, and OPA 1.23.3, checked against its published checksum,
+  so Rego policies do
+  ([#2](https://github.com/will-bates11/BoundaryDiff/issues/2)). The README has
+  a "Docker" section with the supported invocation.
+- `.dockerignore` limits the build context to the package source. The image
+  holds the installed package only, without the Git history, local
+  environments, or caches of the directory it was built from.
+- `make verify-image` builds the image and checks it against a mounted
+  checkout, and the hosted workflow has a job for it.
+- `scripts/install-opa.sh` installs the pinned OPA on Linux arm64 as well as
+  x86-64.
+
+### Changed
+
+- The Docker image runs as an unprivileged user (UID 10001) in place of root,
+  and no longer contains the source tree under `/app`. Compatibility with
+  0.27.0: a container that wrote its output as root now needs
+  `--user "$(id -u):$(id -g)"` or an output directory that UID 10001 can write.
+- `scan --ref` and `pr-diff` say why Git is unusable. A missing executable is
+  reported as "Git executable 'git' not found in PATH" in place of an
+  operating system error. A repository that Git refuses because another user
+  owns it, which is what a checkout mounted into a container can look like, is
+  reported as that, with the `safe.directory` setting named, in place of "not a
+  Git repository".
+
 ## 0.27.0 - 2026-12-26
 
 ### Added

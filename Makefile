@@ -1,4 +1,4 @@
-.PHONY: check lint test static format verify-wheel verify-wheel-opa install-opa
+.PHONY: check lint test static format verify-wheel verify-wheel-opa install-opa verify-image
 
 check: lint static test
 
@@ -25,3 +25,6 @@ install-opa:
 
 verify-wheel-opa:
 	PATH="$(CURDIR)/.tools:$$PATH" sh scripts/verify-wheel.sh --require-opa
+
+verify-image:
+	sh scripts/verify-image.sh
