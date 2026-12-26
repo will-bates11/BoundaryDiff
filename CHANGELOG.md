@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.38.0 - 2026-12-26
+
 ### Added
 
 - A Kubernetes ServiceAccount is related to the cloud identity that its
