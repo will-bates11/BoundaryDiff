@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.25.0 - 2026-12-26
+
 ### Added
 
 - More of what configures the Service of a Gateway is evaluated
