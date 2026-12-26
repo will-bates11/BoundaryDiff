@@ -2081,6 +2081,9 @@ Usability:
   without a finding
   ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
+- `scan --ref` and `pr-diff` fail on Python 3.15, which removed a function
+  they call. Run BoundaryDiff on Python 3.12, 3.13, or 3.14
+  ([#64](https://github.com/will-bates11/BoundaryDiff/issues/64)).
 
 ## Security
 

@@ -27,7 +27,7 @@ context="$(docker run --rm "$image-context" sh -c '
     ls -A /context/scripts
     find /context -name __pycache__ -o -name "*.pyc"
 ' | tr '\n' ' ')"
-[ "$context" = "LICENSE README.md boundarydiff pyproject.toml scripts install-opa.sh " ] ||
+[ "$context" = "LICENSE README.md boundarydiff pyproject.toml scripts install_opa.py " ] ||
     fail "unexpected build context: $context"
 docker run --rm --entrypoint sh "$image" -c '
     set -e

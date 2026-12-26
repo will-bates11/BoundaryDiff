@@ -18,13 +18,13 @@ format:
 	black .
 
 verify-wheel:
-	sh scripts/verify-wheel.sh
+	python scripts/verify_wheel.py
 
 install-opa:
-	sh scripts/install-opa.sh
+	python scripts/install_opa.py
 
 verify-wheel-opa:
-	PATH="$(CURDIR)/.tools:$$PATH" sh scripts/verify-wheel.sh --require-opa
+	python scripts/verify_wheel.py --require-opa
 
 verify-image:
 	sh scripts/verify-image.sh

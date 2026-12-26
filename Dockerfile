@@ -5,7 +5,7 @@ FROM python:3.12 AS build
 WORKDIR /src
 COPY . .
 RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels . \
-    && sh scripts/install-opa.sh /opa
+    && python scripts/install_opa.py /opa
 
 FROM python:3.12-slim
 

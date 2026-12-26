@@ -30,19 +30,39 @@ Run the formatting, lint, static, and test checks before submitting a change.
 make check
 ```
 
-The CI validation command builds and installs a wheel in a fresh Python 3.12+
-environment, then runs the dependency check, lint, static checks, tests and bundled
-CLI smoke test. On Linux x86-64 or arm64, provision the pinned OPA binary before
-running it:
+Without GNU Make, as on Windows, `python -m pytest tests/` runs the tests, and
+the validation gate below runs every check.
+
+### The validation gate
+
+The gate is what CI runs. It builds the wheel and installs it into a fresh
+environment of Python 3.12 or later, then runs the dependency check, the lint
+and static checks, the tests, and the bundled CLI smoke test against the
+installed wheel. It is two Python scripts and needs no shell and no `make`, so
+the commands are the same on Linux, macOS, and Windows:
 
 ```bash
-make install-opa
-make verify-wheel-opa
+python scripts/install_opa.py
+python scripts/verify_wheel.py --require-opa
 ```
 
-For another platform, put OPA 1.23.3 on your PATH. Run `make verify-wheel` when
-OPA is unavailable. The OPA cases are skipped on that path if no executable is
-present.
+`install_opa.py` downloads the pinned OPA 1.23.3 binary into `.tools`, which
+Git ignores, and refuses it unless it matches the checksum its publisher
+lists. `verify_wheel.py --require-opa` finds it there, and fails if OPA is
+missing or is another release.
+
+| System | OPA binary that is installed | Notes |
+| --- | --- | --- |
+| Linux, x86-64 and arm64 | `opa_linux_amd64_static`, `opa_linux_arm64_static` | `make install-opa` and `make verify-wheel-opa` run the same two scripts. |
+| macOS, x86-64 and arm64 | `opa_darwin_amd64`, `opa_darwin_arm64_static` | The `make` targets work here too. |
+| Windows, x86-64 | `opa_windows_amd64.exe` | Six tests are skipped: they need symbolic links, POSIX file modes, or a colon in a directory name. |
+
+On a platform without a pinned binary, put OPA 1.23.3 on your PATH. When OPA
+is unavailable, run `python scripts/verify_wheel.py` without the option: the
+OPA cases are then skipped if no executable is present.
+
+CI runs the gate on Linux, macOS, and Windows with Python 3.12, and on Linux
+with a newer Python as well.
 
 After a change to the `Dockerfile`, to `.dockerignore`, or to how the CLI calls
 `git` or `opa`, build the image and check it against a mounted checkout. This
@@ -59,9 +79,9 @@ matching `rev` in `.pre-commit-config.yaml` with `ruff` and `black`. The test
 suite checks that the two agree. `fastjsonschema` is there for the tests that
 validate real output against the schemas in `docs/schemas`.
 
-The `make` targets and the scripts under `scripts/` need GNU Make and a POSIX
-shell. On Windows, run them in WSL or a Linux container. `python -m pytest tests/`
-runs directly on Windows.
+The image check, `scripts/verify-image.sh`, is the one script that needs a
+POSIX shell. On Windows or macOS, run it in a Linux virtual machine or
+container that can reach Docker.
 
 ## Development Workflow
 

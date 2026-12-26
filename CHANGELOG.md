@@ -7,6 +7,23 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The CI workflow runs the validation gate on Linux, macOS, and Windows, and
+  on Linux with Python 3.14 as well as 3.12
+  ([#19](https://github.com/will-bates11/BoundaryDiff/issues/19)).
+
+### Changed
+
+- The validation gate is two Python scripts, `scripts/install_opa.py` and
+  `scripts/verify_wheel.py`, in place of two shell scripts, so it runs
+  natively on Windows and macOS and needs no shell and no `make`.
+  `install_opa.py` installs the pinned OPA binary for Linux and macOS on
+  x86-64 and arm64 and for Windows on x86-64, each checked against the
+  checksum its publisher lists. The `make` targets run the same scripts, and
+  the container image is built with `install_opa.py` and holds the same OPA
+  release as before. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## 0.32.0 - 2026-12-26
 
 ### Added

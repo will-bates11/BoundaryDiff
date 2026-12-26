@@ -5,6 +5,6 @@
 !README.md
 !pyproject.toml
 !boundarydiff/
-!scripts/install-opa.sh
+!scripts/install_opa.py
 **/__pycache__/
 **/*.py[cod]
