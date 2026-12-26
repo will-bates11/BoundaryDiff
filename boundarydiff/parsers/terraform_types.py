@@ -45,10 +45,8 @@ AWS_ACCESS_TYPES = frozenset(
         # Endpoints that can be reachable from the internet.
         "aws_cloudfront_distribution",
         "aws_eks_cluster",
-        "aws_elasticsearch_domain",
         "aws_elb",
         "aws_lambda_function_url",
-        "aws_opensearch_domain",
         # Grants on a resource.
         "aws_ecr_repository_policy",
         "aws_eks_access_entry",

@@ -4,6 +4,10 @@ A datastore is in security groups, which decide what reaches it, and some
 types can be given a public address. Both are read here for source mode and
 plan mode. A datastore that is reached through IAM alone, such as a bucket or
 a table, has neither and is not typed.
+
+A datastore that names no security group is in the default group of its VPC.
+That group is not part of a scan, so what reaches the datastore is not known
+and the datastore is a coverage gap.
 """
 
 from dataclasses import dataclass
@@ -29,6 +33,13 @@ class DatastoreType:
     # Whether the type also takes security groups by name, which no scan
     # can match to a declared group.
     group_names: bool = False
+    # The nested block that holds the security groups, where they are not an
+    # argument of the resource itself. A resource without the block is
+    # outside a VPC, and its endpoint is on the internet.
+    block: str | None = None
+    # The argument that makes the resource a member of another datastore,
+    # whose security groups it is then in.
+    member_of: str | None = None
 
 
 DATASTORE_TYPES: Dict[str, DatastoreType] = {
@@ -37,10 +48,23 @@ DATASTORE_TYPES: Dict[str, DatastoreType] = {
     # An instance of a cluster is in the security groups of its cluster.
     "aws_rds_cluster_instance": DatastoreType(None, True),
     "aws_redshift_cluster": DatastoreType("vpc_security_group_ids", True),
-    "aws_elasticache_cluster": DatastoreType("security_group_ids"),
+    "aws_elasticache_cluster": DatastoreType(
+        "security_group_ids", member_of="replication_group_id"
+    ),
     "aws_elasticache_replication_group": DatastoreType(
         "security_group_ids", group_names=True
     ),
+    "aws_docdb_cluster": DatastoreType("vpc_security_group_ids"),
+    "aws_docdb_cluster_instance": DatastoreType(),
+    "aws_neptune_cluster": DatastoreType("vpc_security_group_ids"),
+    "aws_neptune_cluster_instance": DatastoreType(None, True),
+    "aws_memorydb_cluster": DatastoreType("security_group_ids"),
+    # The access policy of a domain is not evaluated, so a domain outside a
+    # VPC counts as public whatever its policy allows.
+    "aws_elasticsearch_domain": DatastoreType(
+        "security_group_ids", block="vpc_options"
+    ),
+    "aws_opensearch_domain": DatastoreType("security_group_ids", block="vpc_options"),
 }
 PUBLIC_ARGUMENT = "publicly_accessible"
 GROUP_NAMES_ARGUMENT = "security_group_names"
@@ -50,6 +74,13 @@ IN_GROUP = "Datastore is in security group"
 PUBLIC_BASIS = "Terraform publicly_accessible true"
 DEFAULT_PUBLIC_BASIS = "Terraform publicly_accessible default without a DB subnet group"
 UNRESOLVED_BASIS = "Terraform publicly_accessible unresolved"
+OUTSIDE_VPC_BASIS = "Terraform domain without vpc_options"
+BLOCK_UNRESOLVED_BASIS = "Terraform vpc_options unresolved"
+DEFAULT_GROUP = "terraform.datastore_security_group_default"
+DEFAULT_GROUP_MESSAGE = (
+    "This datastore names no security group, so it is in the default "
+    "security group of its VPC, whose rules are outside the scan"
+)
 NOT_LITERAL = "Datastore publicly_accessible argument is not a literal boolean"
 DEFAULT_UNRESOLVED = (
     "Datastore publicly_accessible argument is not set, and its default "
@@ -110,6 +141,13 @@ def declared_public_access(
     return ExposureState.UNKNOWN, DEFAULT_UNRESOLVED
 
 
+def in_default_group(kind: DatastoreType, values: Dict[str, Any]) -> bool:
+    """Whether a datastore that lists no security group is in the default one."""
+    return kind.groups is not None and not (
+        kind.member_of and values.get(kind.member_of)
+    )
+
+
 def membership_edge(group_node_id: str, node_id: str, evidence: List[Evidence]) -> Edge:
     """Relate a security group to a datastore that is in it."""
     return Edge(
@@ -127,6 +165,7 @@ def public_access_edge(
     basis: str,
     evidence: List[Evidence],
     nodes_by_id: Dict[str, Node],
+    unresolved: str = UNRESOLVED_BASIS,
 ) -> Edge:
     """Relate the internet to a datastore whose public access is on or unknown."""
     nodes_by_id.setdefault(
@@ -143,5 +182,5 @@ def public_access_edge(
             if public
             else "Datastore public access is unresolved"
         ),
-        exposure=Exposure(state, basis if public else UNRESOLVED_BASIS),
+        exposure=Exposure(state, basis if public else unresolved),
     )

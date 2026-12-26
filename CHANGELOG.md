@@ -7,6 +7,35 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- More Terraform resource types are `datastore` nodes, in source mode and
+  with `--terraform-plan`: `aws_docdb_cluster`, `aws_docdb_cluster_instance`,
+  `aws_neptune_cluster`, `aws_neptune_cluster_instance`,
+  `aws_memorydb_cluster`, `aws_opensearch_domain`, and
+  `aws_elasticsearch_domain`. Each is related to the security groups it is
+  in, so a rule into one of those groups carries `sensitive_destination`. See
+  [Datastores](README.md#datastores).
+- An OpenSearch or Elasticsearch domain takes its security groups from its
+  `vpc_options` block. A domain without that block has an endpoint on the
+  internet and is reported with public exposure, which
+  `no_new_public_ingress` blocks. Its access policy is not evaluated.
+- New coverage gap `terraform.datastore_security_group_default`, for a
+  datastore that names no security group. It is in the default security group
+  of its VPC, whose rules are outside the scan.
+
+### Changed
+
+- A scan of a datastore that names no security group is now incomplete, where
+  it was complete without any relationship for the datastore. This applies to
+  every datastore type with a security groups argument, in source mode and
+  with a plan. `--require-complete` and the `require_complete_coverage` policy
+  rule refuse such a scan until the datastore names its groups.
+- `aws_opensearch_domain` and `aws_elasticsearch_domain` are no longer
+  `terraform.resource_type_unmodeled` coverage gaps. The first diff against a
+  snapshot of an earlier version reports their nodes and relationships as
+  added, including public exposure for a domain outside a VPC.
+
 ## 0.36.0 - 2026-12-26
 
 ### Added

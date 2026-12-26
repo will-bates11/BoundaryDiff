@@ -19,10 +19,15 @@ from boundarydiff.parsers.terraform import (
     security_group_edges,
 )
 from boundarydiff.parsers.terraform_datastores import (
+    BLOCK_UNRESOLVED_BASIS,
     DATASTORE_TYPES,
+    DEFAULT_GROUP,
+    DEFAULT_GROUP_MESSAGE,
     GROUP_NAMES_ARGUMENT,
+    OUTSIDE_VPC_BASIS,
     PUBLIC_ARGUMENT,
     PUBLIC_BASIS,
+    in_default_group,
     is_aurora,
     membership_edge,
     public_access_edge,
@@ -302,19 +307,90 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             kind = DATASTORE_TYPES[resource_type]
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
-            group_ids = available(kind.groups) if kind.groups else None
-            if group_ids is not None and not _string_list(group_ids):
-                record_gap(
-                    address,
-                    "terraform.plan_value_unmodeled",
-                    f"Planned field {kind.groups} is not a list of IDs",
-                )
-                group_ids = None
+            # What holds the groups argument: its values, their masks, and
+            # the name of the field in a message.
+            holders = [(values, masks, kind.groups)]
+            if kind.block:
+                marks = [
+                    mask.get(kind.block) if isinstance(mask, dict) else mask
+                    for mask in masks
+                ]
+                blocks = values.get(kind.block)
+                problem = None
+                if any(
+                    _marked(mark) and not isinstance(mark, (dict, list))
+                    for mark in marks
+                ):
+                    problem = (
+                        "terraform.plan_value_unavailable",
+                        f"Planned field {kind.block} is unknown or sensitive",
+                    )
+                elif blocks is None:
+                    problem = (
+                        "terraform.plan_value_unavailable",
+                        f"Planned field {kind.block} is absent",
+                    )
+                elif not isinstance(blocks, list) or not all(
+                    isinstance(block, dict) for block in blocks
+                ):
+                    problem = (
+                        "terraform.plan_value_unmodeled",
+                        f"Planned field {kind.block} is not a list of blocks",
+                    )
+                if problem:
+                    record_gap(address, *problem)
+                if problem or not blocks:
+                    lb_edges.append(
+                        public_access_edge(
+                            node_id,
+                            ExposureState.UNKNOWN if problem else ExposureState.PUBLIC,
+                            OUTSIDE_VPC_BASIS,
+                            evidence,
+                            nodes,
+                            BLOCK_UNRESOLVED_BASIS,
+                        )
+                    )
+                    continue
+                holders = [
+                    (
+                        block,
+                        [
+                            mark[index]
+                            for mark in marks
+                            if isinstance(mark, list) and index < len(mark)
+                        ],
+                        f"{kind.block}.{kind.groups}",
+                    )
+                    for index, block in enumerate(blocks)
+                ]
+            group_ids: list = []
+            known = True
+            for holder, holder_masks, field in holders:
+                if any(_field_marked(mask, kind.groups) for mask in holder_masks):
+                    record_gap(
+                        address,
+                        "terraform.plan_value_unavailable",
+                        f"Planned field {field} is unknown or sensitive",
+                    )
+                    known = False
+                elif (listed := holder.get(kind.groups)) is None:
+                    continue
+                elif not _string_list(listed):
+                    record_gap(
+                        address,
+                        "terraform.plan_value_unmodeled",
+                        f"Planned field {field} is not a list of IDs",
+                    )
+                    known = False
+                else:
+                    group_ids.extend(listed)
             if kind.group_names and values.get(GROUP_NAMES_ARGUMENT):
                 # A name matches no group of the plan, which has only IDs.
-                group_ids = [*(group_ids or []), ""]
+                group_ids.append("")
             if group_ids:
                 memberships.append((node_id, address, evidence, group_ids))
+            elif known and in_default_group(kind, values):
+                record_gap(address, DEFAULT_GROUP, DEFAULT_GROUP_MESSAGE)
             if not kind.public:
                 continue
             # An Aurora cluster has no public access of its own, and a plan

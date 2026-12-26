@@ -32,12 +32,22 @@ GROUPS = {
     "aws_redshift_cluster": "vpc_security_group_ids",
     "aws_elasticache_cluster": "security_group_ids",
     "aws_elasticache_replication_group": "security_group_ids",
+    "aws_docdb_cluster": "vpc_security_group_ids",
+    "aws_docdb_cluster_instance": None,
+    "aws_neptune_cluster": "vpc_security_group_ids",
+    "aws_neptune_cluster_instance": None,
+    "aws_memorydb_cluster": "security_group_ids",
 }
 WITH_GROUPS = sorted(kind for kind, argument in GROUPS.items() if argument)
 # Types whose public access is an argument that defaults to false.
-PRIVATE_BY_DEFAULT = ["aws_db_instance", "aws_rds_cluster_instance"]
+PRIVATE_BY_DEFAULT = [
+    "aws_db_instance",
+    "aws_neptune_cluster_instance",
+    "aws_rds_cluster_instance",
+]
 PUBLIC_ARGUMENT = [*PRIVATE_BY_DEFAULT, "aws_rds_cluster", "aws_redshift_cluster"]
 IN_GROUP = "Datastore is in security group"
+NO_GROUP = "terraform.datastore_security_group_default"
 LEDGER = "datastore:aws_db_instance:ledger"
 
 GROUP_RULE = """
@@ -82,7 +92,16 @@ def _datastore(tmp_path, kind, body=""):
 
 
 def _gaps(graph):
-    return [(gap.code, gap.resource) for gap in graph.coverage.gaps]
+    """Coverage gaps, but for that of a datastore that names no security group.
+
+    Most datastores here name none, because the test is about something else.
+    tests/test_terraform_datastore_types.py covers that gap for every type.
+    """
+    return [(gap.code, gap.resource) for gap in _listed(graph)]
+
+
+def _listed(graph):
+    return [gap for gap in graph.coverage.gaps if gap.code != NO_GROUP]
 
 
 def _types(graph):
@@ -159,8 +178,6 @@ def test_each_datastore_type_is_a_datastore_node(tmp_path, kind):
 @pytest.mark.parametrize(
     "kind",
     [
-        "aws_opensearch_domain",
-        "aws_elasticsearch_domain",
         "aws_s3_bucket",
         "aws_dynamodb_table",
         "aws_db_subnet_group",
@@ -221,6 +238,10 @@ def test_datastore_is_related_to_each_of_its_security_groups(tmp_path, kind):
         ("aws_db_instance", "security_group_ids"),
         ("aws_elasticache_cluster", "vpc_security_group_ids"),
         ("aws_rds_cluster_instance", "vpc_security_group_ids"),
+        ("aws_docdb_cluster_instance", "vpc_security_group_ids"),
+        ("aws_neptune_cluster_instance", "vpc_security_group_ids"),
+        ("aws_docdb_cluster", "security_group_ids"),
+        ("aws_memorydb_cluster", "vpc_security_group_ids"),
     ],
 )
 def test_argument_of_another_type_is_not_read(tmp_path, kind, argument):
@@ -301,13 +322,15 @@ def test_resolved_groups_are_related_beside_one_that_is_not(tmp_path):
 
 
 @pytest.mark.parametrize("groups", ["[]", "null"])
-def test_datastore_without_security_groups_has_no_relationship(tmp_path, groups):
+def test_datastore_without_security_groups_is_in_the_default_group(tmp_path, groups):
     graph = _datastore(
         tmp_path, "aws_db_instance", f"  vpc_security_group_ids = {groups}\n"
     )
 
     assert _edges(graph) == []
-    assert _gaps(graph) == []
+    assert [(gap.code, gap.resource) for gap in graph.coverage.gaps] == [
+        (NO_GROUP, "x")
+    ]
 
 
 def test_security_groups_given_by_name_are_a_coverage_gap(tmp_path):
@@ -402,7 +425,7 @@ def test_public_access_that_is_not_a_literal_boolean_is_unknown(tmp_path, kind, 
     assert edge.reason == "Datastore public access is unresolved"
     assert edge.exposure.basis == "Terraform publicly_accessible unresolved"
     assert _gaps(graph) == [("terraform.datastore_public_access_unresolved", "x")]
-    (gap,) = graph.coverage.gaps
+    (gap,) = _listed(graph)
     assert (
         gap.message == "Datastore publicly_accessible argument is not a literal boolean"
     )
@@ -416,7 +439,7 @@ def test_unset_public_access_of_a_redshift_cluster_is_unknown(tmp_path):
         ExposureState.UNKNOWN
     )
     assert _gaps(graph) == [("terraform.datastore_public_access_unresolved", "x")]
-    (gap,) = graph.coverage.gaps
+    (gap,) = _listed(graph)
     assert gap.message == (
         "Datastore publicly_accessible argument is not set, and its default "
         "depends on the provider version"
@@ -500,7 +523,10 @@ def test_datastore_declared_twice_is_a_collision(tmp_path):
     graph = parse_terraform_files(str(tmp_path))
 
     assert _types(graph) == {"datastore:aws_db_instance:x": NodeType.DATASTORE}
-    assert {gap.code for gap in graph.coverage.gaps} == {"terraform.node_id_collision"}
+    assert {gap.code for gap in graph.coverage.gaps} == {
+        "terraform.node_id_collision",
+        NO_GROUP,
+    }
 
 
 def test_datastores_of_two_types_with_one_name_are_two_nodes(tmp_path):
@@ -688,13 +714,15 @@ def test_plan_groups_of_another_shape_are_a_coverage_gap(tmp_path, groups):
 
 
 @pytest.mark.parametrize("groups", [None, []])
-def test_plan_datastore_without_groups_has_no_relationship(tmp_path, groups):
+def test_plan_datastore_without_groups_is_in_the_default_group(tmp_path, groups):
     values = {"publicly_accessible": False, "vpc_security_group_ids": groups}
 
     graph = _plan(tmp_path, [_planned("aws_db_instance", values), GROUP])
 
     assert _edges(graph) == []
-    assert _gaps(graph) == []
+    assert [(gap.code, gap.resource) for gap in graph.coverage.gaps] == [
+        (NO_GROUP, "aws_db_instance.x")
+    ]
 
 
 def test_plan_groups_given_by_name_are_a_coverage_gap(tmp_path):
@@ -790,7 +818,7 @@ def test_plan_public_access_that_is_absent_or_not_boolean_is_unknown(
     graph = _plan(tmp_path, [_planned(kind, values)])
 
     assert _public_access(graph, f"datastore:{kind}:x") == ExposureState.UNKNOWN
-    assert [(gap.code, gap.message) for gap in graph.coverage.gaps] == [(code, message)]
+    assert [(gap.code, gap.message) for gap in _listed(graph)] == [(code, message)]
 
 
 @pytest.mark.parametrize("engine", ["aurora-postgresql", "aurora-mysql", "aurora"])

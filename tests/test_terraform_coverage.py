@@ -53,22 +53,22 @@ def test_unevaluated_access_resources_are_not_complete_coverage(tmp_path):
           }
         }
 
-        resource "aws_opensearch_domain" "search" {
-          domain_name = "search"
+        resource "aws_cloudfront_distribution" "site" {
+          enabled = true
         }
         """,
     )
 
     assert graph.coverage.status == "incomplete"
     assert _gaps(graph) == [
-        ("main.tf", "aws_opensearch_domain.search"),
+        ("main.tf", "aws_cloudfront_distribution.site"),
         ("main.tf", "google_compute_firewall.open"),
     ]
     assert graph.coverage.unmodeled_resources == 2
 
 
 def test_require_complete_refuses_unevaluated_access_resources(tmp_path):
-    _write(tmp_path / "src", {"main.tf": _resource("aws_opensearch_domain")})
+    _write(tmp_path / "src", {"main.tf": _resource("aws_cloudfront_distribution")})
 
     result = CliRunner().invoke(
         app,
@@ -102,8 +102,6 @@ def test_require_complete_refuses_unevaluated_access_resources(tmp_path):
         "aws_apigatewayv2_api",
         "aws_lambda_function_url",
         "aws_cloudfront_distribution",
-        "aws_elasticsearch_domain",
-        "aws_opensearch_domain",
         "aws_eks_cluster",
         # Grants.
         "aws_iam_user_policy",
@@ -255,14 +253,14 @@ def test_unmodeled_resources_are_counted_across_files_and_directories(tmp_path):
                 {
                     "main.tf": _resource("aws_s3_bucket")
                     + 'resource "aws_s3_bucket" "y" {\n}\n',
-                    "prod/main.tf": _resource("aws_opensearch_domain"),
+                    "prod/main.tf": _resource("aws_cloudfront_distribution"),
                 },
             )
         )
     )
 
     assert graph.coverage.unmodeled_resources == 3
-    assert _gaps(graph) == [("prod/main.tf", "aws_opensearch_domain.x")]
+    assert _gaps(graph) == [("prod/main.tf", "aws_cloudfront_distribution.x")]
 
 
 @pytest.mark.parametrize(
@@ -501,7 +499,7 @@ def test_plan_reports_unevaluated_access_resources(tmp_path):
     graph = _plan(
         tmp_path,
         [
-            _planned("aws_opensearch_domain"),
+            _planned("aws_cloudfront_distribution"),
             _planned("google_compute_firewall"),
             _planned("aws_s3_bucket"),
             _planned("aws_caller_identity", mode="data"),
@@ -509,7 +507,7 @@ def test_plan_reports_unevaluated_access_resources(tmp_path):
     )
 
     assert _gaps(graph) == [
-        ("plan.json", "aws_opensearch_domain.x"),
+        ("plan.json", "aws_cloudfront_distribution.x"),
         ("plan.json", "google_compute_firewall.x"),
     ]
     assert graph.coverage.unmodeled_resources == 3

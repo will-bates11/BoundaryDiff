@@ -313,7 +313,8 @@ Terraform input, `scan` for the two together.
 | `k8s.route_service_unresolved` | The Service that a route backend names is not in the scan input. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
-| `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean. |
+| `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, or the `vpc_options` block of a domain is generated. |
+| `terraform.datastore_security_group_default` | A datastore names no security group, so it is in the default security group of its VPC, whose rules are outside the scan. |
 | `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source. |
 | `terraform.file_format_unsupported` | A `.tf.json` or `.tofu.json` file is JSON and not a configuration in the JSON syntax, or gives one property twice. It is not read. |
 | `terraform.file_shadowed` | A `.tf` or `.tf.json` file stands beside the `.tofu` or `.tofu.json` file of the same name, which OpenTofu loads in its place. It is not read. |

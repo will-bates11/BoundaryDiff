@@ -31,9 +31,14 @@ from boundarydiff.parsers.source import (
     source_readers,
 )
 from boundarydiff.parsers.terraform_datastores import (
+    BLOCK_UNRESOLVED_BASIS,
     DATASTORE_TYPES,
+    DEFAULT_GROUP,
+    DEFAULT_GROUP_MESSAGE,
     GROUP_NAMES_ARGUMENT,
+    OUTSIDE_VPC_BASIS,
     declared_public_access,
+    in_default_group,
     membership_edge,
     public_access_edge,
 )
@@ -886,7 +891,38 @@ def _parse_module(
         evidence = [
             Evidence(file=datastore["file"], resource_name=datastore["resource_name"])
         ]
-        refs = _as_list(resource.get(kind.groups)) if kind.groups else []
+        holders = [resource]
+        if kind.block:
+            holders = _as_list(resource.get(kind.block))
+            problem = ""
+            if not all(isinstance(holder, dict) for holder in holders):
+                problem = f"Domain {kind.block} argument is not a block"
+            elif not holders and any(
+                isinstance(entry, dict) and kind.block in entry
+                for entry in _as_list(resource.get("dynamic"))
+            ):
+                # Whether the block exists depends on what generates it.
+                problem = (
+                    f"Domain {kind.block} block is generated, so its endpoint "
+                    "and its security groups are not known"
+                )
+            if problem:
+                record_gap(
+                    datastore, "terraform.datastore_public_access_unresolved", problem
+                )
+            if problem or not holders:
+                edges.append(
+                    public_access_edge(
+                        datastore["node_id"],
+                        ExposureState.UNKNOWN if problem else ExposureState.PUBLIC,
+                        OUTSIDE_VPC_BASIS,
+                        evidence,
+                        nodes_by_id,
+                        BLOCK_UNRESOLVED_BASIS,
+                    )
+                )
+                continue
+        refs = [ref for holder in holders for ref in _as_list(holder.get(kind.groups))]
         groups = [declared(ref, "aws_security_group") for ref in refs]
         edges.extend(
             membership_edge(group, datastore["node_id"], evidence)
@@ -902,6 +938,8 @@ def _parse_module(
                 "scanned source, so rules into it are not related to the "
                 "datastore",
             )
+        elif not refs and in_default_group(kind, resource):
+            record_gap(datastore, DEFAULT_GROUP, DEFAULT_GROUP_MESSAGE)
         if not kind.public:
             continue
         subnet_group = resource.get("db_subnet_group_name")

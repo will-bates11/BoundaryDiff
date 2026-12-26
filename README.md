@@ -45,8 +45,12 @@ rules may change before 1.0.
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
   - `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
     `aws_redshift_cluster`, `aws_elasticache_cluster`,
-    `aws_elasticache_replication_group`, typed as datastores, with the
-    security groups they are in and their `publicly_accessible` argument
+    `aws_elasticache_replication_group`, `aws_docdb_cluster`,
+    `aws_docdb_cluster_instance`, `aws_neptune_cluster`,
+    `aws_neptune_cluster_instance`, `aws_memorydb_cluster`,
+    `aws_opensearch_domain`, `aws_elasticsearch_domain`, typed as datastores,
+    with the security groups they are in and whether they are reached from
+    the internet
   - IAM policy documents written as JSON, `jsonencode`, or an
     `aws_iam_policy_document` data source, classified for broad grants and
     recorded statement by statement
@@ -553,8 +557,15 @@ These Terraform resource types are `datastore` nodes, in source mode and with
 | `aws_rds_cluster` | `vpc_security_group_ids` | `publicly_accessible`, see below |
 | `aws_rds_cluster_instance` | those of its cluster, which is its own node | `publicly_accessible`, false when unset |
 | `aws_redshift_cluster` | `vpc_security_group_ids` | `publicly_accessible`, unknown when unset |
-| `aws_elasticache_cluster` | `security_group_ids` | none |
+| `aws_elasticache_cluster` | `security_group_ids`, or those of its replication group | none |
 | `aws_elasticache_replication_group` | `security_group_ids` | none |
+| `aws_docdb_cluster` | `vpc_security_group_ids` | none |
+| `aws_docdb_cluster_instance` | those of its cluster, which is its own node | none |
+| `aws_neptune_cluster` | `vpc_security_group_ids` | none |
+| `aws_neptune_cluster_instance` | those of its cluster, which is its own node | `publicly_accessible`, false when unset |
+| `aws_memorydb_cluster` | `security_group_ids` | none |
+| `aws_opensearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options` |
+| `aws_elasticsearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options` |
 
 - **Security groups.** A datastore is related to each security group it is
   in, from the group to the datastore, as `crosses_boundary` with the reason
@@ -569,10 +580,17 @@ These Terraform resource types are `datastore` nodes, in source mode and with
   is a reference to an `aws_security_group` of the same directory, and with a
   plan when its ID is that of a group in the plan. Any other entry, and
   `security_group_names` on a replication group, is a
-  `terraform.datastore_security_group_unresolved` coverage gap. A datastore
-  that names no group is in the default security group of its VPC, which is
-  outside the scan: it gets no relationship and no gap
-  ([#40](https://github.com/will-bates11/BoundaryDiff/issues/40)).
+  `terraform.datastore_security_group_unresolved` coverage gap.
+- **A datastore that names no group.** It is in the default security group
+  of its VPC, whose rules are outside the scan, so what reaches it is not
+  known: it gets no relationship and a
+  `terraform.datastore_security_group_default` coverage gap. This holds for
+  an argument that is unset, `null`, or an empty list, in source mode and
+  with a plan, and for a domain whose `vpc_options` block lists no group. It
+  does not hold for an instance of a cluster, and not for an
+  `aws_elasticache_cluster` with a `replication_group_id`, which are in the
+  groups of the cluster or the replication group. Name the groups of the
+  datastore to close the gap.
 - **Public access.** `publicly_accessible = true` adds a relationship from
   `endpoint:public` to the datastore with public exposure, a critical finding
   (10) that `no_new_public_ingress` blocks. A value that is not a literal
@@ -590,10 +608,25 @@ These Terraform resource types are `datastore` nodes, in source mode and with
   exposure with a gap when the engine or the subnet group name is not a
   literal. A reference to an `aws_db_subnet_group` resource counts as a group
   other than `default`.
+- **`aws_opensearch_domain` and `aws_elasticsearch_domain`.** A domain with a
+  `vpc_options` block is inside a VPC and is related to the security groups
+  that the block lists. A domain without the block has an endpoint on the
+  internet: it gets a relationship from `endpoint:public` with public
+  exposure, like a database with `publicly_accessible = true`. Its access
+  policy is not evaluated, so this is reported whatever `access_policies`
+  allows ([#69](https://github.com/will-bates11/BoundaryDiff/issues/69)). A
+  `vpc_options` block that a `dynamic` block generates may or may not exist,
+  so the domain gets unknown exposure and a
+  `terraform.datastore_public_access_unresolved` gap. With a plan, the
+  planned blocks decide, and a `vpc_options` value that is unknown, absent,
+  or not a list of blocks is unknown exposure with a
+  `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
 
 Datastores that are reached through IAM alone, such as S3 buckets and
-DynamoDB tables, and the other types listed in
-[#40](https://github.com/will-bates11/BoundaryDiff/issues/40), are not typed.
+DynamoDB tables, are not typed
+([#68](https://github.com/will-bates11/BoundaryDiff/issues/68)), and neither
+are the other AWS datastores listed in
+[#70](https://github.com/will-bates11/BoundaryDiff/issues/70).
 
 The image list cannot know every datastore, so a workload of any kind or a
 Service can declare what it is with an annotation in its own `metadata`:
@@ -2056,10 +2089,9 @@ depends on the type:
   `terraform.resource_type_unmodeled`, and the scan is incomplete.
   - For AWS this is a maintained list: other IAM resources, network ACLs,
     default security groups, classic load balancers, API Gateway, Lambda
-    function URLs and permissions, CloudFront distributions, OpenSearch and
-    Elasticsearch domains, EKS clusters, node groups, and access entries, launch
-    templates, and the resource policies of S3, KMS, SQS, SNS, ECR, and Secrets
-    Manager.
+    function URLs and permissions, CloudFront distributions, EKS clusters,
+    node groups, and access entries, launch templates, and the resource
+    policies of S3, KMS, SQS, SNS, ECR, and Secrets Manager.
   - No type of another provider is evaluated. Every type of the `kubernetes`,
     `kubectl`, and `helm` providers is a gap, and so is a type whose name
     contains a word for an access rule, a grant, or an endpoint, such as
@@ -2210,10 +2242,15 @@ Detection:
   Services in front of them. A datastore that an operator runs from a custom
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
-  [Datastores](#datastores). OpenSearch, DocumentDB, Neptune, and MemoryDB,
-  and datastores that are reached through IAM alone, such as S3 buckets and
-  DynamoDB tables, are not typed
-  ([#40](https://github.com/will-bates11/BoundaryDiff/issues/40)).
+  [Datastores](#datastores). Datastores that are reached through IAM alone,
+  such as S3 buckets and DynamoDB tables, are not typed
+  ([#68](https://github.com/will-bates11/BoundaryDiff/issues/68)), and
+  neither are ElastiCache Serverless, DocumentDB Elastic, DAX, Redshift
+  Serverless, MSK, and OpenSearch Serverless
+  ([#70](https://github.com/will-bates11/BoundaryDiff/issues/70)).
+- An OpenSearch or Elasticsearch domain outside a VPC is reported as public
+  whatever its access policy allows
+  ([#69](https://github.com/will-bates11/BoundaryDiff/issues/69)).
 
 Coverage and identity:
 
