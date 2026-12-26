@@ -466,19 +466,20 @@ def network_policy_graph(
                         ExposureState.UNKNOWN, "NetworkPolicy unrestricted peer"
                     )
                 admitted = [(peer_id, scope, exposure) for peer_id in peers]
-                if targets:
-                    for pods in elsewhere:
-                        nodes[pods.id] = pods.node()
-                        admitted.append(
-                            (
-                                pods.id,
-                                pods.name,
-                                Exposure(
-                                    ExposureState.PRIVATE,
-                                    "NetworkPolicy selects pods outside the scan",
-                                ),
-                            )
+                for pods in elsewhere:
+                    # Kept by the scan only with a relationship, which a
+                    # policy without a target does not give it.
+                    nodes[pods.id] = pods.node()
+                    admitted.append(
+                        (
+                            pods.id,
+                            pods.name,
+                            Exposure(
+                                ExposureState.PRIVATE,
+                                "NetworkPolicy selects pods outside the scan",
+                            ),
                         )
+                    )
                 for target in targets:
                     for peer_id, scope, exposure in admitted:
                         source, destination = (

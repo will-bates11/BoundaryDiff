@@ -1292,14 +1292,20 @@ def _parse_k8s_manifests(
     edges.extend(cluster_wide.edges)
     gaps.extend(cluster_wide.gaps)
     for graph in policy_graphs:
-        for node in graph.nodes:
-            nodes_by_id.setdefault(node.id, node)
-        edges.extend(
+        kept = [
             edge
             for edge in graph.edges
             if (edge.from_node, edge.to_node, edge.network_rule)
             not in cluster_wide.denied
-        )
+        ]
+        ends = {end for edge in kept for end in (edge.from_node, edge.to_node)}
+        for node in graph.nodes:
+            # A peer outside the scan is a node for its relationships alone.
+            # Without one that the admin tier leaves, a diff would report it
+            # as a new endpoint that nothing is related to.
+            if node.id in ends or node.id not in outside.known:
+                nodes_by_id.setdefault(node.id, node)
+        edges.extend(kept)
         if graph.coverage is not None:
             gaps.extend(graph.coverage.gaps)
     # Recorded on the node so that losing isolation shows up in a diff even

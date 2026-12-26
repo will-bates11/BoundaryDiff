@@ -1920,7 +1920,8 @@ so that the relationship exists and a diff shows it:
   before an `Allow` leaves no relationship where it certainly takes every
   pod of the peer: it selects every pod, names the same namespace, or is
   written with the same selector. A `Deny` for all ports likewise takes away
-  the relationship that a NetworkPolicy declares with such a peer. A rule
+  the relationship that a NetworkPolicy declares with such a peer, and the
+  node with it where no other relationship names the peer. A rule
   that only may take the pods, for example by a namespace label that no
   Namespace manifest shows, leaves the relationship standing. Declare the
   Namespace with its labels to have it decided.

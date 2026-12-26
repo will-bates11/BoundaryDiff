@@ -7,6 +7,14 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A peer outside the scan is no longer left in the graph without a
+  relationship where a `Deny` of the admin tier takes away the relationship
+  that a `NetworkPolicy` declares with it. In 0.40.0 the node stayed, and a
+  diff that added such a rule under the `Deny` reported it as a new
+  endpoint.
+
 ## 0.40.0 - 2026-12-26
 
 ### Added

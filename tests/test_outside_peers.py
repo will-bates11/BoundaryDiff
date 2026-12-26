@@ -1024,6 +1024,9 @@ def test_admin_deny_of_every_pod_drops_the_relationship_of_a_network_policy(tmp_
     )
 
     assert _network(graph) == []
+    # The node stands for its relationships alone.
+    assert _peers(graph) == []
+    assert graph.coverage.status == "complete"
 
 
 def test_admin_deny_of_the_namespace_drops_the_relationship_of_a_network_policy(
@@ -1037,6 +1040,42 @@ def test_admin_deny_of_the_namespace_drops_the_relationship_of_a_network_policy(
     )
 
     assert _network(graph) == []
+    assert _peers(graph) == []
+
+
+def test_node_stays_for_the_relationship_that_the_admin_tier_leaves(tmp_path):
+    """The Deny is for ingress, and the policy also lets the pods out."""
+    policy = _network_policy(_from(_named("monitoring")))
+    policy["spec"]["policyTypes"] = ["Ingress", "Egress"]
+    policy["spec"]["egress"] = [{"to": [_from(_named("monitoring"))]}]
+    graph = _scan(
+        tmp_path, _workload(), policy, _cluster_policy((DENY, [_of("monitoring")]))
+    )
+
+    assert _network(graph) == [(WEB, MONITORING)]
+    assert _peers(graph) == [MONITORING]
+
+
+def test_adding_a_rule_that_the_admin_tier_denies_is_no_finding(tmp_path):
+    lockdown = _cluster_policy((DENY, [EVERY_POD]))
+    base = _scan(tmp_path / "base", _workload(), _network_policy(), lockdown)
+    head = _scan(
+        tmp_path / "head",
+        _workload(),
+        _network_policy(_from(_named("monitoring"))),
+        lockdown,
+    )
+
+    assert _findings(base, head) == {}
+
+
+def test_block_of_addresses_keeps_its_node_without_a_target(tmp_path):
+    """Only the nodes of peers outside the scan depend on a relationship."""
+    policy = _network_policy({"ipBlock": {"cidr": "10.0.0.0/8"}})
+    policy["spec"]["podSelector"] = {"matchLabels": {"app": "absent"}}
+    graph = _scan(tmp_path, _workload(), policy)
+
+    assert "endpoint:cidr:10.0.0.0/8" in {node.id for node in graph.nodes}
 
 
 def test_admin_deny_of_another_namespace_keeps_the_relationship(tmp_path):
