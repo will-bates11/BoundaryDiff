@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.19.1 - 2026-12-25
+
 ### Fixed
 
 - A name can no longer add a point to a relationship

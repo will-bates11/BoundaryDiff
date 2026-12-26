@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boundarydiff"
-version = "0.19.0"
+version = "0.19.1"
 description = "Trust Boundary Extraction + Drift Detector"
 readme = "README.md"
 license = "MIT"
