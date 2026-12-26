@@ -916,7 +916,8 @@ directory is no longer evaluated, whatever it declares there. A diff compares
   and the fields `removed_inputs` and `excluded_inputs` name all of them.
 - The finding counts in the total score and under the severity rules like
   any other. It names no node and no relationship, so an
-  [exception](#exceptions) cannot set it aside.
+  [exception](#exceptions) cannot set it aside
+  ([#74](https://github.com/will-bates11/BoundaryDiff/issues/74)).
 - A new file alone raises no finding, since adding a template to a chart is
   an ordinary change. Neither does an edit or a removal under an excluded
   path, nor an input that is removed while nothing appears there.
@@ -934,7 +935,9 @@ rules:
 It blocks when the head lists a file under an excluded path that the base
 does not, whether or not an input left the scan, so it also blocks a manifest
 that is written there to begin with. A change that it blocks needs a look at
-the file, or a path for it that the scan reads.
+the file, or a path for it that the scan reads. The rule has no exception for
+a file that was reviewed
+([#74](https://github.com/will-bates11/BoundaryDiff/issues/74)).
 
 A scan of a version before 0.41.0 that excluded a path records no list. A
 diff with such a scan on either side raises no such finding, and
