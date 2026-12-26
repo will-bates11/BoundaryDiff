@@ -28,8 +28,10 @@ from boundarydiff.parsers.gateway_api import (
     ROUTE_KINDS,
     SERVICE_SETTINGS,
     GatewayResources,
+    class_member,
     config_map_settings,
     gateway_config_map,
+    named_gateway_classes,
     route_graph,
     service_settings,
 )
@@ -419,20 +421,24 @@ def parse_k8s_manifests(
     rendered_by: str | None = None,
     aggregation_label_keys: Iterable[str] = (),
     provider: str | None = None,
+    complete_gateway_classes: Iterable[str] = (),
 ) -> BoundaryGraph:
-    """Scan manifests. provider is the cloud provider of the target cluster."""
+    """Scan manifests. provider is the cloud provider of the target cluster,
+    and complete_gateway_classes are the classes whose Gateways are all in
+    the scan."""
     # The relationship pass reports the manifest it was reading when a resource
     # has an unexpected shape, so the failure names a file instead of surfacing
     # a Python attribute or type error.
     current_file = [""]
     label_keys = named_label_keys(aggregation_label_keys)
+    complete_classes = named_gateway_classes(complete_gateway_classes)
     if provider is not None and provider not in PROVIDERS:
         raise ValueError(
             "Unknown Kubernetes provider. Use one of " + ", ".join(PROVIDERS)
         )
     try:
         return _parse_k8s_manifests(
-            path, rendered_by, current_file, label_keys, provider
+            path, rendered_by, current_file, label_keys, provider, complete_classes
         )
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(
@@ -446,6 +452,7 @@ def _parse_k8s_manifests(
     current_file: List[str],
     label_keys: Tuple[str, ...] = (),
     provider: str | None = None,
+    complete_classes: frozenset[str] = frozenset(),
 ) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
@@ -477,7 +484,10 @@ def _parse_k8s_manifests(
     policies: List[Dict[str, Any]] = []
     # Gateway API: the routes, and what they are read against.
     routes: List[Dict[str, Any]] = []
-    gateway_resources = GatewayResources(namespace_labels=namespaces, provider=provider)
+    gateway_resources = GatewayResources(
+        namespace_labels=namespaces,
+        provider=provider,
+    )
     ingresses: List[Dict[str, Any]] = []
     pod_owners: List[Dict[str, Any]] = []
     role_bindings: List[Dict[str, Any]] = []
@@ -714,6 +724,12 @@ def _parse_k8s_manifests(
                         "file": str(file_path),
                         "name": name,
                     }
+                    if kind == "Gateway":
+                        member = class_member(doc, complete_classes)
+                        if member is not None:
+                            gateway_resources.class_members.setdefault(
+                                member[0], []
+                            ).append(member[1])
 
                 elif kind in ROUTE_KINDS:
                     routes.append(

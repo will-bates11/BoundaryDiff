@@ -1317,13 +1317,13 @@ controller does:
 - `spec.mergeGateways: true` on the `EnvoyProxy` of the class gives every
   Gateway of the class one Service. Its type is that of the `EnvoyProxy` of
   the class, and the parameters of a Gateway are not read. Such a Gateway
-  is `private` when that type is `ClusterIP`. Any other type establishes
-  nothing, whatever the `EnvoyProxy` says of the scheme: the one Service
-  takes its annotations from whichever Gateway of the class the controller
-  handles last, and the IP addresses of `spec.addresses` of the Gateways
-  of the class as external IPs. A Gateway of the class need not be in the
-  scan, and the scan cannot be told that every one is
-  ([#54](https://github.com/will-bates11/BoundaryDiff/issues/54)).
+  is `private` when that type is `ClusterIP`. Behind a load balancer the
+  one Service takes the annotations of `spec.infrastructure.annotations`,
+  and the IP addresses of `spec.addresses` as external IPs, from whichever
+  Gateway of the class the controller handles last, whatever the
+  `EnvoyProxy` says of the scheme. A Gateway of the class need not be in
+  the scan, so this establishes nothing unless the scan is told that it
+  holds them all, see "Gateways that share one Service" below.
 - `spec.mergeGateways` that is not `true` or `false`, or that is set on the
   `EnvoyProxy` of a Gateway, establishes nothing.
 
@@ -1368,9 +1368,43 @@ Gateway, and NGINX Gateway Fabric 2.0 the `patches`. Among the defaults is
 the `EnvoyProxyPatch` runtime flag of Envoy Gateway, which is on: an
 installation that turns it off creates the Service without the patch.
 
-Merged Gateways behind a load balancer could be decided by a scan that
-holds every Gateway of the class, which is tracked in
-[#54](https://github.com/will-bates11/BoundaryDiff/issues/54).
+*Gateways that share one Service.* Name a class with
+`--complete-gateway-class`, on `scan` and on `pr-diff`, to say that the
+scan holds every Gateway of that class. Repeat the option for several
+classes:
+
+```bash
+boundarydiff scan --path . --out out --kubernetes-provider aws \
+  --complete-gateway-class shared --require-complete
+```
+
+Merged Gateways of Envoy Gateway behind a load balancer then have an
+exposure when the scan can rule out that another Gateway of the class
+changes it:
+
+- No Gateway of the class sets `spec.addresses`.
+- Each Gateway of the class gives the one Service the same exposure. The
+  scan builds the Service once for each of them, with its
+  `spec.infrastructure.annotations`, and all of the results have to be
+  `private`, or all of them `public`. A scheme in
+  `envoyService.annotations` or in the patch of the `EnvoyProxy` outweighs
+  the annotations of every Gateway, so it decides for all of them.
+- A Gateway that two manifests declare is read from both, since either can
+  be the one that is applied.
+
+The statement is the user's, and the scan cannot check it. A Gateway of the
+class that is applied from another repository, or that sits in a folder
+the scan was not given, makes it false, and the scan can then call a
+Service `private` that this Gateway made public. Give the option only for
+a class whose Gateways all come from the scanned input, and use the same
+option on both sides of a comparison. Without it these Gateways stay
+`unknown`. It changes nothing for a class whose Gateways each have a
+Service of their own.
+
+With the option, every Gateway manifest of a named class is read, also one
+that serves no route. One with a malformed `spec.infrastructure`,
+`spec.addresses`, or `metadata.annotations` fails the scan with an error
+that names its manifest. A name that no `GatewayClass` can have is refused.
 
 Every other case is `unknown` exposure, and the Gateway is a
 `k8s.gateway_exposure_unknown` coverage gap. That includes a Gateway without
@@ -1619,8 +1653,8 @@ Detection:
   a patch that gives the Service of Envoy Gateway or NGINX Gateway Fabric
   another type, and a JSON patch with an operation that fails or is not
   run give unknown exposure. So do merged Gateways of Envoy Gateway on
-  anything but a `ClusterIP` Service
-  ([#54](https://github.com/will-bates11/BoundaryDiff/issues/54)).
+  anything but a `ClusterIP` Service, unless the scan is told with
+  `--complete-gateway-class` that it holds every Gateway of the class.
 - A `NodePort` Service, a Gateway whose Service is one, and a Gateway with
   `spec.addresses` have unknown exposure: what reaches them is decided by
   node addresses, firewall rules, and address pools that the manifests do

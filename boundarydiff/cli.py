@@ -6,7 +6,7 @@ from enum import Enum
 from importlib.metadata import version
 from pathlib import Path, PureWindowsPath
 from threading import Timer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import typer
 
@@ -15,6 +15,7 @@ from boundarydiff.diff.risk import assess_diff_risk
 from boundarydiff.model.artifacts import load_object, read_diff, read_graph
 from boundarydiff.model.boundary import BoundaryGraph, NodeType
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.gateway_api import named_gateway_classes
 from boundarydiff.parsers.k8s import parse_k8s_manifests
 from boundarydiff.parsers.rbac_aggregation import named_label_keys
 from boundarydiff.parsers.terraform import parse_terraform_files
@@ -133,6 +134,13 @@ KUBERNETES_PROVIDER_HELP = (
 )
 
 
+COMPLETE_GATEWAY_CLASS_HELP = (
+    "Name of a GatewayClass whose Gateways are all in the scan. Gateways "
+    "that share one Service are then evaluated together. Repeat for several "
+    "classes."
+)
+
+
 def _provider(provider: Optional[KubernetesProvider]) -> Optional[str]:
     return provider.value if provider is not None else None
 
@@ -141,9 +149,13 @@ def _build_graph(
     scan_path: str,
     label_keys: Tuple[str, ...] = (),
     provider: Optional[str] = None,
+    complete_classes: Iterable[str] = (),
 ) -> BoundaryGraph:
     k8s_graph = parse_k8s_manifests(
-        scan_path, aggregation_label_keys=label_keys, provider=provider
+        scan_path,
+        aggregation_label_keys=label_keys,
+        provider=provider,
+        complete_gateway_classes=complete_classes,
     )
     tf_graph = parse_terraform_files(scan_path)
     return merge_graphs([k8s_graph, tf_graph])
@@ -285,16 +297,17 @@ def _scan_graph(
     ref: Optional[str] = None,
     label_keys: Tuple[str, ...] = (),
     provider: Optional[str] = None,
+    complete_classes: Iterable[str] = (),
 ) -> BoundaryGraph:
     if not ref:
-        return _build_graph(path, label_keys, provider)
+        return _build_graph(path, label_keys, provider, complete_classes)
 
     if not _is_git_repo(path):
         raise RuntimeError(f"Path '{path}' is not a git repository, cannot use --ref")
 
     with tempfile.TemporaryDirectory(prefix="boundarydiff-ref-") as temp_dir:
         _export_git_ref(path, ref, temp_dir)
-        return _build_graph(temp_dir, label_keys, provider)
+        return _build_graph(temp_dir, label_keys, provider, complete_classes)
 
 
 def _detect_pr_refs(
@@ -467,10 +480,14 @@ def scan(
         help=KUBERNETES_PROVIDER_HELP,
         case_sensitive=False,
     ),
+    complete_gateway_class: Optional[List[str]] = typer.Option(
+        None, "--complete-gateway-class", help=COMPLETE_GATEWAY_CLASS_HELP
+    ),
 ):
     """Scan source or explicitly selected resolved inputs for trust boundaries."""
     try:
         label_keys = named_label_keys(aggregation_label_key or [])
+        complete_classes = named_gateway_classes(complete_gateway_class or [])
         resolved = terraform_plan is not None or rendered_kubernetes is not None
         if path is not None and resolved:
             raise ValueError("Choose source --path or explicit resolved inputs")
@@ -486,6 +503,7 @@ def scan(
                 ref=ref,
                 label_keys=label_keys,
                 provider=_provider(kubernetes_provider),
+                complete_classes=complete_classes,
             )
         else:
             graphs = []
@@ -498,6 +516,7 @@ def scan(
                         rendered_by=rendered_by.value,
                         aggregation_label_keys=label_keys,
                         provider=_provider(kubernetes_provider),
+                        complete_gateway_classes=complete_classes,
                     )
                 )
             if not graphs:
@@ -586,6 +605,9 @@ def pr_diff(
         help=KUBERNETES_PROVIDER_HELP,
         case_sensitive=False,
     ),
+    complete_gateway_class: Optional[List[str]] = typer.Option(
+        None, "--complete-gateway-class", help=COMPLETE_GATEWAY_CLASS_HELP
+    ),
 ):
     """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
     if not os.path.exists(repo):
@@ -598,8 +620,9 @@ def pr_diff(
         resolved_base, resolved_head = _detect_pr_refs(repo, base_ref, head_ref)
         label_keys = named_label_keys(aggregation_label_key or [])
         provider = _provider(kubernetes_provider)
-        base_graph = _scan_graph(repo, resolved_base, label_keys, provider)
-        head_graph = _scan_graph(repo, resolved_head, label_keys, provider)
+        complete = named_gateway_classes(complete_gateway_class or [])
+        base_graph = _scan_graph(repo, resolved_base, label_keys, provider, complete)
+        head_graph = _scan_graph(repo, resolved_head, label_keys, provider, complete)
 
         if keep_scan_outputs:
             base_out = Path(out) / "base"

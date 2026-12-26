@@ -7,6 +7,28 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `--complete-gateway-class NAME`, on `scan` and on `pr-diff`, says that
+  the scan holds every Gateway of a class
+  ([#54](https://github.com/will-bates11/BoundaryDiff/issues/54)). Merged
+  Gateways of Envoy Gateway behind a load balancer then have an exposure
+  when no Gateway of the class sets `spec.addresses` and each of them gives
+  the one Service the same exposure. Repeat the option for several classes.
+  The scan cannot check the statement: a Gateway of the class outside the
+  scanned input makes it false.
+
+### Changed
+
+- Compatibility with 0.25.0:
+  - Without the option nothing changes.
+  - With it, every Gateway manifest of a named class is read, also one that
+    serves no route. One with a malformed `spec.infrastructure`,
+    `spec.addresses`, or `metadata.annotations` fails the scan with an
+    error that names its manifest.
+  - Use the same option on both sides of a comparison. The exposure is part
+    of what identifies a relationship.
+
 ## 0.25.0 - 2026-12-26
 
 ### Added

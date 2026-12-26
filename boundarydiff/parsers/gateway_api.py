@@ -24,8 +24,9 @@ A reference that the scan cannot confirm, to a Gateway, a Service, or across
 namespaces without a ReferenceGrant, is still a call, with a gap.
 """
 
+import re
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import yaml
 
@@ -152,10 +153,13 @@ AWS_SCHEMES = {
 #     Gateway, as the API server stores it, is a strategic merge patch or a
 #     JSON merge patch of that of the class. mergeGateways on the EnvoyProxy
 #     of the class gives every Gateway of the class one Service, built from
-#     that EnvoyProxy alone. internal/gatewayapi/address.go and the
-#     translator give it the annotations of whichever Gateway is handled
-#     last, and its addresses, which become external IPs unless the Service
-#     is a ClusterIP.
+#     that EnvoyProxy alone. InitIRs of internal/gatewayapi/translator.go
+#     gives it the annotations of whichever Gateway of the class is
+#     handled last, one that was not accepted included, and
+#     internal/gatewayapi/address.go the addresses of the last accepted
+#     one, which become external IPs unless the Service is a ClusterIP. So
+#     any Gateway of the class can be the one that decides, and only a
+#     scan that is told it holds them all can evaluate each.
 #   Cilium, operator/pkg/model/ingestion/gateway_config.go and
 #     translation/gateway-api/translator.go: the service of the
 #     CiliumGatewayClassConfig that the GatewayClass names sets the type,
@@ -240,6 +244,40 @@ NGINX_OWN_KEYS = (
 )
 
 
+# The name of a GatewayClass, as the API server takes it: a DNS subdomain.
+CLASS_NAME = re.compile(
+    r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*"
+)
+MAX_CLASS_NAME = 253
+# What a Gateway gives a Service that it shares with the others of its class:
+# whether it has addresses, the annotations of its spec.infrastructure, and
+# its own annotations.
+ClassMember = tuple[bool, dict, dict]
+
+
+def named_gateway_classes(values: Iterable[Any]) -> frozenset[str]:
+    """Check the names of the classes whose Gateways a scan is told it holds
+    all of.
+
+    The names come from the command line. One that no GatewayClass can have
+    is rejected, because it would match nothing and the scan would look as
+    if it had been told of a class.
+    """
+    names = set()
+    for value in values:
+        if (
+            not isinstance(value, str)
+            or len(value) > MAX_CLASS_NAME
+            or not CLASS_NAME.fullmatch(value)
+        ):
+            raise ValueError(
+                f"Invalid Gateway class name {value!r}: expected the name of a "
+                "GatewayClass"
+            )
+        names.add(value)
+    return frozenset(names)
+
+
 def _mapping(value: Any) -> dict:
     """A part of a manifest that is a mapping. Null is an empty one."""
     if value is None:
@@ -247,6 +285,25 @@ def _mapping(value: Any) -> dict:
     if not isinstance(value, dict):
         raise TypeError("expected a mapping")
     return value
+
+
+def class_member(doc: dict, classes: frozenset[str]) -> tuple[str, ClassMember] | None:
+    """The class of a Gateway and what it gives a Service that it shares with
+    the others of the class, if the class is one of these.
+
+    A Gateway whose class is no name is of no class: the API server takes
+    no such Gateway.
+    """
+    spec = _mapping(doc.get("spec"))
+    class_name = spec.get("gatewayClassName")
+    if not isinstance(class_name, str) or class_name not in classes:
+        return None
+    infrastructure = _mapping(spec.get("infrastructure"))
+    return class_name, (
+        bool(_items(spec.get("addresses"))),
+        _mapping(infrastructure.get("annotations")),
+        _mapping(_mapping(doc.get("metadata")).get("annotations")),
+    )
 
 
 def _items(value: Any) -> list:
@@ -281,6 +338,11 @@ class GatewayResources:
     namespace_labels: dict[str, dict] = field(default_factory=dict)
     # The cloud provider of the cluster, if the scan is told.
     provider: str | None = None
+    # For each class whose Gateways the scan is told it holds all of, what
+    # each Gateway manifest of the class gives a Service that the Gateways
+    # of the class share. A Gateway that two manifests declare is in it
+    # twice, since either can be the one that is applied.
+    class_members: dict[str, list[ClassMember]] = field(default_factory=dict)
 
 
 @dataclass
@@ -546,6 +608,10 @@ def _settings(
 # annotations, and its load balancer class. A type that is left out is
 # LoadBalancer for every controller.
 Service = tuple[Any, dict, Any]
+# A Service that a Gateway may have, if the scan can say what it is, with the
+# annotations it was built from: those of the spec.infrastructure of a
+# Gateway, and those of that Gateway itself.
+Built = tuple[Service | None, dict, dict]
 
 
 def _or_default(service_type: Any) -> Any:
@@ -618,52 +684,66 @@ def _envoy_services(
     class_ref: Any,
     gateway_ref: Any,
     namespace: str,
+    class_name: str,
     annotations: dict,
+    own_annotations: dict,
     resources: GatewayResources,
-) -> list[Service | None]:
-    """The Service of a Gateway, as each release of Envoy Gateway that
-    differs builds it."""
+) -> list[Built]:
+    """Each Service that a Gateway of Envoy Gateway may have: one for each
+    release that builds it differently and, where the Gateways of the class
+    share one, one for each Gateway that it may take its annotations from."""
+
+    def of_this(*services: Service | None) -> list[Built]:
+        return [(service, annotations, own_annotations) for service in services]
+
     of_class = of_gateway = None
     if class_ref is not None:
         of_class = _settings(
             class_ref, ENVOY_PROXY, _mapping(class_ref).get("namespace"), resources
         )
         if of_class is None:
-            return [None]
+            return of_this(None)
     merged = None if of_class is None else of_class["merged"]
     if merged is True:
         # The parameters of a merged Gateway are not read.
         built = _envoy_built(of_class["service"], annotations)
-        if built is not None and built[0] != "ClusterIP":
-            # The one Service takes its annotations, and its addresses as
-            # external IPs, from a Gateway that need not be in the scan. Its
-            # type is that of the class alone, and the address of a
-            # ClusterIP Service stays inside the cluster.
-            return [None]
-        return [built]
+        if built is None or built[0] == "ClusterIP":
+            # The type of the one Service is that of the class alone, and
+            # the address of a ClusterIP Service stays inside the cluster.
+            return of_this(built)
+        # The one Service takes its annotations, and its addresses as
+        # external IPs, from whichever Gateway of the class is handled
+        # last. Only a scan that is told it holds them all knows them.
+        members = resources.class_members.get(class_name, [])
+        if not members or any(addressed for addressed, _, _ in members):
+            return of_this(None)
+        return [
+            (_envoy_built(of_class["service"], of_spec), of_spec, of_itself)
+            for _, of_spec, of_itself in members
+        ]
     if merged is not None and merged is not False:
-        return [None]
+        return of_this(None)
     if gateway_ref is None:
-        return [_envoy_built(of_class and of_class["service"], annotations)]
+        return of_this(_envoy_built(of_class and of_class["service"], annotations))
     # The reference of a Gateway has no namespace: it is to its own.
     of_gateway = _settings(gateway_ref, ENVOY_PROXY, namespace, resources)
     if of_gateway is None or not (
         of_gateway["merged"] is None or of_gateway["merged"] is False
     ):
-        return [None]
+        return of_this(None)
     alone = _envoy_built(of_gateway["service"], annotations)
     if (
         of_gateway["merge"] in (None, "Replace")
         or of_class is None
         or of_class["service"] is None
     ):
-        return [alone]
+        return of_this(alone)
     if of_gateway["merge"] not in ENVOY_MERGES:
-        return [None]
+        return of_this(None)
     # A release that knows the mergeType merges the two, and an earlier one
     # takes that of the Gateway alone.
     both = _envoy_merged(of_class["service"], of_gateway["service"])
-    return [alone, None if both is None else _envoy_built(both, annotations)]
+    return of_this(alone, None if both is None else _envoy_built(both, annotations))
 
 
 def _cilium_service(
@@ -1009,9 +1089,19 @@ def _controller_exposure(
     gateway_ref = infrastructure.get("parametersRef")
     if _items(gateway_spec.get("addresses")):
         return None
-    if controller == ISTIO_CONTROLLER:
-        services = [
-            _istio_service(
+    if controller == ENVOY_CONTROLLER:
+        built = _envoy_services(
+            class_ref,
+            gateway_ref,
+            namespace,
+            class_name,
+            annotations,
+            own_annotations,
+            resources,
+        )
+    else:
+        if controller == ISTIO_CONTROLLER:
+            service = _istio_service(
                 class_ref,
                 gateway_ref,
                 namespace,
@@ -1020,28 +1110,25 @@ def _controller_exposure(
                 annotations,
                 resources,
             )
-        ]
-    elif controller == ENVOY_CONTROLLER:
-        services = _envoy_services(
-            class_ref, gateway_ref, namespace, annotations, resources
-        )
-    elif controller == CILIUM_CONTROLLER:
-        services = [_cilium_service(class_ref, gateway_ref, annotations, resources)]
-    else:
-        services = [
-            _nginx_service(class_ref, gateway_ref, namespace, annotations, resources)
-        ]
+        elif controller == CILIUM_CONTROLLER:
+            service = _cilium_service(class_ref, gateway_ref, annotations, resources)
+        else:
+            service = _nginx_service(
+                class_ref, gateway_ref, namespace, annotations, resources
+            )
+        built = [(service, annotations, own_annotations)]
     exposures = [
         _built_exposure(
             service,
             SERVICE_CONTROLLERS[controller],
-            annotations,
-            own_annotations,
+            of_spec,
+            of_itself,
             resources.provider,
         )
-        for service in services
+        for service, of_spec, of_itself in built
     ]
-    # Releases that build different Services have to agree on the exposure.
+    # Releases that build different Services, and Gateways that give one
+    # Service different annotations, have to agree on the exposure.
     if any(exposure != exposures[0] for exposure in exposures):
         return None
     return exposures[0]
