@@ -1,6 +1,8 @@
 import os
 import re
 import stat
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Iterable, Iterator, Tuple
 
@@ -119,13 +121,16 @@ def source_files(
             yield relative, _read_regular(path, relative)
 
 
-def source_names(
+def source_readers(
     root: str, endings: Tuple[str, ...], exclusions: PathExclusions = NO_EXCLUSIONS
-) -> Iterator[str]:
-    """Relative paths of files whose names end as given, without reading them."""
+) -> Iterator[Tuple[str, Callable[[], str]]]:
+    """Relative paths of files whose names end as given, each with a function
+    that reads it as source_files would. Nothing is opened until then, so the
+    caller can leave a file unread. A name that is only an ending is not such
+    a file."""
     for path, relative in _scan_paths(root, exclusions):
-        if path.name.endswith(endings):
-            yield relative
+        if path.name.endswith(endings) and path.name not in endings:
+            yield relative, partial(_read_regular, path, relative)
 
 
 def excluded_paths(

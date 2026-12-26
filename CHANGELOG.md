@@ -7,6 +7,27 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A source scan reads OpenTofu files (`.tofu`) and the JSON configuration
+  syntax (`.tf.json`, `.tofu.json`) as it reads `.tf` files. The files of one
+  directory are one module in any mix of the four. See
+  [Terraform and OpenTofu files](README.md#terraform-and-opentofu-files)
+  ([#24](https://github.com/will-bates11/BoundaryDiff/issues/24)).
+- The coverage gap `terraform.file_shadowed`. OpenTofu loads `main.tofu` in
+  place of `main.tf`, and Terraform loads no `.tofu` file, so a scan evaluates
+  `main.tofu`, leaves `main.tf` unopened, and records it as a gap until one of
+  the pair is removed or excluded.
+
+### Changed
+
+- `terraform.file_format_unsupported` now means a `.tf.json` or `.tofu.json`
+  file that is JSON and not a configuration, or that gives one property
+  twice. It no longer marks every file of these formats.
+- A `.tofu`, `.tf.json`, or `.tofu.json` file that cannot be read or parsed
+  now stops the scan, as a `.tf` file does. Such a file used to be listed
+  without being opened. Leave it out with `--exclude`.
+
 ## 0.34.0 - 2026-12-26
 
 ### Added

@@ -315,7 +315,8 @@ Terraform input, `scan` for the two together.
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean. |
 | `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source. |
-| `terraform.file_format_unsupported` | The scan path holds Terraform JSON or OpenTofu files, which are not read. |
+| `terraform.file_format_unsupported` | A `.tf.json` or `.tofu.json` file is JSON and not a configuration in the JSON syntax, or gives one property twice. It is not read. |
+| `terraform.file_shadowed` | A `.tf` or `.tf.json` file stands beside the `.tofu` or `.tofu.json` file of the same name, which OpenTofu loads in its place. It is not read. |
 | `terraform.iam_attachment_unresolved` | The role or the policy of an IAM attachment does not resolve. |
 | `terraform.iam_inline_role_unresolved` | The role of an inline policy does not resolve. |
 | `terraform.iam_policy_unresolved` | An IAM policy document cannot be evaluated from the source. |

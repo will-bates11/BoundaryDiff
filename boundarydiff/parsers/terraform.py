@@ -28,8 +28,7 @@ from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
     PathExclusions,
-    source_files,
-    source_names,
+    source_readers,
 )
 from boundarydiff.parsers.terraform_datastores import (
     DATASTORE_TYPES,
@@ -38,6 +37,7 @@ from boundarydiff.parsers.terraform_datastores import (
     membership_edge,
     public_access_edge,
 )
+from boundarydiff.parsers.terraform_json import NotConfiguration, load_configuration
 from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
 
 HCL_OPTIONS = SerializationOptions(
@@ -181,7 +181,13 @@ def _parse_hcl_object(expression: str) -> Any:
 
 
 LOAD_BALANCER_TYPES = ("aws_lb", "aws_alb")
-UNREAD_FORMATS = (".tf.json", ".tofu", ".tofu.json")
+# The endings of configuration files. A .tofu file is read as a .tf file, and
+# the two JSON endings are the same configuration in the JSON syntax.
+JSON_ENDINGS = (".tf.json", ".tofu.json")
+SOURCE_ENDINGS = (".tf", ".tofu", *JSON_ENDINGS)
+# OpenTofu loads a file of the first ending in place of the file of the same
+# name with the second.
+REPLACED_ENDINGS = ((".tofu", ".tf"), (".tofu.json", ".tf.json"))
 
 
 def load_balancer_scheme(internal: Any, kind: Any) -> str:
@@ -1037,40 +1043,82 @@ def _parse_module(
     return list(nodes_by_id.values()), deduped_edges, gaps, declarations, unmodeled
 
 
+def replacing_file(file_path: str, present: Any) -> str:
+    """The file that OpenTofu loads in place of this one, or "".
+
+    Terraform does not load a .tofu file at all, so which of the two holds
+    the configuration depends on the tool, which a scan does not know.
+    """
+    for kept, replaced in REPLACED_ENDINGS:
+        if file_path.endswith(replaced):
+            twin = file_path.removesuffix(replaced) + kept
+            if twin in present:
+                return twin
+    return ""
+
+
+def _configuration(file_path: str, source: str) -> dict:
+    """The blocks of one configuration file, whatever its syntax."""
+    try:
+        if file_path.endswith(JSON_ENDINGS):
+            return load_configuration(source)
+        return hcl2.loads(source, serialization_options=HCL_OPTIONS)
+    except NotConfiguration:
+        raise
+    except Exception as exc:
+        line = getattr(exc, "line", None) or getattr(exc, "lineno", None)
+        location = f":{line}" if isinstance(line, int) and line > 0 else ""
+        raise ValueError(
+            f"{file_path}{location}: cannot parse Terraform input"
+        ) from exc
+
+
 def parse_terraform_files(
     path: str, exclusions: PathExclusions = NO_EXCLUSIONS
 ) -> BoundaryGraph:
     inputs: set[str] = set()
     modules: Dict[str, list[tuple[str, dict]]] = {}
-    for file_path, source in source_files(path, (".tf",), exclusions):
-        inputs.add(file_path)
+    gaps: list[CoverageGap] = []
+    readers = dict(source_readers(path, SOURCE_ENDINGS, exclusions))
+    for file_path, read in readers.items():
+        replacement = replacing_file(file_path, readers)
+        if replacement:
+            # Reading both would declare everything twice, and reading only
+            # the one OpenTofu loads leaves this one unseen where Terraform
+            # applies the directory. It is not opened, and the gap stands
+            # until the file is removed or excluded.
+            gaps.append(
+                CoverageGap(
+                    "terraform.file_shadowed",
+                    file_path,
+                    file_path,
+                    f"OpenTofu loads {posixpath.basename(replacement)} in "
+                    "place of this file, so it is not read",
+                )
+            )
+            continue
         try:
-            content = hcl2.loads(source, serialization_options=HCL_OPTIONS)
-        except Exception as exc:
-            line = getattr(exc, "line", None)
-            location = f":{line}" if isinstance(line, int) and line > 0 else ""
-            raise ValueError(
-                f"{file_path}{location}: cannot parse Terraform input"
-            ) from exc
+            content = _configuration(file_path, read())
+        except NotConfiguration as exc:
+            gaps.append(
+                CoverageGap(
+                    "terraform.file_format_unsupported",
+                    file_path,
+                    file_path,
+                    f"File is not a configuration in the JSON syntax ({exc}) "
+                    "and is not read",
+                )
+            )
+            continue
+        inputs.add(file_path)
         modules.setdefault(posixpath.dirname(file_path), []).append(
             (file_path, content)
         )
 
     nodes_by_id: Dict[str, Node] = {}
     edges: Dict[tuple, Edge] = {}
-    gaps: list[CoverageGap] = []
     declared: Dict[str, list[tuple[str, str]]] = {}
     unmodeled = 0
-    # Listed by name only. Their content is never read.
-    for file_path in source_names(path, UNREAD_FORMATS, exclusions):
-        gaps.append(
-            CoverageGap(
-                "terraform.file_format_unsupported",
-                file_path,
-                file_path,
-                "Terraform JSON and OpenTofu files are not read",
-            )
-        )
     for scope in sorted(modules):
         nodes, module_edges, module_gaps, declarations, count = _parse_module(
             modules[scope], scope

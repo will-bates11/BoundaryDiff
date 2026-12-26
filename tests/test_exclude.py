@@ -258,8 +258,8 @@ def test_only_files_the_scan_would_read_are_recorded_one_by_one(tmp_path):
     assert "5 paths excluded" in result.output
 
 
-def test_format_that_is_not_read_is_a_gap_unless_excluded(tmp_path):
-    root = _tree(tmp_path / "repo", {"svc.yaml": SERVICE, "infra/main.tf.json": "{}\n"})
+def test_file_that_is_no_configuration_is_a_gap_unless_excluded(tmp_path):
+    root = _tree(tmp_path / "repo", {"svc.yaml": SERVICE, "infra/main.tf.json": "[]\n"})
     out = tmp_path / "out"
     assert _scan(root, out).exit_code == 0
     assert [gap["code"] for gap in _coverage(out)["gaps"]] == [

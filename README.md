@@ -34,7 +34,8 @@ rules may change before 1.0.
     them, typed as datastores
   - The `boundarydiff/datastore` annotation, which declares a workload or a
     Service a datastore or not one
-- Terraform (`.tf`)
+- Terraform and OpenTofu (`.tf`, `.tofu`, and the JSON syntax in `.tf.json` and
+  `.tofu.json`)
   - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
   - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
     `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`
@@ -789,8 +790,9 @@ is [excluded](#excluding-paths), and submodule contents are not scanned.
 
 ### Excluding paths
 
-A source scan reads every `.yaml`, `.yml`, and `.tf` file below `--path` and
-stops at the first one it cannot parse. Most repositories hold files that a
+A source scan reads every `.yaml` and `.yml` file and every
+[Terraform or OpenTofu file](#terraform-and-opentofu-files) below `--path`,
+and stops at the first one it cannot parse. Most repositories hold files that a
 scan cannot read as manifests: Helm templates, CloudFormation templates with
 tags such as `!Ref`, vendored trees, and links. Name those paths with
 `--exclude`, on `scan` and on `pr-diff`, once for each path:
@@ -826,8 +828,8 @@ The scan records what it left out:
 - The summary counts them, as in
   `complete (4 inputs, 0 gaps, 2 paths excluded)`, and `diff.md` names them.
 - A directory is listed once, with a trailing `/`. A file is listed if the
-  scan would have read it: a `.yaml`, `.yml`, or `.tf` file, or a Terraform
-  file in a [format that is not read](#terraform-resource-types). A link is
+  scan would have read it: a `.yaml` or `.yml` file, or a
+  [Terraform or OpenTofu file](#terraform-and-opentofu-files). A link is
   listed by its name. A pattern that matches nothing lists nothing.
 
 An exclusion is not a coverage gap. The scan stays complete, and
@@ -1906,6 +1908,54 @@ traffic that a NetworkPolicy would drop. The scan does not evaluate them:
   the internet is not a public ingress relationship. The coverage gap is what
   shows that the scan cannot rule it out.
 
+### Terraform and OpenTofu files
+
+A source scan reads four kinds of configuration file. The files of one
+directory are one module, whichever of them they are:
+
+| Ending | Holds |
+| --- | --- |
+| `.tf` | The Terraform language. |
+| `.tofu` | The same language, in a file that only OpenTofu loads. |
+| `.tf.json` | The same blocks in the JSON syntax. |
+| `.tofu.json` | The JSON syntax, in a file that only OpenTofu loads. |
+
+In the JSON syntax a block type is a property and each label of a block is
+one more level of object:
+`{"resource": {"aws_security_group": {"web": {"name": "web"}}}}`. Any level
+can be an array of such objects, a nested block can be one object or an array
+of them, and a reference is a template string, as in
+`"${aws_iam_role.app.arn}"`. A `"//"` property at the top level of the file
+or in the body of a block is a comment and is ignored. Between the labels of
+a block it is a label like any other.
+
+A `.tf.json` or `.tofu.json` file that is not JSON stops the scan, as a `.tf`
+file that cannot be parsed does. A file that is JSON and not a configuration
+is not read and is a coverage gap, `terraform.file_format_unsupported`: its
+top level or one of its blocks is not an object (`null` included), or one of
+its objects gives a property twice. Terraform reads both values of such a
+property and a JSON reader keeps only the last, so reading on could hide a
+resource.
+
+When a directory holds both `main.tf` and `main.tofu`, OpenTofu loads
+`main.tofu` and ignores `main.tf`, and Terraform loads `main.tf` and no
+`.tofu` file at all. The same goes for `main.tf.json` beside
+`main.tofu.json`. A scan cannot tell which tool applies the directory. It
+evaluates the file that OpenTofu loads, does not open the other, and records
+the other as a coverage gap, `terraform.file_shadowed`. Without the gap, a
+change could add `main.tofu` beside a `main.tf` that Terraform applies, and
+the scan would no longer see what `main.tf` declares. Settle it by removing
+one file of the pair or by naming it with `--exclude`:
+
+```bash
+# A directory that OpenTofu applies
+boundarydiff scan --path . --out out --exclude main.tf
+# A repository that Terraform applies
+boundarydiff scan --path . --out out --exclude '**/*.tofu' --exclude '**/*.tofu.json'
+```
+
+A `.tofu` file without such a pair is read in any case.
+
 ### Terraform references
 
 In source mode a reference to a security group, role, policy, or instance
@@ -1986,9 +2036,6 @@ The lists are in `boundarydiff/parsers/terraform_types.py`. They are a judgment
 about which types matter: a relevant type that is missing from them is counted
 without a gap, so complete coverage means that no listed type was skipped, not
 that every resource was evaluated.
-
-Terraform JSON and OpenTofu files (`.tf.json`, `.tofu`, `.tofu.json`) are not
-read. Each one is a coverage gap, `terraform.file_format_unsupported`.
 
 The rule checks both sides and permits explicitly empty scans. Use trusted base
 and head snapshots when gating changes. A snapshot pair makes it possible to
@@ -2132,8 +2179,6 @@ Detection:
 
 Coverage and identity:
 
-- Terraform JSON and OpenTofu files are reported as a coverage gap and are not
-  read ([#24](https://github.com/will-bates11/BoundaryDiff/issues/24)).
 - A Terraform role or policy reference through a variable, local, module
   output, or data source is not resolved. It is a coverage gap, so code that
   wires IAM through modules cannot reach complete coverage in source mode

@@ -439,14 +439,16 @@ def test_kubernetes_and_terraform_coverage_are_merged_with_the_count(tmp_path):
     )
 
 
-@pytest.mark.parametrize("name", ["main.tf.json", "main.tofu", "net/extra.tofu.json"])
-def test_terraform_file_in_an_unread_format_is_a_coverage_gap(tmp_path, name):
-    graph = parse_terraform_files(str(_write(tmp_path, {name: "{}\n"})))
+@pytest.mark.parametrize(
+    "name,source",
+    [("main.tf.json", "{}\n"), ("main.tofu", "\n"), ("net/extra.tofu.json", "{}\n")],
+)
+def test_terraform_file_of_every_format_is_an_input(tmp_path, name, source):
+    graph = parse_terraform_files(str(_write(tmp_path, {name: source})))
 
-    assert _gaps(graph, "terraform.file_format_unsupported") == [(name, name)]
-    assert graph.coverage.status == "incomplete"
-    # The file was not evaluated, so it is not an input.
-    assert graph.coverage.inputs == ()
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.status == "complete"
+    assert graph.coverage.inputs == (name,)
 
 
 @pytest.mark.parametrize("name", ["package.json", "terraform.tfvars", "notes.tofu.md"])
@@ -457,16 +459,15 @@ def test_unrelated_file_is_not_a_coverage_gap(tmp_path, name):
     assert graph.coverage.status == "empty"
 
 
-def test_unread_format_content_is_never_read(tmp_path):
-    # An unreadable or oversized file in a format that is not parsed must not
-    # fail the scan.
-    (tmp_path / "main.tf.json").write_bytes(b"\xff\xfe not utf-8")
-
-    graph = parse_terraform_files(str(tmp_path))
+def test_json_file_that_is_no_configuration_is_a_gap_and_no_input(tmp_path):
+    graph = parse_terraform_files(str(_write(tmp_path, {"main.tf.json": "[]\n"})))
 
     assert _gaps(graph, "terraform.file_format_unsupported") == [
         ("main.tf.json", "main.tf.json")
     ]
+    assert graph.coverage.status == "incomplete"
+    # The file was not evaluated, so it is not an input.
+    assert graph.coverage.inputs == ()
 
 
 def _plan(tmp_path, resources):

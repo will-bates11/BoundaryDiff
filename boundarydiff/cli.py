@@ -26,7 +26,7 @@ from boundarydiff.parsers.source import (
     PathExclusions,
     excluded_paths,
 )
-from boundarydiff.parsers.terraform import UNREAD_FORMATS, parse_terraform_files
+from boundarydiff.parsers.terraform import SOURCE_ENDINGS, parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 from boundarydiff.policy.opa import check_policy_opa
 from boundarydiff.policy.policy import check_policy
@@ -174,7 +174,7 @@ KUBERNETES_ENVIRONMENT_HELP = (
 
 # The names of the files that a source scan reads or reports. An excluded
 # file is recorded only if it is one of them.
-SCANNED_ENDINGS = (".yaml", ".yml", ".tf", *UNREAD_FORMATS)
+SCANNED_ENDINGS = (".yaml", ".yml", *SOURCE_ENDINGS)
 
 
 def _provider(provider: Optional[KubernetesProvider]) -> Optional[str]:
