@@ -1,0 +1,16 @@
+# The workflows name each action by commit, so nothing moves under them. This
+# keeps those commits current: Dependabot proposes the next release of an
+# action as a change of the commit and of the version comment beside it.
+version: 2
+updates:
+  # The workflow of this repository. For the root, .github/workflows is read.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # The example workflows that users copy. For any other directory, the YAML
+  # files in it are read as workflows.
+  - package-ecosystem: github-actions
+    directory: /examples/ci
+    schedule:
+      interval: weekly

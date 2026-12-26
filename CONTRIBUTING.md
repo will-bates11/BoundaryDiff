@@ -48,6 +48,11 @@ needs Docker and Git on a Linux host:
 make verify-image
 ```
 
+Workflows name each action by a full commit SHA with the release as a comment,
+and Dependabot proposes newer releases. Dependabot does not move the pins of
+`pytest`, `ruff`, and `black` in `pyproject.toml`: change them by hand, together
+with the matching `rev` in `.pre-commit-config.yaml`. The test suite checks both.
+
 The `make` targets and the scripts under `scripts/` need GNU Make and a POSIX
 shell. On Windows, run them in WSL or a Linux container. `python -m pytest tests/`
 runs directly on Windows.
