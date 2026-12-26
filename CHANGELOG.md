@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.21.0 - 2026-12-25
+
 ### Added
 
 - `TLSRoute`, `TCPRoute`, and `UDPRoute` are read like an `HTTPRoute`
