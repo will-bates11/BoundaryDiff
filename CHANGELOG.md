@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.20.0 - 2026-12-25
+
 ### Added
 
 - A GKE Gateway class establishes the exposure of the routes of its Gateway
