@@ -7,6 +7,49 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The resources that configure the Service of a Gateway are read
+  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)), so a
+  Gateway that uses one no longer has `unknown` exposure for that reason:
+  - Envoy Gateway: the `EnvoyProxy` that the `GatewayClass` or the Gateway
+    names, for the type, annotations, and load balancer class of
+    `envoyService`.
+  - Cilium: the `CiliumGatewayClassConfig` that the `GatewayClass` names,
+    for the type and load balancer class of `service`.
+  - Istio: the `service` patch of the `ConfigMap` that the Gateway names,
+    and of the class defaults in `istio-system`, for the type, annotations,
+    and load balancer class.
+  - NGINX Gateway Fabric is a controller the scan knows. Its `GatewayClass`
+    must name an `NginxProxy` of `gateway.nginx.org/v1alpha2`, which shows
+    a release that creates a Service for each Gateway.
+- A Gateway whose Service is of type `ClusterIP` is `private`, with or
+  without `--kubernetes-provider`. That is said by an `EnvoyProxy`, an
+  `NginxProxy`, an Istio patch, or the Istio
+  `networking.istio.io/service-type` annotation.
+- What is still not evaluated keeps the exposure `unknown`: a patch of the
+  Service beyond those fields, merged Gateways, a `NodePort` Service,
+  `spec.addresses`, and a resource that is absent from the scan or declared
+  differently
+  ([#52](https://github.com/will-bates11/BoundaryDiff/issues/52)).
+
+### Changed
+
+- Compatibility with 0.22.0:
+  - A Gateway of Istio, Envoy Gateway, or Cilium with parameters, with Istio
+    class defaults, or with the Istio service type `ClusterIP` moves from
+    `unknown` to `public` or `private` when the rules cover it, and so does
+    a Gateway of NGINX Gateway Fabric. The exposure is part of what
+    identifies a relationship, so compare snapshots written by one version.
+  - An `EnvoyProxy`, a `CiliumGatewayClassConfig`, and an `NginxProxy` of
+    their own API groups are scan inputs. One whose fields have the wrong
+    shape fails the scan with an error that names its manifest, and one
+    declared more than once is a `k8s.node_id_collision` gap.
+  - A `ConfigMap` that a Gateway names in
+    `spec.infrastructure.parametersRef` is a scan input.
+  - The scan takes Istio 1.26, Envoy Gateway 1.1, and NGINX Gateway Fabric
+    2.0, or later, where it reads these resources.
+
 ## 0.22.0 - 2026-12-25
 
 ### Added

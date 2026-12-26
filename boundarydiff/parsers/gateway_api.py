@@ -27,6 +27,8 @@ namespaces without a ReferenceGrant, is still a call, with a gap.
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+import yaml
+
 from boundarydiff.model.boundary import (
     Edge,
     EdgeType,
@@ -36,6 +38,7 @@ from boundarydiff.model.boundary import (
     NetworkRule,
 )
 from boundarydiff.model.coverage import CoverageGap
+from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import NAMESPACE_NAME_LABEL
 from boundarydiff.parsers.network_policy import _matches as selector_matches
 from boundarydiff.parsers.service_exposure import PROVIDERS
@@ -124,39 +127,75 @@ AWS_SCHEMES = {
     "internal": ExposureState.PRIVATE,
     "internet-facing": ExposureState.PUBLIC,
 }
-# Controllers that run in the cluster and create a Service of type
-# LoadBalancer for each Gateway, with the annotations of
-# spec.infrastructure.annotations on it. The cloud provider then creates the
-# load balancer that those annotations ask for, as it does for a Service in
-# the scan. Read from the source of each controller:
-#   Istio, pilot/pkg/config/kube/gatewaycommon: the default Service type of
-#     the class is LoadBalancer, the networking.istio.io/service-type
-#     annotation of the Gateway overrides it, an address makes the Gateway
-#     use a Service made by hand or a fixed IP, and a ConfigMap, named by
-#     spec.infrastructure.parametersRef or labeled as the defaults of the
-#     class, patches the Service.
-#   Envoy Gateway, internal/gatewayapi and internal/infrastructure: the
-#     Service type defaults to LoadBalancer, an EnvoyProxy named by the
-#     parametersRef of the GatewayClass or the Gateway configures the
-#     Service, and addresses become its external IPs.
-#   Cilium, operator/pkg/model: the Service type defaults to LoadBalancer,
-#     and a CiliumGatewayClassConfig named by the GatewayClass changes it.
-# Each also has settings of its installation that no manifest of a Gateway
-# shows, such as the host network mode of Cilium. The scan takes the
-# controller to run with the defaults of its installation, so private is
-# established only by an annotation that the Gateway itself carries.
-# NGINX Gateway Fabric is left out: its Helm chart always gives the
-# GatewayClass an NginxProxy that configures the Service, and before
-# version 2.0 one Service made by the chart served every Gateway.
+# Controllers that run in the cluster and create a Service for each Gateway,
+# of type LoadBalancer unless something says otherwise, with the annotations
+# of spec.infrastructure.annotations on it. The cloud provider then creates
+# the load balancer that those annotations ask for, as it does for a Service
+# in the scan. Read from the source of each controller:
+#   Istio, pilot/pkg/config/kube/gatewaycommon/deploymentcontroller.go: the
+#     networking.istio.io/service-type annotation of the Gateway sets the
+#     type. The service key of a ConfigMap is a strategic merge patch of the
+#     Service: first that of the ConfigMap in the root namespace with the
+#     defaults-for-class label, then that of the ConfigMap that
+#     spec.infrastructure.parametersRef names in the namespace of the
+#     Gateway. A ConfigMap that is named and absent stops the deployment.
+#   Envoy Gateway, internal/gatewayapi/contexts.go and
+#     internal/infrastructure/kubernetes/proxy/resource_provider.go: the
+#     envoyService of an EnvoyProxy sets the type, the load balancer class,
+#     annotations that are copied over those of the Gateway, and a patch.
+#     The EnvoyProxy is named by the parametersRef of the GatewayClass or of
+#     the Gateway. Up to version 1.6 that of the Gateway replaces that of
+#     the class, and later versions merge the two. mergeGateways gives every
+#     Gateway of the class one Service.
+#   Cilium, operator/pkg/model/ingestion/gateway_config.go and
+#     translation/gateway-api/translator.go: the service of the
+#     CiliumGatewayClassConfig that the GatewayClass names sets the type,
+#     LoadBalancer or NodePort, and the load balancer class.
+#   NGINX Gateway Fabric, internal/controller/provisioner/objects.go and
+#     state/graph/nginxproxy.go: kubernetes.service of an NginxProxy sets
+#     the type, the load balancer class, and patches. The NginxProxy of the
+#     Gateway is merged field by field over that of the GatewayClass, and a
+#     service that leaves its type out is a LoadBalancer, which the API
+#     server writes into the resource. Before version 2.0 one Service made
+#     by the chart served every Gateway. Version 2.0 moved NginxProxy to
+#     v1alpha2, so that version in the scan is what says a Gateway has a
+#     Service of its own.
+# For each, an address on the Gateway becomes an external IP, a fixed IP, or
+# a Service made by hand. Each also has settings of its installation that no
+# manifest shows, such as the host network mode of Cilium. The scan takes
+# the controller to run with the defaults of its installation.
 ISTIO_CONTROLLER = "istio.io/gateway-controller"
+ENVOY_CONTROLLER = "gateway.envoyproxy.io/gatewayclass-controller"
+CILIUM_CONTROLLER = "io.cilium/gateway-controller"
+NGINX_CONTROLLER = "gateway.nginx.org/nginx-gateway-controller"
 SERVICE_CONTROLLERS = {
     ISTIO_CONTROLLER: "Istio",
-    "gateway.envoyproxy.io/gatewayclass-controller": "Envoy Gateway",
-    "io.cilium/gateway-controller": "Cilium",
+    ENVOY_CONTROLLER: "Envoy Gateway",
+    CILIUM_CONTROLLER: "Cilium",
+    NGINX_CONTROLLER: "NGINX Gateway Fabric",
 }
+ENVOY_PROXY = "EnvoyProxy"
+CILIUM_CONFIG = "CiliumGatewayClassConfig"
+NGINX_PROXY = "NginxProxy"
+# The kinds that configure the Service of a Gateway, with their API groups.
+SERVICE_SETTINGS = {
+    ENVOY_PROXY: "gateway.envoyproxy.io",
+    CILIUM_CONFIG: "cilium.io",
+    NGINX_PROXY: "gateway.nginx.org",
+}
+NGINX_VERSION = "gateway.nginx.org/v1alpha2"
+CONFIG_MAP = "ConfigMap"
 ISTIO_SERVICE_TYPE = "networking.istio.io/service-type"
-# The label of the ConfigMap that holds the defaults of an Istio class.
+# The label of the ConfigMap that holds the defaults of an Istio class, and
+# the namespace Istio reads it in unless its installation renames it.
 ISTIO_CLASS_DEFAULTS = "gateway.istio.io/defaults-for-class"
+ISTIO_ROOT_NAMESPACE = "istio-system"
+# The parts of an Istio Service patch that do not decide where the Service
+# is reached from. Any other part that is not read establishes nothing.
+PATCH_PARTS = {
+    "metadata": {"annotations", "labels"},
+    "spec": {"loadBalancerClass", "ports", "type"},
+}
 
 
 def _mapping(value: Any) -> dict:
@@ -190,8 +229,12 @@ class GatewayResources:
     # LoadBalancerConfiguration manifest of a (namespace, name).
     classes: dict[Any, list[dict]] = field(default_factory=dict)
     configurations: dict[tuple[str, Any], list[dict]] = field(default_factory=dict)
-    # The Istio classes whose defaults a ConfigMap of the scan sets.
-    class_defaults: set[str] = field(default_factory=set)
+    # What each resource that configures the Service of a Gateway says, by
+    # kind, namespace, and name. Each manifest of a resource adds one.
+    settings: dict[tuple[str, str, str], list[dict]] = field(default_factory=dict)
+    # The ConfigMaps, by namespace and name, that hold the defaults of an
+    # Istio class.
+    class_defaults: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
     # The labels of the Namespace manifests by name.
     namespace_labels: dict[str, dict] = field(default_factory=dict)
     # The cloud provider of the cluster, if the scan is told.
@@ -361,36 +404,336 @@ def _aws_exposure(
     return Exposure(state, f"AWS Load Balancer Controller scheme {scheme}")
 
 
+def service_settings(kind: str, doc: dict) -> dict:
+    """What a resource says about the Service of a Gateway.
+
+    Read where the manifest is known, so that a wrong shape names it.
+    """
+    spec = _mapping(doc.get("spec"))
+    if kind == ENVOY_PROXY:
+        provider = spec.get("provider")
+        settings: dict = {"merged": spec.get("mergeGateways"), "service": None}
+        if provider is not None:
+            provider = _mapping(provider)
+            service = _mapping(_mapping(provider.get("kubernetes")).get("envoyService"))
+            settings["service"] = {
+                "provider": provider.get("type"),
+                "type": service.get("type"),
+                "annotations": _mapping(service.get("annotations")),
+                "class": service.get("loadBalancerClass"),
+                "patched": service.get("patch") is not None,
+            }
+        return settings
+    if kind == CILIUM_CONFIG:
+        service = _mapping(spec.get("service"))
+        return {"type": service.get("type"), "class": service.get("loadBalancerClass")}
+    service = _mapping(spec.get("kubernetes")).get("service")
+    return {
+        "version": doc.get("apiVersion"),
+        "set": service is not None,
+        "type": _mapping(service).get("type"),
+        "class": _mapping(service).get("loadBalancerClass"),
+        "patched": bool(_items(_mapping(service).get("patches"))),
+    }
+
+
+def config_map_settings(doc: dict) -> dict:
+    """The Service patch of a ConfigMap, where it has one.
+
+    The shape of a ConfigMap is not judged. A patch that cannot be read is
+    kept as None and establishes nothing where the ConfigMap is used.
+    """
+    data = doc.get("data")
+    if data is None or data == {}:
+        return {}
+    if not isinstance(data, dict):
+        return {"patch": None}
+    return {"patch": data["service"]} if "service" in data else {}
+
+
+def gateway_config_map(gateway: dict, namespace: str) -> tuple[str, str, str] | None:
+    """The ConfigMap that a Gateway names as its parameters, as it is held."""
+    spec = gateway.get("spec")
+    infrastructure = spec.get("infrastructure") if isinstance(spec, dict) else None
+    if not isinstance(infrastructure, dict):
+        return None
+    return _config_map(infrastructure.get("parametersRef"), namespace)
+
+
+def _config_map(ref: Any, namespace: str) -> tuple[str, str, str] | None:
+    if (
+        not isinstance(ref, dict)
+        or ref.get("group") != ""
+        or ref.get("kind") != CONFIG_MAP
+        or not isinstance(ref.get("name"), str)
+    ):
+        return None
+    return (CONFIG_MAP, namespace, ref["name"])
+
+
+def _settings(
+    ref: Any, kind: str, namespace: Any, resources: GatewayResources
+) -> dict | None:
+    """The resource of a kind that a parametersRef names.
+
+    None when the reference is to something else, or when the resource is
+    not in the scan or its manifests differ.
+    """
+    ref = _mapping(ref)
+    name = ref.get("name")
+    if (
+        ref.get("group") != SERVICE_SETTINGS[kind]
+        or ref.get("kind") != kind
+        or not isinstance(name, str)
+        or not isinstance(namespace, str)
+    ):
+        return None
+    return _agreed(resources.settings.get((kind, namespace, name)))
+
+
+# The Service of a Gateway as far as it decides exposure: its type, its
+# annotations, and its load balancer class. A type that is left out is
+# LoadBalancer for every controller.
+Service = tuple[Any, dict, Any]
+
+
+def _or_default(service_type: Any) -> Any:
+    return "LoadBalancer" if service_type is None else service_type
+
+
+def _envoy_service(
+    class_ref: Any,
+    gateway_ref: Any,
+    namespace: str,
+    annotations: dict,
+    resources: GatewayResources,
+) -> Service | None:
+    proxies = []
+    for ref, where in (
+        (class_ref, _mapping(class_ref).get("namespace")),
+        # The reference of a Gateway has no namespace: it is to its own.
+        (gateway_ref, namespace),
+    ):
+        proxy = None
+        if ref is not None:
+            proxy = _settings(ref, ENVOY_PROXY, where, resources)
+            if proxy is None or not (
+                proxy["merged"] is None or proxy["merged"] is False
+            ):
+                return None
+        proxies.append(proxy)
+    of_class, of_gateway = proxies
+    if of_gateway is None:
+        chosen = of_class
+    elif of_class is None or of_class["service"] is None:
+        chosen = of_gateway
+    else:
+        # One version creates what the EnvoyProxy of the Gateway says alone
+        # and another merges the two, so nothing is established.
+        return None
+    service = chosen and chosen["service"]
+    if service is None:
+        return ("LoadBalancer", annotations, None)
+    if service["provider"] != "Kubernetes" or service["patched"]:
+        return None
+    return (
+        _or_default(service["type"]),
+        {**annotations, **service["annotations"]},
+        service["class"],
+    )
+
+
+def _cilium_service(
+    class_ref: Any, gateway_ref: Any, annotations: dict, resources: GatewayResources
+) -> Service | None:
+    if gateway_ref is not None:
+        # Cilium reads its configuration from the class alone.
+        return None
+    if class_ref is None:
+        return ("LoadBalancer", annotations, None)
+    config = _settings(
+        class_ref, CILIUM_CONFIG, _mapping(class_ref).get("namespace"), resources
+    )
+    if config is None or _or_default(config["type"]) != "LoadBalancer":
+        # The kind defines LoadBalancer and NodePort alone.
+        return None
+    return ("LoadBalancer", annotations, config["class"])
+
+
+def _nginx_service(
+    class_ref: Any,
+    gateway_ref: Any,
+    namespace: str,
+    annotations: dict,
+    resources: GatewayResources,
+) -> Service | None:
+    proxies = [
+        _settings(
+            class_ref, NGINX_PROXY, _mapping(class_ref).get("namespace"), resources
+        )
+    ]
+    if gateway_ref is not None:
+        proxies.append(_settings(gateway_ref, NGINX_PROXY, namespace, resources))
+    if any(
+        proxy is None or proxy["version"] != NGINX_VERSION or proxy["patched"]
+        for proxy in proxies
+    ):
+        return None
+    of_class, of_gateway = proxies[0], proxies[-1]
+    return (
+        _or_default((of_gateway if of_gateway["set"] else of_class)["type"]),
+        annotations,
+        of_class["class"] if of_gateway["class"] is None else of_gateway["class"],
+    )
+
+
+def _patched(service: Service, config_map: dict) -> Service | None:
+    """A Service after the patch of an Istio ConfigMap. None when the patch
+    holds something the scan does not evaluate."""
+    if "patch" not in config_map:
+        return service
+    if not isinstance(config_map["patch"], str):
+        return None
+    try:
+        patch = yaml.load(config_map["patch"], Loader=ManifestLoader)
+    except (ValueError, RecursionError, yaml.YAMLError):
+        return None
+    if not isinstance(patch, dict):
+        return None
+    parts = {}
+    for name, read in PATCH_PARTS.items():
+        # A part that is null removes what the Gateway set.
+        part = patch.get(name, {})
+        if not isinstance(part, dict) or not part.keys() <= read:
+            return None
+        parts[name] = part
+    if not patch.keys() <= PATCH_PARTS.keys():
+        return None
+    service_type, annotations, load_balancer_class = service
+    added = parts["metadata"].get("annotations", {})
+    if not isinstance(added, dict) or any(
+        # A key that begins with $ is a directive of the patch. Annotations
+        # are strings, and a null removes one.
+        not isinstance(key, str)
+        or key.startswith("$")
+        or not isinstance(value, str | None)
+        for key, value in added.items()
+    ):
+        return None
+    annotations = {
+        key: value
+        for key, value in {**annotations, **added}.items()
+        if value is not None
+    }
+    spec = parts["spec"]
+    if spec.get("loadBalancerClass", "") is None:
+        # A null removes the class. A type that is null is none the scan
+        # knows, so it establishes nothing either.
+        return None
+    return (
+        spec.get("type", service_type),
+        annotations,
+        spec.get("loadBalancerClass", load_balancer_class),
+    )
+
+
+def _istio_service(
+    class_ref: Any,
+    gateway_ref: Any,
+    namespace: str,
+    class_name: str,
+    own_annotations: dict,
+    annotations: dict,
+    resources: GatewayResources,
+) -> Service | None:
+    if class_ref is not None:
+        # Istio reads no parameters on a class.
+        return None
+    config_maps = []
+    defaults = resources.class_defaults.get(class_name, set())
+    if defaults:
+        # The order of two is not defined, and a namespace other than the
+        # default can be the root namespace of an installation.
+        if len(defaults) > 1 or {key[0] for key in defaults} != {ISTIO_ROOT_NAMESPACE}:
+            return None
+        config_maps.extend((CONFIG_MAP, *key) for key in defaults)
+    if gateway_ref is not None:
+        named = _config_map(_mapping(gateway_ref), namespace)
+        if named is None:
+            return None
+        config_maps.append(named)
+    service: Service | None = (
+        own_annotations.get(ISTIO_SERVICE_TYPE, "LoadBalancer"),
+        annotations,
+        None,
+    )
+    for key in config_maps:
+        config_map = _agreed(resources.settings.get(key))
+        if config_map is None:
+            return None
+        service = _patched(service, config_map)
+        if service is None:
+            return None
+    return service
+
+
 def _controller_exposure(
     gateway_spec: dict,
     own_annotations: dict,
+    namespace: str,
     class_name: str,
     resources: GatewayResources,
 ) -> Exposure | None:
     """The exposure of the Service that a controller in the cluster creates
-    for a Gateway. own_annotations are those of the Gateway itself."""
+    for a Gateway. own_annotations are those of the Gateway itself, and
+    namespace is its namespace."""
     declared = resources.classes.get(class_name) or [{}]
     controller = declared[0].get("controllerName")
+    class_ref = declared[0].get("parametersRef")
     if (
         not isinstance(controller, str)
         or controller not in SERVICE_CONTROLLERS
         or any(spec.get("controllerName") != controller for spec in declared)
-        # Parameters configure the Service, and the scan does not read them.
-        or any(spec.get("parametersRef") is not None for spec in declared)
+        or any(spec.get("parametersRef") != class_ref for spec in declared)
     ):
         return None
     infrastructure = _mapping(gateway_spec.get("infrastructure"))
     annotations = _mapping(infrastructure.get("annotations"))
-    if infrastructure.get("parametersRef") is not None or _items(
-        gateway_spec.get("addresses")
-    ):
+    gateway_ref = infrastructure.get("parametersRef")
+    if _items(gateway_spec.get("addresses")):
         return None
-    product = SERVICE_CONTROLLERS[controller]
     if controller == ISTIO_CONTROLLER:
-        if class_name in resources.class_defaults:
-            return None
-        if own_annotations.get(ISTIO_SERVICE_TYPE, "LoadBalancer") != "LoadBalancer":
-            return None
+        service = _istio_service(
+            class_ref,
+            gateway_ref,
+            namespace,
+            class_name,
+            own_annotations,
+            annotations,
+            resources,
+        )
+    elif controller == ENVOY_CONTROLLER:
+        service = _envoy_service(
+            class_ref, gateway_ref, namespace, annotations, resources
+        )
+    elif controller == CILIUM_CONTROLLER:
+        service = _cilium_service(class_ref, gateway_ref, annotations, resources)
+    else:
+        service = _nginx_service(
+            class_ref, gateway_ref, namespace, annotations, resources
+        )
+    if service is None:
+        return None
+    service_type, service_annotations, load_balancer_class = service
+    product = SERVICE_CONTROLLERS[controller]
+    if service_type == "ClusterIP":
+        # No address outside the cluster, whatever the provider.
+        return Exposure(
+            ExposureState.PRIVATE, f"{product} Gateway Service type ClusterIP"
+        )
+    if service_type != "LoadBalancer":
+        # Reachability of a NodePort depends on node networking.
+        return None
     if resources.provider not in PROVIDERS:
         # Which annotation the cluster reads, and what it creates without
         # one, depends on the provider.
@@ -401,10 +744,15 @@ def _controller_exposure(
         != "internet-facing"
     ):
         # Whether a controller copies the annotations of the Gateway itself
-        # to the Service is a setting of its own, so one that would change
-        # the load balancer says neither internal nor public.
+        # to the Service depends on its version and its settings, so one
+        # that would change the load balancer says neither internal nor
+        # public.
         return None
-    scheme = load_balancer_scheme({}, annotations, resources.provider)
+    scheme = load_balancer_scheme(
+        {"loadBalancerClass": load_balancer_class},
+        service_annotations,
+        resources.provider,
+    )
     if scheme == "internal":
         return Exposure(
             ExposureState.PRIVATE, f"{product} Gateway Service with an internal scheme"
@@ -458,7 +806,9 @@ def gateway_exposure(
         exposure
         # A class of a cloud provider is served by its controller, so a
         # class that a controller in the cluster serves is none of those.
-        or _controller_exposure(gateway_spec, own_annotations, class_name, resources)
+        or _controller_exposure(
+            gateway_spec, own_annotations, namespace, class_name, resources
+        )
         or Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
     )
 

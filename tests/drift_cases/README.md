@@ -72,6 +72,11 @@ public ingress and any added medium-or-higher risk finding.
   for default Gateways. The Gateway of the scan is one, so it serves the
   route: the route is an endpoint that calls the `admin` Service, and the
   public ingress rule blocks it.
+- `gateway-cluster-ip` adds an `HTTPRoute` to a Gateway of Envoy Gateway
+  whose `EnvoyProxy` makes its Service a `ClusterIP`. The Service has no
+  address outside the cluster, so the route is an endpoint with private
+  exposure: both scans are complete, the public ingress rule does not
+  object, and the new private exposure is a medium finding.
 - `gateway-route-not-allowed` adds an `HTTPRoute` in the namespace `team`
   that names a Gateway in `prod`. The listener of the Gateway takes routes of
   its own namespace only, so the Gateway does not serve the route: nothing

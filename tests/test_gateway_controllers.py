@@ -343,10 +343,10 @@ PARAMETERS = [
 @pytest.mark.parametrize("parameters", PARAMETERS)
 @pytest.mark.parametrize("scheme", [INTERNAL["aws"], UNSET])
 @pytest.mark.parametrize("controller", CONTROLLERS)
-def test_parameters_of_the_class_establish_nothing(
+def test_parameters_of_the_class_that_are_absent_establish_nothing(
     tmp_path, controller, scheme, parameters
 ):
-    """They configure the Service, and the scan does not read them."""
+    """They configure the Service, and the scan holds none of them."""
     graph = _scan(tmp_path, _class(controller, parameters=parameters), _gateway(scheme))
 
     assert _not_established(graph)
@@ -355,7 +355,7 @@ def test_parameters_of_the_class_establish_nothing(
 @pytest.mark.parametrize("parameters", PARAMETERS)
 @pytest.mark.parametrize("scheme", [INTERNAL["aws"], UNSET])
 @pytest.mark.parametrize("controller", CONTROLLERS)
-def test_parameters_of_the_gateway_establish_nothing(
+def test_parameters_of_the_gateway_that_are_absent_establish_nothing(
     tmp_path, controller, scheme, parameters
 ):
     graph = _scan(tmp_path, _class(controller), _gateway(scheme, parameters=parameters))
@@ -463,10 +463,10 @@ def test_istio_load_balancer_type_is_the_default(tmp_path):
 @pytest.mark.parametrize(
     "service_type",
     [
-        "ClusterIP",
         "NodePort",
         "ExternalName",
         "loadbalancer",
+        "clusterip",
         "",
         None,
         1,
@@ -477,7 +477,8 @@ def test_istio_load_balancer_type_is_the_default(tmp_path):
 def test_istio_service_of_another_type_establishes_nothing(
     tmp_path, scheme, service_type
 ):
-    """The annotation changes the Service, and only a load balancer is read."""
+    """Reachability of a NodePort depends on node networking, and the other
+    values are none that Istio defines."""
     graph = _scan(
         tmp_path, _class(), _gateway(scheme, own={SERVICE_TYPE: service_type})
     )
@@ -499,9 +500,9 @@ def test_istio_service_type_means_nothing_to_another_controller(tmp_path, contro
 
 @pytest.mark.parametrize("api", ["v1", None])
 @pytest.mark.parametrize("scheme", [UNSET, INTERNAL["aws"]])
-def test_istio_class_defaults_in_the_scan_establish_nothing(tmp_path, scheme, api):
-    """The ConfigMap patches the Service, and the scan does not read how. One
-    without an apiVersion is taken for the built-in kind."""
+def test_istio_class_defaults_of_a_node_port_establish_nothing(tmp_path, scheme, api):
+    """The ConfigMap makes the Service a NodePort. One without an apiVersion
+    is taken for the built-in kind."""
     graph = _scan(tmp_path, _class(), _gateway(scheme), _config_map(api=api))
 
     assert _not_established(graph)
@@ -536,7 +537,7 @@ def test_istio_class_defaults_mean_nothing_to_another_controller(tmp_path, contr
 
 
 def test_config_map_without_readable_labels_does_not_fail_the_scan(tmp_path):
-    """A ConfigMap is in most repositories, and only its label is read."""
+    """A ConfigMap is in most repositories, and its shape is not judged."""
     docs = [
         _config_map(labels="mesh"),
         _config_map(labels=["mesh"]),

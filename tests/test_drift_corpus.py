@@ -219,6 +219,13 @@ def test_labeled_drift_cases(tmp_path, name, expected):
             "(Gateway class or address scope not established)"
         ) in report
         assert "k8s.route\\_parent\\_unmodeled" not in report
+    if name == "gateway-cluster-ip":
+        assert (
+            "Exposure: private (Envoy Gateway Gateway Service type ClusterIP)"
+        ) in report
+        assert "[MEDIUM score=3] endpoint:admin.example.test: new node" in report
+        assert "- Base: complete" in report and "- Head: complete" in report
+        assert "public" not in report and "unknown" not in report
     if name == "gateway-route-not-allowed":
         assert "endpoint:admin.example.test" not in report
         assert "Passed." in report

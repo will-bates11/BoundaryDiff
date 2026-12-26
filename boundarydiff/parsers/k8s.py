@@ -21,12 +21,17 @@ from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.gateway_api import (
     AWS_CONFIGURATION,
     AWS_GROUP,
+    CONFIG_MAP,
     EXPOSURE_UNKNOWN,
     GATEWAY_GROUP,
     ISTIO_CLASS_DEFAULTS,
     ROUTE_KINDS,
+    SERVICE_SETTINGS,
     GatewayResources,
+    config_map_settings,
+    gateway_config_map,
     route_graph,
+    service_settings,
 )
 from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import (
@@ -225,7 +230,7 @@ EXPOSURE_KINDS = frozenset(
 # Kinds that only configure a resource the scan reads. One of another group
 # is a kind of another project of the same name: it is no way in, so it is
 # not read and is no gap.
-PARAMETER_KINDS = frozenset({AWS_CONFIGURATION})
+PARAMETER_KINDS = frozenset({AWS_CONFIGURATION, *SERVICE_SETTINGS})
 GROUPED_EXPOSURE_KINDS = {
     "Mapping": frozenset({"getambassador.io"}),
     "Route": frozenset({"route.openshift.io"}),
@@ -268,6 +273,7 @@ KIND_GROUPS: dict[str, frozenset[str]] = {
     "ListenerSet": _GATEWAY,
     "ReferenceGrant": _GATEWAY,
     AWS_CONFIGURATION: frozenset({AWS_GROUP}),
+    **{kind: frozenset({group}) for kind, group in SERVICE_SETTINGS.items()},
     "ClusterRole": _RBAC,
     "ClusterRoleBinding": _RBAC,
     "CronJob": _BATCH,
@@ -444,6 +450,8 @@ def _parse_k8s_manifests(
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
     inputs: set[str] = set()
+    # The manifests of each ConfigMap, as the Gateway settings hold it.
+    config_map_files: dict[tuple[str, str, str], set[str]] = {}
     gaps: list[CoverageGap] = []
 
     # Store workloads and their selectors for resolution
@@ -554,25 +562,40 @@ def _parse_k8s_manifests(
                         else:
                             unevaluated_namespaces.add(policy_namespace)
                     continue
-                if kind == "ConfigMap":
+                if kind == CONFIG_MAP:
                     # Most repositories hold ConfigMaps. One is read only
-                    # for the label that makes it the defaults of an Istio
-                    # Gateway class, and its shape is not judged.
+                    # where it patches the Service of an Istio Gateway, so
+                    # its shape is not judged, and it is an input only when
+                    # a Gateway names it or it holds the defaults of a
+                    # Gateway class.
                     metadata = doc.get("metadata")
-                    labels = (
-                        metadata.get("labels") if isinstance(metadata, dict) else {}
+                    if not isinstance(metadata, dict) or _api_group(doc) not in (
+                        None,
+                        CORE_GROUP,
+                    ):
+                        continue
+                    held = (
+                        CONFIG_MAP,
+                        metadata.get("namespace", "default"),
+                        metadata.get("name"),
                     )
+                    if not all(isinstance(part, str) for part in held):
+                        continue
+                    gateway_resources.settings.setdefault(held, []).append(
+                        config_map_settings(doc)
+                    )
+                    config_map_files.setdefault(held, set()).add(file_path)
+                    labels = metadata.get("labels")
                     class_name = (
                         labels.get(ISTIO_CLASS_DEFAULTS)
                         if isinstance(labels, dict)
                         else None
                     )
-                    if isinstance(class_name, str) and _api_group(doc) in (
-                        None,
-                        CORE_GROUP,
-                    ):
+                    if isinstance(class_name, str):
                         inputs.add(file_path)
-                        gateway_resources.class_defaults.add(class_name)
+                        gateway_resources.class_defaults.setdefault(
+                            class_name, set()
+                        ).add(held[1:])
                     continue
                 if not isinstance(kind, str) or kind not in KIND_GROUPS:
                     continue
@@ -717,6 +740,11 @@ def _parse_k8s_manifests(
                     gateway_resources.configurations.setdefault(
                         (namespace, name), []
                     ).append(doc.get("spec", {}))
+
+                elif kind in SERVICE_SETTINGS:
+                    gateway_resources.settings.setdefault(
+                        (kind, namespace, name), []
+                    ).append(service_settings(kind, doc))
 
                 elif kind == "NetworkPolicy":
                     policies.append(
@@ -972,6 +1000,12 @@ def _parse_k8s_manifests(
                         network_rule=NetworkRule.INGRESS,
                     )
                 )
+
+    # A ConfigMap that a Gateway names as its parameters is read.
+    for (namespace, _), gateway in gateway_resources.gateways.items():
+        inputs.update(
+            config_map_files.get(gateway_config_map(gateway["doc"], namespace), ())
+        )
 
     # 2a. Gateway API routes
     # Gateways that serve a route and whose exposure is not established, in

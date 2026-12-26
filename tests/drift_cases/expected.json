@@ -229,6 +229,17 @@
     "exit": 1,
     "decision": "rule no_new_public_ingress"
   },
+  "gateway-cluster-ip": {
+    "added_nodes": ["endpoint:admin.example.test"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["endpoint:admin.example.test", "workload:prod:admin", "calls"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
   "gateway-route-not-allowed": {
     "added_nodes": [],
     "removed_nodes": [],

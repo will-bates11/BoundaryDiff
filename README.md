@@ -14,8 +14,12 @@ rules may change before 1.0.
 - Kubernetes manifests (`.yaml`, `.yml`)
   - `Service`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
   - Gateway API: `Gateway`, `GatewayClass`, `ListenerSet`, `HTTPRoute`,
-    `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`, `ReferenceGrant`, and the
-    `LoadBalancerConfiguration` of the AWS Load Balancer Controller
+    `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`, `ReferenceGrant`, and
+    the resources that configure the load balancer or Service of a Gateway:
+    the `LoadBalancerConfiguration` of the AWS Load Balancer Controller, the
+    `EnvoyProxy` of Envoy Gateway, the `CiliumGatewayClassConfig` of Cilium,
+    the `NginxProxy` of NGINX Gateway Fabric, and the `ConfigMap` of an
+    Istio Gateway
   - `ServiceAccount`, `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`
   - Workloads: `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
     `ReplicationController`, `Job`, `CronJob`, and `Pod`
@@ -906,8 +910,9 @@ is not evaluated is a `k8s.resource_kind_unmodeled` coverage gap, and the
 scan is incomplete:
 
 - `XListenerSet`, the `ListenerSet` of the experimental channel of the
-  Gateway API
-  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)).
+  Gateway API. Its fields can change from one release of the Gateway API to
+  the next, so it is not read as a `ListenerSet`
+  ([#52](https://github.com/will-bates11/BoundaryDiff/issues/52)).
 - Kinds of other projects that publish a Service (see
   [Exposure kinds of other projects](#exposure-kinds-of-other-projects)).
 - Workload kinds of other projects: an Argo `Rollout`, an OpenShift
@@ -930,6 +935,9 @@ that shares its kind with a built-in one is not read as that one:
 | `rbac.authorization.k8s.io` | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding` |
 | `gateway.networking.k8s.io` | `Gateway`, `GatewayClass`, `ListenerSet`, `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`, `ReferenceGrant` |
 | `gateway.k8s.aws` | `LoadBalancerConfiguration` |
+| `gateway.envoyproxy.io` | `EnvoyProxy` |
+| `cilium.io` | `CiliumGatewayClassConfig` |
+| `gateway.nginx.org` | `NginxProxy` |
 
 - Any version of the group is read. The legacy `extensions` group is read
   for the kinds it served: `Deployment`, `DaemonSet`, `ReplicaSet`,
@@ -940,12 +948,15 @@ that shares its kind with a built-in one is not read as that one:
   no node or relationship: a Calico `NetworkPolicy` isolates no workload, and
   a `Role` of an operator is not an RBAC Role.
 - A manifest without `apiVersion` is read as the built-in kind.
-- A `LoadBalancerConfiguration` only configures a Gateway. One of another
-  group, or without `apiVersion`, is not taken for that of the AWS Load
-  Balancer Controller: it is not read and leaves no gap.
-- A `ConfigMap` is read only when it carries the label
+- A `LoadBalancerConfiguration`, an `EnvoyProxy`, a
+  `CiliumGatewayClassConfig`, or an `NginxProxy` only configures a Gateway.
+  One of another group, or without `apiVersion`, is not taken for that of
+  its controller: it is not read and leaves no gap.
+- A `ConfigMap` is read only when a Gateway names it in
+  `spec.infrastructure.parametersRef`, or when it carries the label
   `gateway.istio.io/defaults-for-class`, which makes it the defaults of an
-  Istio Gateway class. Any other ConfigMap is not read.
+  Istio Gateway class. Only its `service` key is read then. Any other
+  ConfigMap is not read, and a ConfigMap of any shape does not fail a scan.
 - The kinds that are gaps by name, such as `XListenerSet` or `Rollout`, are
   gaps in any group.
 
@@ -1102,7 +1113,9 @@ the provider of the cluster, and only in these cases:
 - On Azure, a Gateway of the internal class that names a frontend of its own
   in `spec.addresses` establishes nothing: that frontend was created outside
   the cluster, and the class does not describe it.
-- The GKE class `gke-td` establishes nothing.
+- The GKE class `gke-td` establishes nothing: it is the class of the
+  service mesh, and the GKE documentation does not say where its Gateway is
+  reached from.
 
 **AWS.** A class of the AWS Load Balancer Controller has any name, so the
 `GatewayClass` must be in the scan and name `gateway.k8s.aws/alb` or
@@ -1123,57 +1136,148 @@ sets it.
   controller defines, or when the `GatewayClass` or a configuration is
   declared more than once with different content.
 
-**Istio, Envoy Gateway, and Cilium.** These controllers run in the cluster
-and create a Service of type `LoadBalancer` for each Gateway, with the
-annotations of `spec.infrastructure.annotations` on it. The cloud provider
-then creates the load balancer those annotations ask for. The exposure of
-the Gateway is read as that of such a Service:
+**Istio, Envoy Gateway, Cilium, and NGINX Gateway Fabric.** These
+controllers run in the cluster and create a Service for each Gateway, with
+the annotations of `spec.infrastructure.annotations` on it. The Service is
+of type `LoadBalancer` unless a resource of the controller says otherwise,
+and the cloud provider then creates the load balancer its annotations ask
+for. The exposure of the Gateway is read as that of such a Service:
 
 | What decides | Exposure |
 | --- | --- |
-| `spec.infrastructure.annotations` holds the internal annotation of the provider the scan is told, as for a [Service](#node-identity) | `private` |
-| The scan is told the provider, and no annotation declares an internal scheme | `public` |
+| The Service is of type `ClusterIP`, with or without `--kubernetes-provider` | `private` |
+| The Service is a `LoadBalancer` whose annotations hold the internal annotation of the provider the scan is told, as for a [Service](#node-identity) | `private` |
+| The Service is a `LoadBalancer`, the scan is told the provider, and no annotation declares an internal scheme | `public` |
 
 - The `GatewayClass` must be in the scan and name the controller:
   `istio.io/gateway-controller`,
-  `gateway.envoyproxy.io/gatewayclass-controller`, or
-  `io.cilium/gateway-controller`. A class name such as `istio` does not say
-  which controller serves it.
-- The basis names the controller, as in
-  `Istio Gateway Service with an internal scheme` or
-  `Cilium Gateway Service without an internal scheme`.
-- Nothing is established when something in the scan changes the Service and
-  is not read
-  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)):
-  - `spec.parametersRef` on the `GatewayClass`, or
-    `spec.infrastructure.parametersRef` on the Gateway, such as an
-    `EnvoyProxy`, a `CiliumGatewayClassConfig`, or an Istio `ConfigMap`.
-  - A `ConfigMap` with the label `gateway.istio.io/defaults-for-class` for
-    the class of an Istio Gateway.
-  - `spec.addresses` on the Gateway.
-  - An Istio `networking.istio.io/service-type` annotation on the Gateway
-    with a value other than `LoadBalancer`.
-  - An annotation on the Gateway itself (`metadata.annotations`) that
-    would change the load balancer if it were on the Service, when
-    `spec.infrastructure.annotations` holds none: a scheme annotation of the
-    provider, an internal annotation of another provider, or one that hands
-    the load balancer to another controller. Whether a controller copies
-    those to the Service is a setting of its own.
-- Nothing is established either when the annotation is one of another
-  provider, when two annotations contradict each other, or when the
-  `GatewayClass` is declared more than once with different content.
-- **Assumption.** Each controller also has settings of its installation that
-  no manifest of a Gateway shows, such as the host network mode of Cilium,
-  the default `EnvoyProxy` of an Envoy Gateway installation, or replaced
-  templates in Istio. The scan takes the controller to run with the defaults
-  of its installation, in a version that supports `spec.infrastructure`.
-  This is why `private` needs an annotation that the Gateway itself carries.
-- NGINX Gateway Fabric establishes nothing: its Helm chart always gives the
-  `GatewayClass` an `NginxProxy` that configures the Service.
+  `gateway.envoyproxy.io/gatewayclass-controller`,
+  `io.cilium/gateway-controller`, or
+  `gateway.nginx.org/nginx-gateway-controller`. A class name such as `istio`
+  does not say which controller serves it.
+- The basis names the controller and what decided, as in
+  `Istio Gateway Service with an internal scheme`,
+  `Cilium Gateway Service without an internal scheme`, or
+  `NGINX Gateway Fabric Gateway Service type ClusterIP`.
+- A `ClusterIP` Service has no address outside the cluster. Whatever is put
+  in front of it, such as an Ingress or another Service, is read on its own
+  when it is in the scan. A front that the scan does not hold, such as a
+  tunnel, is not seen.
+
+Each controller has a resource that configures the Service. The scan reads
+these, and only what they say of the Service: a Deployment, a DaemonSet, or
+the proxy configuration they also hold is not read.
+
+| Controller | Resource | Named by | Read |
+| --- | --- | --- | --- |
+| Istio | `ConfigMap` of the core group | `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway. For class defaults, the label `gateway.istio.io/defaults-for-class` with the class name, in `istio-system`. | The `service` key, a patch of the Service: `metadata.annotations`, `spec.type`, `spec.loadBalancerClass` |
+| Istio | The Gateway | | The `networking.istio.io/service-type` annotation |
+| Envoy Gateway | `EnvoyProxy` (`gateway.envoyproxy.io`) | `spec.parametersRef` of the `GatewayClass`, with its namespace, or `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway | `spec.provider.type`, and under `spec.provider.kubernetes.envoyService`: `type`, `annotations`, `loadBalancerClass`. Whether `patch` or `spec.mergeGateways` is set. |
+| Cilium | `CiliumGatewayClassConfig` (`cilium.io`) | `spec.parametersRef` of the `GatewayClass`, with its namespace | `spec.service.type`, `spec.service.loadBalancerClass` |
+| NGINX Gateway Fabric | `NginxProxy` (`gateway.nginx.org/v1alpha2`) | `spec.parametersRef` of the `GatewayClass`, with its namespace, and `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway | Under `spec.kubernetes.service`: `type`, `loadBalancerClass`. Whether `patches` is set. |
+
+For every controller, nothing is established when:
+
+- A `parametersRef` names a resource that is not in the scan, that is of
+  another group or kind than the controller reads, that has no name, or, on
+  a `GatewayClass`, no namespace. The resource decides what the Service is,
+  so the Service is not known without it.
+- The `GatewayClass` or the resource is declared more than once with
+  different content.
+- The Service is of another type, such as `NodePort`: whether it is reached
+  from outside depends on node networking, as for a `NodePort` Service.
+- The Service has a `loadBalancerClass` and no annotation declares a scheme:
+  the controller of that class chooses its own default, as for a Service.
+- The Gateway sets `spec.addresses`. Istio then uses a Service made by hand
+  or a fixed IP, Envoy Gateway and NGINX Gateway Fabric make them external
+  IPs of the Service, and Cilium asks its address management for them. None
+  of that is a scheme the annotations describe.
+- An annotation on the Gateway itself (`metadata.annotations`) would change
+  the load balancer if it were on the Service, when
+  `spec.infrastructure.annotations` holds none: a scheme annotation of the
+  provider, an internal annotation of another provider, or one that hands
+  the load balancer to another controller. Whether those reach the Service
+  depends on the controller, its version, and a setting of its own.
+- The annotation is one of another provider, or two annotations contradict
+  each other.
+
+*Istio.*
+
+- The `service` key is a YAML patch that Istio merges into the Service. The
+  patch of the class defaults is applied first, then that of the ConfigMap
+  the Gateway names. Annotations of a patch are added to those of
+  `spec.infrastructure.annotations`, and a null value removes one. A type of
+  a patch outweighs the `networking.istio.io/service-type` annotation.
+- `metadata.labels` and `spec.ports` of a patch do not decide where the
+  Service is reached from and are ignored. Any other part of a patch
+  establishes nothing, such as `spec.externalIPs` or `spec.selector`. So
+  does a `$patch` directive outside `spec.ports`, a null in place of a part
+  that is read, an annotation value that is not text, and a `service` key
+  that is not a YAML mapping.
+- A ConfigMap without a `service` key leaves the Service as the Gateway
+  describes it.
+- Class defaults are read when one ConfigMap carries the label for the class
+  and it is in `istio-system`. One in another namespace establishes nothing,
+  since it can be in the root namespace of an installation that renamed it.
+  So does more than one for a class: the order Istio applies them in is not
+  defined.
+- A `spec.parametersRef` on the `GatewayClass` establishes nothing. Istio
+  reads none there.
+
+*Envoy Gateway.*
+
+- The annotations of `envoyService.annotations` are added to those of
+  `spec.infrastructure.annotations` and outweigh them.
+- Nothing is established when `spec.provider.type` is not `Kubernetes`, when
+  `envoyService.patch` is set, which can change any part of the Service and
+  is not applied, or when `spec.mergeGateways` is set to anything but
+  `false`, which gives every Gateway of the class one Service.
+- When the `GatewayClass` and the Gateway each name an `EnvoyProxy`, that of
+  the Gateway decides if that of the class sets no `spec.provider`.
+  Otherwise nothing is established: Envoy Gateway up to 1.6 uses that of
+  the Gateway alone, and later versions merge the two.
+
+*Cilium.*
+
+- `spec.service.type` is `LoadBalancer` or `NodePort`, and only the first
+  establishes an exposure.
+- A `spec.infrastructure.parametersRef` on the Gateway establishes nothing.
+  Cilium reads its configuration from the class alone.
+
+*NGINX Gateway Fabric.*
+
+- The `GatewayClass` must name an `NginxProxy` of
+  `gateway.nginx.org/v1alpha2` that is in the scan. That version came with
+  release 2.0, the first that creates a Service for each Gateway. Before
+  it, one Service made by the Helm chart served every Gateway, so a class
+  without an `NginxProxy`, or with one of another version, establishes
+  nothing.
+- The `NginxProxy` of the Gateway is merged over that of the class. The type
+  is that of the Gateway when its `NginxProxy` has a `kubernetes.service`,
+  where a type that is left out is `LoadBalancer`, and that of the class
+  otherwise. The `loadBalancerClass` is that of the Gateway when it sets
+  one, and that of the class otherwise.
+- `patches` at either level establish nothing. They can change any part of
+  the Service and are not applied.
+
+**Assumption.** Each controller also has settings of its installation that
+no manifest of a Gateway shows, such as the host network mode of Cilium,
+the default `EnvoyProxy` of an Envoy Gateway installation, or replaced
+templates in Istio. The scan takes the controller to run with the defaults
+of its installation, in a version that reads what the scan reads: Istio
+1.26, Envoy Gateway 1.1, and NGINX Gateway Fabric 2.0, or later. An older
+Istio ignores the ConfigMaps, and an older Envoy Gateway the `EnvoyProxy` of
+a Gateway.
+
+What is not evaluated is tracked in [#52](https://github.com/will-bates11/BoundaryDiff/issues/52).
 
 Every other case is `unknown` exposure, and the Gateway is a
-`k8s.gateway_exposure_unknown` coverage gap. That includes a class of any
-other controller and a Gateway without a class.
+`k8s.gateway_exposure_unknown` coverage gap. That includes a Gateway without
+a class and a class of any other controller, such as the Amazon VPC Lattice
+controller (`application-networking.k8s.aws/gateway-api-controller`): its
+Gateway is a service network, and what reaches that is decided by its VPC
+associations and auth policies, which are AWS resources and not in the
+manifests.
 
 A reference that the scan cannot confirm is still a call, with a gap:
 
@@ -1408,17 +1512,22 @@ Detection:
   ([#44](https://github.com/will-bates11/BoundaryDiff/issues/44)).
 - The exposure of a Gateway API route is established only for GKE classes,
   Azure Application Gateway for Containers classes, the AWS Load Balancer
-  Controller, and a Gateway of Istio, Envoy Gateway, or Cilium whose Service
-  nothing in the scan changes. The resources that configure that Service,
-  such as an `EnvoyProxy`, a `CiliumGatewayClassConfig`, or an Istio
-  `ConfigMap`, are not read, so a Gateway that uses one has unknown
-  exposure, and so has every Gateway of NGINX Gateway Fabric. `XListenerSet`
-  is a coverage gap
-  ([#51](https://github.com/will-bates11/BoundaryDiff/issues/51)).
-- For a Gateway of Istio, Envoy Gateway, or Cilium, the scan takes the
-  controller to run with the defaults of its installation. A setting that
-  no manifest of the Gateway shows, such as the host network mode of
-  Cilium, is not seen.
+  Controller, and a Gateway of Istio, Envoy Gateway, Cilium, or NGINX
+  Gateway Fabric. For those four, a patch of the Service (in an
+  `EnvoyProxy`, an `NginxProxy`, or beyond the type, annotations, and load
+  balancer class in an Istio `ConfigMap`) is not applied, and merged
+  Gateways of Envoy Gateway, a `NodePort` Service, and `spec.addresses` are
+  not evaluated, so such a Gateway has unknown exposure. So has a Gateway of
+  the Amazon VPC Lattice controller or of the GKE class `gke-td`.
+  `XListenerSet` is a coverage gap
+  ([#52](https://github.com/will-bates11/BoundaryDiff/issues/52)).
+- A Gateway whose Service is of type `ClusterIP` is `private`. A front for
+  it that the scan does not hold, such as a tunnel, is not seen.
+- For a Gateway of Istio, Envoy Gateway, Cilium, or NGINX Gateway Fabric,
+  the scan takes the controller to run with the defaults of its
+  installation, in a version that reads the resources the scan reads. A
+  setting that no manifest of the Gateway shows, such as the host network
+  mode of Cilium, is not seen.
 - A route that its Gateway does not serve is not mentioned in a report.
 - Exposure kinds of other projects, such as an OpenShift `Route` or an Istio
   `VirtualService`, are coverage gaps and are not evaluated. Only the kinds
