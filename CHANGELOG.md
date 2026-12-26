@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.36.0 - 2026-12-26
+
 ### Added
 
 - A Terraform reference through a local resolves when the local holds one
