@@ -58,16 +58,24 @@ def test_dependabot_updates_the_pins_of_every_directory():
         (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
     )
     assert settings["version"] == 2
-    watched = {
-        update["directory"]
-        for update in settings["updates"]
-        if update["package-ecosystem"] == "github-actions"
-    }
+    (update,) = settings["updates"]
+    assert update["package-ecosystem"] == "github-actions"
     # For the root, Dependabot reads .github/workflows. For any other
     # directory it reads the YAML files in it as workflows.
-    assert watched == {"/", "/examples/ci"}
-    for update in settings["updates"]:
-        assert update["schedule"]["interval"] in {"daily", "weekly", "monthly"}
+    assert set(update["directories"]) == {"/", "/examples/ci"}
+    assert update["schedule"]["interval"] in {"daily", "weekly", "monthly"}
+
+
+def test_dependabot_proposes_one_change_for_all_directories():
+    # One action has one pin across the directories, so an update that
+    # reached one directory alone could not pass. Every action is in one
+    # group, and a group spans the directories of its entry.
+    settings = yaml.safe_load(
+        (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+    )
+    (update,) = settings["updates"]
+    assert "directory" not in update
+    assert update["groups"] == {"actions": {"patterns": ["*"]}}
 
 
 def test_pre_commit_runs_the_versions_the_gate_installs():

@@ -17,7 +17,7 @@ and such changes are called out below.
   `actions/checkout` 4.4.0, `actions/setup-python` 5.6.0,
   `actions/upload-artifact` 4.6.2, and `pypa/gh-action-pypi-publish` 1.14.3.
 - `.github/dependabot.yml` has Dependabot propose newer releases of those
-  actions, for the workflow and for the templates.
+  actions, for the workflow and for the templates in one change.
 
 ## 0.28.0 - 2026-12-26
 

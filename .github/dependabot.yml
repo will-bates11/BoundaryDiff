@@ -3,14 +3,18 @@
 # action as a change of the commit and of the version comment beside it.
 version: 2
 updates:
-  # The workflow of this repository. For the root, .github/workflows is read.
   - package-ecosystem: github-actions
-    directory: /
+    # For the root, .github/workflows is read. For any other directory, the
+    # YAML files in it are read as workflows: these are the examples that
+    # users copy.
+    directories:
+      - /
+      - /examples/ci
     schedule:
       interval: weekly
-  # The example workflows that users copy. For any other directory, the YAML
-  # files in it are read as workflows.
-  - package-ecosystem: github-actions
-    directory: /examples/ci
-    schedule:
-      interval: weekly
+    # One action has one pin in all of these files, which the tests check, so
+    # an update must reach every directory in one change.
+    groups:
+      actions:
+        patterns:
+          - "*"
