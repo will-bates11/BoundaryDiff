@@ -7,6 +7,28 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- On Python 3.13 and 3.14, `scan --ref` and `pr-diff` no longer reject a
+  commit path with one of the characters `" * < > ? |` or a control character.
+  The function of Python that the path check called rejected such a path from
+  Python 3.13 on and did not on Python 3.12, so one commit gave two results.
+  Every version now does what Python 3.12 did: the commit is scanned where
+  the system can hold the file, and on Windows the command fails with an
+  error of the operating system
+  ([#75](https://github.com/will-bates11/BoundaryDiff/issues/75)).
+
+### Fixed
+
+- `scan --ref` and `pr-diff` work on Python 3.15. They failed there with
+  `'PureWindowsPath' object has no attribute 'is_reserved'`, because the
+  check that refuses a path with a name reserved on Windows used a function
+  that Python 3.15 removed. On Python 3.13 and 3.14 the same call gave a
+  deprecation warning for every part of every path. The names are now listed
+  in BoundaryDiff, and the device names that are rejected are the same on
+  every version. The README now says
+  [which paths of a commit are rejected](README.md#scan-and-diff-behavior).
+
 ## 0.41.0 - 2026-12-26
 
 ### Added

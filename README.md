@@ -829,6 +829,14 @@ settings such as `export-ignore`, `export-subst`, and end-of-line conversion do
 not apply. A commit that contains a symbolic link is rejected unless the link
 is [excluded](#excluding-paths), and submodule contents are not scanned.
 
+A commit is also rejected, with `Git snapshot contains an unsupported path`,
+when a file in it has a path that Windows cannot hold because of a name: a
+directory or file name that Windows reserves for a device, with any extension
+and in any case (`NUL`, `aux.yaml`, `com1.tf`), a name that ends with a dot or
+a space, or a name with a colon or a backslash. The commit is rejected on
+every system, so that it gives one result wherever it is scanned. A file
+under an [excluded](#excluding-paths) path is not checked.
+
 ### Excluding paths
 
 A source scan reads every `.yaml` and `.yml` file and every
@@ -2506,9 +2514,11 @@ Usability:
   cannot tell what the file declares; see
   [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
-- `scan --ref` and `pr-diff` fail on Python 3.15, which removed a function
-  they call. Run BoundaryDiff on Python 3.12, 3.13, or 3.14
-  ([#64](https://github.com/will-bates11/BoundaryDiff/issues/64)).
+- `scan --ref` and `pr-diff` do not reject a commit path with one of the
+  characters `" * < > ? |` or a control character. Such a commit is scanned
+  where the system can hold the file, and on Windows the command fails with
+  an error of the operating system
+  ([#75](https://github.com/will-bates11/BoundaryDiff/issues/75)).
 
 ## Security
 

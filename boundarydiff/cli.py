@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 from enum import Enum
 from importlib.metadata import version
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from threading import Timer
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -276,6 +276,26 @@ def _resolve_first_ref(repo_path: str, candidates: List[str]) -> Optional[str]:
     return None
 
 
+# The device names that Windows reserves in every directory, with any
+# extension. They are listed here so that a commit is refused alike on every
+# system and every version of Python: pathlib held the check for these names
+# until Python 3.15 removed it.
+WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {
+        f"{port}{number}"
+        for port in ("COM", "LPT")
+        for number in "123456789\u00b9\u00b2\u00b3"
+    }
+)
+
+
+def _reserved_on_windows(part: str) -> bool:
+    """Whether Windows reads one part of a path as a device: its text up to
+    the first dot, without the spaces at its end, in any case."""
+    return part.partition(".")[0].rstrip(" ").upper() in WINDOWS_DEVICE_NAMES
+
+
 def _snapshot_entries(
     repo_path: str, commit: str, exclusions: PathExclusions = NO_EXCLUSIONS
 ) -> Tuple[List[Tuple[str, str]], List[str], List[str]]:
@@ -339,7 +359,7 @@ def _snapshot_entries(
             or part.endswith((".", " "))
             or ":" in part
             or "\\" in part
-            or PureWindowsPath(part).is_reserved()
+            or _reserved_on_windows(part)
             for part in name.split("/")
         ):
             raise ValueError("Git snapshot contains an unsupported path")
