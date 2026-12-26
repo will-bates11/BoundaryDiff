@@ -1064,7 +1064,12 @@ def policy(
 
 
 def main():
-    app()
+    # On Windows the launcher would otherwise expand every argument before a
+    # command reads it: a glob against the working directory, a leading "~",
+    # and a reference to an environment variable. An --exclude pattern is
+    # matched by the scan below the scan root, and no option takes a list of
+    # files, so each argument is taken as written, as on every other system.
+    app(windows_expand_args=False)
 
 
 if __name__ == "__main__":

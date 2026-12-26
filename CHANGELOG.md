@@ -7,6 +7,26 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- On Windows, the command no longer expands a leading `~` or a reference to
+  an environment variable (`$NAME`, `%NAME%`) in an argument. It did so
+  together with the expansion of patterns that the fix below turns off, and
+  on no other system. `cmd.exe` and PowerShell still expand their own forms
+  before the command starts, such as `%USERPROFILE%` and `$HOME`.
+
+### Fixed
+
+- On Windows, an `--exclude` pattern reaches the scan as written. The command
+  launcher expanded every argument against the working directory first,
+  whatever the quoting. A pattern that matched files there failed with
+  `Got unexpected extra argument(s)` or
+  `expected a path or glob below the scan root`. Where the working directory
+  was not the scan root and one file in it matched, the pattern was replaced
+  by that file name without a message, and the files that the pattern named
+  were read. See [Excluding paths](README.md#excluding-paths) for how to
+  quote a pattern in `cmd.exe`.
+
 ## 0.41.1 - 2026-12-26
 
 ### Changed

@@ -853,6 +853,13 @@ boundarydiff pr-diff --repo . --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" \
   --exclude charts/web/templates --exclude '**/node_modules' --out diff
 ```
 
+Quote a pattern so that the shell does not expand it before the scan reads
+it. On Windows, `cmd.exe` and PowerShell do not expand a pattern, and the
+command does not either: it takes every argument as written, with no
+expansion of a pattern, of a leading `~`, or of a reference to an environment
+variable. In `cmd.exe`, put a pattern in double quotes or in none, because a
+single quote is an ordinary character there.
+
 A pattern is a path below the scan root, with `/` between its parts:
 
 - It is matched from the scan root. `templates` is the entry of that name in

@@ -11,13 +11,14 @@ from zipfile import ZipFile
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
-def cli(*args, expected=0):
+def cli(*args, expected=0, cwd=None):
     proc = subprocess.run(
         ["boundarydiff", *map(str, args)],
         check=False,
         capture_output=True,
         text=True,
         timeout=30,
+        cwd=cwd,
     )
     assert proc.returncode == expected, proc.stdout + proc.stderr
     return proc.stdout
@@ -75,6 +76,26 @@ def smoke(wheel):
             head_out / "boundaries.json",
         )
         assert "Risk-oriented explanation" in cli("explain", "--diff", artifact)
+        # A pattern reaches the scan as written, also where files of the
+        # working directory match it. The launcher expands arguments on
+        # Windows unless the command turns that off.
+        templates = head / "templates"
+        templates.mkdir()
+        for name in ("one.tpl.yaml", "two.tpl.yaml"):
+            (templates / name).write_text("{{ not YAML }}: {{\n", encoding="utf-8")
+        excluded_out = scratch / "excluded-out"
+        cli(
+            *("scan", "--path", ".", "--out", excluded_out),
+            *("--exclude", "templates/*.tpl.yaml"),
+            cwd=head,
+        )
+        coverage = json.loads(
+            (excluded_out / "boundaries.json").read_text(encoding="utf-8")
+        )["coverage"]
+        assert coverage["excluded"] == [
+            "templates/one.tpl.yaml",
+            "templates/two.tpl.yaml",
+        ]
     print("Wheel contents and installed CLI smoke checks passed")
 
 
