@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.39.0 - 2026-12-26
+
 ### Added
 
 - A Kubernetes workload records what a `Deny` of a cluster-wide network
