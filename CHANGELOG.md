@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.31.0 - 2026-12-26
+
 ### Added
 
 - A reference for the `boundaries.json` and `diff.json` formats,
