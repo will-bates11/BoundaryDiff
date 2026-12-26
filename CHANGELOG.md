@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.33.0 - 2026-12-26
+
 ### Added
 
 - The CI workflow runs the validation gate on Linux, macOS, and Windows, and
