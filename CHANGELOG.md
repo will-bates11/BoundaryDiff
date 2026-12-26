@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.40.1 - 2026-12-26
+
 ### Fixed
 
 - A peer outside the scan is no longer left in the graph without a
