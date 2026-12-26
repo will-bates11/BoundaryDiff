@@ -248,6 +248,21 @@ address for a resource of a child module. [Node identity](../README.md#node-iden
 says what follows from this, and what happens when two resources produce one
 ID.
 
+A scan with `--kubernetes-environment` writes the Kubernetes forms of the
+resources of an environment with its directory in front of `<namespace>`, or
+in front of `<name>` and `<host>` where the form has no namespace:
+`workload:overlays/prod/shop:web`, `identity:sa:overlays/prod/shop:app`,
+`boundary:rbac_cluster_role:overlays/prod/admin`,
+`identity:group:overlays/prod/system:authenticated`,
+`endpoint:overlays/prod/www.example.com`. The directory holds no colon.
+`endpoint:public`, `endpoint:private`, `endpoint:network:any`, and
+`endpoint:cidr:<block>` never carry one. A namespace and the name of a
+ServiceAccount, a Role, or a ClusterRole hold no slash in a cluster, so the
+directory of such an ID ends at the last slash before them. The name of a
+user or of a group can hold a slash, and its ID alone does not say where the
+directory ends. See
+[Kubernetes environments](../README.md#kubernetes-environments).
+
 ## Node metadata
 
 `metadata` holds what the diff compares besides the type and the name: a

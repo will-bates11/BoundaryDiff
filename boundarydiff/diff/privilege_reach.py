@@ -7,14 +7,17 @@ of node hold more than their own record shows:
   ClusterRole that its selectors match.
 - An identity holds what it is granted, and so does whatever assumes it.
 
-Both are read from one graph. Artifacts are untrusted input: a record that
-cannot be read selects nothing, and the work is bounded.
+Both are read from one graph, and neither reaches from one Kubernetes
+environment of a scan into another: each is a cluster of its own. Artifacts
+are untrusted input: a record that cannot be read selects nothing, and the
+work is bounded.
 """
 
 from collections.abc import Callable, Iterable
 from typing import Any, Dict
 
 from boundarydiff.model.boundary import Edge, EdgeType, Node
+from boundarydiff.model.environment import split_environment
 
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 SERVICE_ACCOUNT_PREFIX = "identity:sa:"
@@ -125,7 +128,8 @@ def aggregated_flags(
     own gives the flags of the rules of one node. A selected role that is
     itself aggregated passes on what it receives, as the cluster fills in its
     rules first. Only ClusterRoles of the graph are known: one that exists in
-    the cluster alone adds nothing here.
+    the cluster alone adds nothing here. A role selects among the roles of
+    its own environment.
     """
     roles = [
         (node_id, node)
@@ -147,6 +151,7 @@ def aggregated_flags(
             other
             for other, candidate in roles
             if other != node_id
+            and _environment(other) == _environment(node_id)
             and any(
                 _selects(selector, (candidate.metadata or {}).get("aggregation_labels"))
                 for selector in selectors
@@ -163,15 +168,24 @@ def aggregated_flags(
     return {node_id: held for node_id, held in received.items() if held}
 
 
+def _environment(node_id: str) -> str:
+    """Environment that the ID of a ClusterRole carries, empty outside one."""
+    return split_environment(node_id[len(CLUSTER_ROLE_PREFIX) :])[0]
+
+
 def _groups(node_id: str) -> list[str]:
-    """Groups that Kubernetes puts a service account in."""
-    namespace, separator, name = node_id[len(SERVICE_ACCOUNT_PREFIX) :].partition(":")
+    """Groups that Kubernetes puts a service account in.
+
+    They are the groups of its own environment, where the scan has several.
+    """
+    scope, separator, name = node_id[len(SERVICE_ACCOUNT_PREFIX) :].partition(":")
+    environment, namespace = split_environment(scope)
     if not separator or not namespace or not name:
         return []
     return [
-        f"{GROUP_PREFIX}system:authenticated",
-        f"{GROUP_PREFIX}system:serviceaccounts",
-        f"{GROUP_PREFIX}system:serviceaccounts:{namespace}",
+        f"{GROUP_PREFIX}{environment}system:authenticated",
+        f"{GROUP_PREFIX}{environment}system:serviceaccounts",
+        f"{GROUP_PREFIX}{environment}system:serviceaccounts:{namespace}",
     ]
 
 

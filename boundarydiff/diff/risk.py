@@ -15,6 +15,7 @@ from boundarydiff.model.boundary import (
     Node,
     NodeType,
 )
+from boundarydiff.model.environment import split_environment
 
 SEVERITY_RANK = {
     "low": 1,
@@ -85,6 +86,7 @@ BROAD_SUBJECTS = {
     "identity:group:system:unauthenticated",
     "identity:user:system:anonymous",
 }
+SUBJECT_PREFIXES = ("identity:group:", "identity:user:")
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 ROLE_PREFIX = "boundary:rbac_role:"
 NODE_ID_COLLISION = "k8s.node_id_collision"
@@ -107,6 +109,16 @@ NOT_WIDENED_SCORE = 1
 # the scanned source, so the change under review is what says so, and every
 # later call to the node scores lower for it.
 DATASTORE_RETYPED_SCORE = 3
+
+
+def broad_subject(node_id: str) -> bool:
+    """Whether a subject of a binding stands for everyone, or for everyone
+    who is signed in. It does in each Kubernetes environment of a scan."""
+    for prefix in SUBJECT_PREFIXES:
+        if node_id.startswith(prefix):
+            name = split_environment(node_id[len(prefix) :])[1]
+            return prefix + name in BROAD_SUBJECTS
+    return False
 
 
 def _names(value: Any) -> set[str]:
@@ -153,7 +165,8 @@ def _own_privileges(node_id: str, node: Node | None) -> set[str]:
     # The built-in roles exist in every cluster and are rarely declared.
     if (
         node_id.startswith(CLUSTER_ROLE_PREFIX)
-        and node_id[len(CLUSTER_ROLE_PREFIX) :] in BUILTIN_ADMIN_CLUSTER_ROLES
+        and split_environment(node_id[len(CLUSTER_ROLE_PREFIX) :])[1]
+        in BUILTIN_ADMIN_CLUSTER_ROLES
     ):
         flags.add("rbac_builtin_admin")
     return flags
@@ -315,7 +328,7 @@ def score_edge(
             signals.extend(f"privilege={flag}" for flag in privileges)
         if reach and reach.aggregated.get(edge.to_node):
             signals.append("aggregated_privilege")
-        if edge.from_node in BROAD_SUBJECTS:
+        if broad_subject(edge.from_node):
             score += BROAD_SUBJECT_SCORE
             signals.append("broad_subject")
         if edge.reason == "ClusterRoleBinding grants permissions":
@@ -360,8 +373,9 @@ def isolation_state(node: Node | None, direction: str) -> str:
     return state if state in ("isolated", "unrestricted") else "unknown"
 
 
-def isolation_namespace(node: Node) -> str | None:
-    """Namespace of a workload that records NetworkPolicy isolation.
+def isolation_scope(node: Node) -> str | None:
+    """Namespace of a workload that records NetworkPolicy isolation, as its
+    ID holds it: within its environment where the scan has several.
 
     Only Kubernetes workloads carry the record. A node without it, such as a
     Terraform workload, is not subject to NetworkPolicy and yields None.
@@ -372,6 +386,13 @@ def isolation_namespace(node: Node) -> str | None:
     return parts[1] if "network_isolation" in (node.metadata or {}) else None
 
 
+def isolation_namespace(node: Node) -> str | None:
+    """Namespace of such a workload by its name in the cluster, which is the
+    same in every environment."""
+    scope = isolation_scope(node)
+    return None if scope is None else split_environment(scope)[1]
+
+
 def unreplaced_isolation(
     node: Node, removed: Iterable[Node]
 ) -> Tuple[List[Tuple[str, str]], List[str]]:
@@ -379,13 +400,14 @@ def unreplaced_isolation(
 
     Isolation is compared by node ID, so a workload that is renamed away from
     its NetworkPolicy has no earlier state. It is compared with the workloads
-    that the change removes from the same namespace. Returns the directions
-    with the new state, and the removed workloads that were isolated in them.
+    that the change removes from the same namespace of the same environment.
+    Returns the directions with the new state, and the removed workloads that
+    were isolated in them.
     """
-    namespace = isolation_namespace(node)
+    namespace = isolation_scope(node)
     if namespace is None:
         return [], []
-    peers = [item for item in removed if isolation_namespace(item) == namespace]
+    peers = [item for item in removed if isolation_scope(item) == namespace]
     directions: List[Tuple[str, str]] = []
     isolated: set[str] = set()
     for direction in ISOLATION_LOSS_SCORE:
@@ -464,9 +486,16 @@ def merged_roles(diff: Diff) -> set[str]:
             if gap.code != NODE_ID_COLLISION:
                 continue
             kind, _, resource = gap.resource.partition(" ")
-            namespace, separator, name = resource.partition("/")
-            if kind == "Role" and separator:
-                merged.add(f"{ROLE_PREFIX}{namespace}:{name}")
+            if kind == "Role":
+                # The namespace may follow an environment, and the gap does
+                # not say where a name with a slash begins, so every reading
+                # is taken. One too many leaves a comparison undecided. One
+                # too few would let a widened role pass as narrowed.
+                merged.update(
+                    f"{ROLE_PREFIX}{resource[:index]}:{resource[index + 1 :]}"
+                    for index, char in enumerate(resource)
+                    if char == "/"
+                )
             elif kind == "ClusterRole":
                 merged.add(f"{CLUSTER_ROLE_PREFIX}{resource}")
     return merged

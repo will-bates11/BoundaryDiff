@@ -717,7 +717,9 @@ Terraform plan files can contain secrets and unrelated resource data.
 Pass one rendered YAML file or a directory and label its producer as `helm` or
 `kustomize`. Rendering, including any dependencies or template functions, happens
 before the scan. The provenance label records the declared origin of the input.
-You can combine a plan and rendered manifests in one resolved scan. Use
+You can combine a plan and rendered manifests in one resolved scan. A
+directory of rendered manifests can hold one directory for each environment;
+see [Kubernetes environments](#kubernetes-environments). Use
 `--path` independently for source-mode scans. `--require-complete` writes
 diagnostics and exits nonzero if analysis has known gaps.
 
@@ -911,9 +913,77 @@ a cluster or a load balancer. An inline role policy is identified by its
 resource label, not by its `name`.
 
 A Kubernetes resource is identified by kind, namespace, and name, wherever its
-manifest is. Scan one rendered environment at a time. Overlays of several
-environments under one scan path declare the same resource more than once, and
-those declarations merge into one node.
+manifest is. Overlays of several environments under one scan path declare the
+same resource more than once, and those declarations merge into one node
+unless the scan is told which directories are environments.
+
+#### Kubernetes environments
+
+Name the directory of each environment with `--kubernetes-environment`, on
+`scan` and on `pr-diff`, once for each:
+
+```bash
+boundarydiff scan --path . --out out --require-complete \
+  --kubernetes-environment overlays/dev --kubernetes-environment overlays/prod
+boundarydiff pr-diff --base-ref origin/main --head-ref HEAD --out diff \
+  --kubernetes-environment overlays/dev --kubernetes-environment overlays/prod
+```
+
+The manifests below such a directory are scanned as a cluster of their own.
+The ID of each of their nodes carries the directory in front of the
+namespace, or in front of the name where the ID has no namespace:
+
+| Without the option | In `overlays/prod` |
+| --- | --- |
+| `workload:shop:web` | `workload:overlays/prod/shop:web` |
+| `identity:sa:shop:app` | `identity:sa:overlays/prod/shop:app` |
+| `boundary:rbac_role:shop:reader` | `boundary:rbac_role:overlays/prod/shop:reader` |
+| `boundary:rbac_cluster_role:admin` | `boundary:rbac_cluster_role:overlays/prod/admin` |
+| `identity:user:alice` | `identity:user:overlays/prod/alice` |
+| `identity:group:system:authenticated` | `identity:group:overlays/prod/system:authenticated` |
+| `endpoint:www.example.com` | `endpoint:overlays/prod/www.example.com` |
+
+The Deployment `web` of `dev` and the one of `prod` are then two nodes, and a
+change to `prod` alone is reported for `prod`.
+
+- An environment is closed. A Service, a binding, a NetworkPolicy, a route,
+  and the aggregation of a ClusterRole reach the resources of their own
+  environment only. A service account is in the groups of its own
+  environment, and a group such as `system:authenticated` is as broad in each
+  environment as it is without the option.
+- `endpoint:public`, `endpoint:private`, `endpoint:network:any`, and
+  `endpoint:cidr:<block>` stay one node for every environment. The internet
+  and a block of addresses are the same thing everywhere.
+- Manifests outside every named directory are scanned together as one more
+  cluster, with the IDs they have without the option.
+- A directory is named from the scan path down, with `/` between its parts
+  and spelled as in the repository. A name with a `.` or `..` part, a
+  backslash, a colon, `*`, or `?` is rejected, and so is an environment inside
+  another. A directory that does not exist is an environment without
+  resources, so a comparison can span the change that adds it.
+- The scan does not run Kustomize or Helm. An overlay that patches a base in
+  another directory holds only the patches, so render each environment into a
+  directory of its own and name those:
+  `--rendered-kubernetes rendered --rendered-by kustomize
+  --kubernetes-environment dev --kubernetes-environment prod`. The option
+  needs a directory, not a single rendered file.
+- Every other scan option, such as `--kubernetes-provider`, applies to every
+  environment. The `namespaces` of `require_network_isolation` name a
+  namespace in every environment.
+- A resource that one environment declares twice is still a collision. Its
+  gap names it with the directory, as in `Deployment overlays/prod/shop/web`.
+- Scan both sides of a comparison with the same environments. The same
+  resource has one ID with the option and another without, and the diff would
+  report it as removed and added.
+
+No cluster accepts a slash in a namespace or in the name of a ServiceAccount,
+a Role, or a ClusterRole, so the directory of such an ID ends at the last
+slash before the namespace or the name. Outside an environment, a manifest
+that declares one of them with a slash is read the same way: a ServiceAccount
+of namespace `team/shop` holds what the group
+`team/system:serviceaccounts:shop` is granted, and a group named
+`team/system:authenticated` is scored as broad. If such a resource produces
+the ID of a resource of an environment, that is a `k8s.node_id_collision`.
 
 A workload of any kind and a Service share one form of ID,
 `workload:<namespace>:<name>`. A workload and the Service of the same name
@@ -926,7 +996,7 @@ A merge is never silent. The scan records a coverage gap, which
 
 | Code | Recorded when |
 | --- | --- |
-| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once, two workloads of different kinds share a namespace and name, or an Ingress host or a route hostname is `public`, is `private`, or contains a colon. |
+| `k8s.node_id_collision` | A kind, namespace, and name is declared more than once in one environment or outside every environment, two workloads of different kinds share a namespace and name, an Ingress host or a route hostname is `public`, is `private`, or contains a colon, or a resource outside every environment produces the ID of one inside. |
 | `terraform.node_id_collision` | One directory declares a resource twice, for example in an override file, or two declarations otherwise produce one ID. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one ID, for example a namespace named `lambda`. |
 
@@ -2068,10 +2138,10 @@ Coverage and identity:
   output, or data source is not resolved. It is a coverage gap, so code that
   wires IAM through modules cannot reach complete coverage in source mode
   ([#25](https://github.com/will-bates11/BoundaryDiff/issues/25)).
-- Several Kubernetes environments or overlays cannot be scanned in one run.
-  The repeated resources are a coverage gap, so scan each environment with its
-  own `--path`
-  ([#23](https://github.com/will-bates11/BoundaryDiff/issues/23)).
+- Several Kubernetes environments in one scan have to be named with
+  `--kubernetes-environment`, each as a directory of complete manifests. The
+  scan does not find them itself and does not apply overlays to a base. See
+  [Kubernetes environments](#kubernetes-environments).
 
 Usability:
 

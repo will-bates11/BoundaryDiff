@@ -7,6 +7,28 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `--kubernetes-environment`, on `scan` and on `pr-diff`, names a directory
+  whose Kubernetes manifests are one environment. Each is scanned as a
+  cluster of its own, and the IDs of its nodes carry the directory in front
+  of the namespace or the name, as in `workload:overlays/prod/shop:web`, so
+  overlays or rendered outputs of several environments no longer merge into
+  one node and a change to one environment is reported for it. The reserved
+  endpoints and CIDR blocks stay shared. Without the option a scan is
+  unchanged. See [Kubernetes environments](README.md#kubernetes-environments)
+  ([#23](https://github.com/will-bates11/BoundaryDiff/issues/23)).
+
+### Changed
+
+- A namespace, or the name of a ServiceAccount, Role, ClusterRole, user, or
+  group, that holds a slash is read as a name in an environment, with or
+  without the option. No cluster accepts such a namespace, ServiceAccount, or
+  role. A user or group whose name ends in a slash and a name such as
+  `system:authenticated` is now scored as a broad subject, and the
+  `namespaces` of `require_network_isolation` match the part of a namespace
+  after its last slash.
+
 ## 0.33.0 - 2026-12-26
 
 ### Added

@@ -15,9 +15,11 @@ from boundarydiff.diff.risk import assess_diff_risk
 from boundarydiff.model.artifacts import load_object, read_diff, read_graph
 from boundarydiff.model.boundary import BoundaryGraph, NodeType
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.model.environment import OPTION as ENVIRONMENT_OPTION
+from boundarydiff.model.environment import named_environments
 from boundarydiff.model.generator import generator_to_dict, mismatches, this_build
+from boundarydiff.parsers.environments import parse_k8s_environments
 from boundarydiff.parsers.gateway_api import named_gateway_classes
-from boundarydiff.parsers.k8s import parse_k8s_manifests
 from boundarydiff.parsers.rbac_aggregation import named_label_keys
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
@@ -163,6 +165,13 @@ EXCLUDE_HELP = (
     "coverage of the scan. Repeat for several paths."
 )
 
+KUBERNETES_ENVIRONMENT_HELP = (
+    "Directory below the scan root whose Kubernetes manifests are one "
+    "environment, with / between its parts. It is scanned as a cluster of "
+    "its own, and its node IDs carry the directory, as in "
+    "workload:overlays/prod/shop:web. Repeat for several environments."
+)
+
 # The names of the files that a source scan reads or reports. An excluded
 # file is recorded only if it is one of them.
 SCANNED_ENDINGS = (".yaml", ".yml", ".tf", *UNREAD_FORMATS)
@@ -179,11 +188,13 @@ def _build_graph(
     complete_classes: Iterable[str] = (),
     exclusions: PathExclusions = NO_EXCLUSIONS,
     excluded: Iterable[str] = (),
+    environments: Iterable[str] = (),
 ) -> BoundaryGraph:
     """Scan a directory. excluded are paths that were already taken out of
     it, which a snapshot of a commit is."""
-    k8s_graph = parse_k8s_manifests(
+    k8s_graph = parse_k8s_environments(
         scan_path,
+        environments,
         aggregation_label_keys=label_keys,
         provider=provider,
         complete_gateway_classes=complete_classes,
@@ -382,9 +393,17 @@ def _scan_graph(
     provider: Optional[str] = None,
     complete_classes: Iterable[str] = (),
     exclusions: PathExclusions = NO_EXCLUSIONS,
+    environments: Iterable[str] = (),
 ) -> BoundaryGraph:
     if not ref:
-        return _build_graph(path, label_keys, provider, complete_classes, exclusions)
+        return _build_graph(
+            path,
+            label_keys,
+            provider,
+            complete_classes,
+            exclusions,
+            environments=environments,
+        )
 
     if not _is_git_repo(path):
         raise RuntimeError(f"Path '{path}' is not a git repository, cannot use --ref")
@@ -394,7 +413,12 @@ def _scan_graph(
         # never written and the directory is then scanned whole.
         excluded = _export_git_ref(path, ref, temp_dir, exclusions)
         return _build_graph(
-            temp_dir, label_keys, provider, complete_classes, excluded=excluded
+            temp_dir,
+            label_keys,
+            provider,
+            complete_classes,
+            excluded=excluded,
+            environments=environments,
         )
 
 
@@ -580,12 +604,20 @@ def scan(
         None, "--complete-gateway-class", help=COMPLETE_GATEWAY_CLASS_HELP
     ),
     exclude: Optional[List[str]] = typer.Option(None, "--exclude", help=EXCLUDE_HELP),
+    kubernetes_environment: Optional[List[str]] = typer.Option(
+        None, ENVIRONMENT_OPTION, help=KUBERNETES_ENVIRONMENT_HELP
+    ),
 ):
     """Scan source or explicitly selected resolved inputs for trust boundaries."""
     try:
         label_keys = named_label_keys(aggregation_label_key or [])
         complete_classes = named_gateway_classes(complete_gateway_class or [])
         exclusions = PathExclusions(exclude or [])
+        environments = named_environments(kubernetes_environment or [])
+        if environments and path is None and rendered_kubernetes is None:
+            raise ValueError(
+                f"{ENVIRONMENT_OPTION} applies to a directory of manifests"
+            )
         if exclusions and path is None:
             raise ValueError("--exclude applies to a source --path")
         resolved = terraform_plan is not None or rendered_kubernetes is not None
@@ -605,6 +637,7 @@ def scan(
                 provider=_provider(kubernetes_provider),
                 complete_classes=complete_classes,
                 exclusions=exclusions,
+                environments=environments,
             )
         else:
             graphs = []
@@ -612,8 +645,9 @@ def scan(
                 graphs.append(parse_terraform_plan(terraform_plan))
             if rendered_kubernetes is not None and rendered_by is not None:
                 graphs.append(
-                    parse_k8s_manifests(
+                    parse_k8s_environments(
                         str(rendered_kubernetes),
+                        environments,
                         rendered_by=rendered_by.value,
                         aggregation_label_keys=label_keys,
                         provider=_provider(kubernetes_provider),
@@ -728,6 +762,9 @@ def pr_diff(
         None, "--complete-gateway-class", help=COMPLETE_GATEWAY_CLASS_HELP
     ),
     exclude: Optional[List[str]] = typer.Option(None, "--exclude", help=EXCLUDE_HELP),
+    kubernetes_environment: Optional[List[str]] = typer.Option(
+        None, ENVIRONMENT_OPTION, help=KUBERNETES_ENVIRONMENT_HELP
+    ),
 ):
     """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
     if not os.path.exists(repo):
@@ -741,13 +778,15 @@ def pr_diff(
         label_keys = named_label_keys(aggregation_label_key or [])
         provider = _provider(kubernetes_provider)
         complete = named_gateway_classes(complete_gateway_class or [])
-        # Both sides are read with the same exclusions.
+        # Both sides are read with the same exclusions and environments. An
+        # environment that the change adds is empty on the base side.
         exclusions = PathExclusions(exclude or [])
-        base_graph = _scan_graph(
-            repo, resolved_base, label_keys, provider, complete, exclusions
-        )
-        head_graph = _scan_graph(
-            repo, resolved_head, label_keys, provider, complete, exclusions
+        environments = named_environments(kubernetes_environment or [])
+        base_graph, head_graph = (
+            _scan_graph(
+                repo, ref, label_keys, provider, complete, exclusions, environments
+            )
+            for ref in (resolved_base, resolved_head)
         )
 
         if keep_scan_outputs:

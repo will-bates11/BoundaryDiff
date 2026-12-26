@@ -1,4 +1,5 @@
 import datetime
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 from urllib.parse import urlparse
@@ -18,6 +19,7 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.model.environment import scoped_id
 from boundarydiff.parsers.cluster_network_policy import GROUP as CLUSTER_POLICY_GROUP
 from boundarydiff.parsers.cluster_network_policy import (
     VERSIONS as CLUSTER_POLICY_VERSIONS,
@@ -435,6 +437,9 @@ CLUSTER_SCOPED_KINDS = {
 }
 
 
+MANIFEST_SUFFIXES = (".yaml", ".yml")
+
+
 def parse_k8s_manifests(
     path: str,
     *,
@@ -443,11 +448,18 @@ def parse_k8s_manifests(
     provider: str | None = None,
     complete_gateway_classes: Iterable[str] = (),
     exclusions: PathExclusions = NO_EXCLUSIONS,
+    manifests: Iterable[Tuple[str, str]] | None = None,
+    environment: str | None = None,
 ) -> BoundaryGraph:
     """Scan manifests. provider is the cloud provider of the target cluster,
     complete_gateway_classes are the classes whose Gateways are all in the
     scan, and exclusions are the paths of a directory scan that are not
-    read."""
+    read.
+
+    manifests are the files to scan in place of those below path, each as
+    its evidence path and its text. environment is the directory that they
+    are one environment of. Its resources then relate to one another alone,
+    and their node IDs carry it. See boundarydiff.model.environment."""
     # The relationship pass reports the manifest it was reading when a resource
     # has an unexpected shape, so the failure names a file instead of surfacing
     # a Python attribute or type error.
@@ -467,6 +479,8 @@ def parse_k8s_manifests(
             provider,
             complete_classes,
             exclusions,
+            manifests,
+            environment,
         )
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(
@@ -482,6 +496,8 @@ def _parse_k8s_manifests(
     provider: str | None = None,
     complete_classes: frozenset[str] = frozenset(),
     exclusions: PathExclusions = NO_EXCLUSIONS,
+    manifests: Iterable[Tuple[str, str]] | None = None,
+    environment: str | None = None,
 ) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
@@ -552,11 +568,11 @@ def _parse_k8s_manifests(
     declared: dict[tuple[str, str, str], list[str]] = {}
 
     # Pass 1: Collect Nodes and raw resources
-    suffixes = (".yaml", ".yml")
-    if rendered_by and not Path(path).is_dir():
-        manifests = (source_file(Path(path), suffixes),)
-    else:
-        manifests = source_files(path, suffixes, exclusions)
+    if manifests is None:
+        if rendered_by and not Path(path).is_dir():
+            manifests = (source_file(Path(path), MANIFEST_SUFFIXES),)
+        else:
+            manifests = source_files(path, MANIFEST_SUFFIXES, exclusions)
     for file_path, source in manifests:
         try:
             docs = list(yaml.load_all(source, Loader=ManifestLoader))
@@ -1317,11 +1333,15 @@ def _parse_k8s_manifests(
                 )
             )
 
+    # A collision names the resource as its node ID does, environment first.
+    within = f"{environment}/" if environment else ""
     for (kind, scope, name), files in declared.items():
         if len(files) > 1:
             # Two renderings of one object, for example overlays of several
             # environments. Their relationships are merged into one node.
-            resource = f"{kind} {scope}/{name}" if scope else f"{kind} {name}"
+            resource = (
+                f"{kind} {within}{scope}/{name}" if scope else f"{kind} {within}{name}"
+            )
             gaps.extend(
                 CoverageGap(
                     "k8s.node_id_collision",
@@ -1344,7 +1364,7 @@ def _parse_k8s_manifests(
                 CoverageGap(
                     "k8s.node_id_collision",
                     file_path,
-                    f"{kind} {scope}/{name}",
+                    f"{kind} {within}{scope}/{name}",
                     "Workloads of different kinds share a namespace and name "
                     "and are merged",
                 )
@@ -1353,8 +1373,21 @@ def _parse_k8s_manifests(
             )
 
     deduped_edges = list({edge_key(edge): edge for edge in edges}.values())
+    nodes = list(nodes_by_id.values())
+    if environment:
+        # Everything above resolved names within these manifests, as within
+        # one cluster. Only now do the IDs say which environment that is.
+        nodes = [replace(node, id=scoped_id(node.id, environment)) for node in nodes]
+        deduped_edges = [
+            replace(
+                edge,
+                from_node=scoped_id(edge.from_node, environment),
+                to_node=scoped_id(edge.to_node, environment),
+            )
+            for edge in deduped_edges
+        ]
     return BoundaryGraph(
-        nodes=list(nodes_by_id.values()),
+        nodes=nodes,
         edges=deduped_edges,
         coverage=ScanCoverage.collect(
             inputs,
