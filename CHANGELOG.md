@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.23.0 - 2026-12-25
+
 ### Added
 
 - The resources that configure the Service of a Gateway are read
