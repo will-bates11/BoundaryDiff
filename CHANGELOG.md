@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.27.0 - 2026-12-26
+
 ### Added
 
 - `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy` (`v1alpha1`) and
