@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.34.0 - 2026-12-26
+
 ### Added
 
 - `--kubernetes-environment`, on `scan` and on `pr-diff`, names a directory
