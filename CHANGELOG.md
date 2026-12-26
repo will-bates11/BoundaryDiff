@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.41.2 - 2026-12-26
+
 ### Changed
 
 - On Windows, the command no longer expands a leading `~` or a reference to
