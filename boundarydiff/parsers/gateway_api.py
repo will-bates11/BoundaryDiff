@@ -142,21 +142,30 @@ AWS_SCHEMES = {
 #   Envoy Gateway, internal/gatewayapi/contexts.go and
 #     internal/infrastructure/kubernetes/proxy/resource_provider.go: the
 #     envoyService of an EnvoyProxy sets the type, the load balancer class,
-#     annotations that are copied over those of the Gateway, and a patch.
-#     The EnvoyProxy is named by the parametersRef of the GatewayClass or of
-#     the Gateway. Up to version 1.6 that of the Gateway replaces that of
-#     the class, and later versions merge the two. mergeGateways gives every
-#     Gateway of the class one Service.
+#     annotations that are copied over those of the Gateway, and a patch
+#     that internal/utils/merge.go applies to the finished Service, as a
+#     strategic merge patch unless its type says JSONMerge. The EnvoyProxy
+#     is named by the parametersRef of the GatewayClass or of the Gateway,
+#     and that of the Gateway replaces that of the class. From version 1.8,
+#     internal/gatewayapi/envoyproxy_merge.go merges the two instead when
+#     that of the Gateway sets a mergeType other than Replace. mergeGateways
+#     on the EnvoyProxy of the class gives every Gateway of the class one
+#     Service, built from that EnvoyProxy alone, with the annotations of
+#     whichever Gateway is handled last.
 #   Cilium, operator/pkg/model/ingestion/gateway_config.go and
 #     translation/gateway-api/translator.go: the service of the
 #     CiliumGatewayClassConfig that the GatewayClass names sets the type,
 #     LoadBalancer or NodePort, and the load balancer class.
 #   NGINX Gateway Fabric, internal/controller/provisioner/objects.go and
 #     state/graph/nginxproxy.go: kubernetes.service of an NginxProxy sets
-#     the type, the load balancer class, and patches. The NginxProxy of the
-#     Gateway is merged field by field over that of the GatewayClass, and a
-#     service that leaves its type out is a LoadBalancer, which the API
-#     server writes into the resource. Before version 2.0 one Service made
+#     the type, the load balancer class, and patches, which applyPatches
+#     applies to the finished Service in order: a strategic merge patch
+#     unless the type says Merge or JSONPatch, and one without a value is
+#     passed over. The NginxProxy of the Gateway is merged field by field
+#     over that of the GatewayClass, and a service that leaves its type out
+#     is a LoadBalancer, which the API server writes into the resource. A
+#     list of patches on both is decoded entry over entry, so the result
+#     depends on what each entry leaves out. Before version 2.0 one Service made
 #     by the chart served every Gateway. Version 2.0 moved NginxProxy to
 #     v1alpha2, so that version in the scan is what says a Gateway has a
 #     Service of its own.
@@ -190,12 +199,19 @@ ISTIO_SERVICE_TYPE = "networking.istio.io/service-type"
 # the namespace Istio reads it in unless its installation renames it.
 ISTIO_CLASS_DEFAULTS = "gateway.istio.io/defaults-for-class"
 ISTIO_ROOT_NAMESPACE = "istio-system"
-# The parts of an Istio Service patch that do not decide where the Service
-# is reached from. Any other part that is not read establishes nothing.
-PATCH_PARTS = {
-    "metadata": {"annotations", "labels"},
-    "spec": {"loadBalancerClass", "ports", "type"},
-}
+# The parts of a Service patch that are read. Any other part establishes
+# nothing: it can decide where the Service is reached from, as externalIPs
+# does, or make a Service that the API server refuses. Istio builds a Service
+# that takes another type. Envoy Gateway and NGINX Gateway Fabric set fields
+# on theirs that the API server allows for one type alone, such as
+# externalTrafficPolicy, so a patch of the type is not read for them.
+PATCH_METADATA = frozenset({"annotations", "labels"})
+PATCH_SPEC = frozenset({"loadBalancerClass"})
+ISTIO_PATCH_SPEC = PATCH_SPEC | {"ports", "type"}
+# The types of patch that each controller defines. A JSON patch is a list of
+# operations, which is not applied.
+ENVOY_PATCHES = (None, "StrategicMerge", "JSONMerge")
+NGINX_PATCHES = (None, "StrategicMerge", "Merge", "JSONPatch")
 
 
 def _mapping(value: Any) -> dict:
@@ -412,16 +428,21 @@ def service_settings(kind: str, doc: dict) -> dict:
     spec = _mapping(doc.get("spec"))
     if kind == ENVOY_PROXY:
         provider = spec.get("provider")
-        settings: dict = {"merged": spec.get("mergeGateways"), "service": None}
+        settings: dict = {
+            "merged": spec.get("mergeGateways"),
+            "merge": spec.get("mergeType"),
+            "service": None,
+        }
         if provider is not None:
             provider = _mapping(provider)
             service = _mapping(_mapping(provider.get("kubernetes")).get("envoyService"))
+            patch = service.get("patch")
             settings["service"] = {
                 "provider": provider.get("type"),
                 "type": service.get("type"),
                 "annotations": _mapping(service.get("annotations")),
                 "class": service.get("loadBalancerClass"),
-                "patched": service.get("patch") is not None,
+                "patch": None if patch is None else _mapping(patch),
             }
         return settings
     if kind == CILIUM_CONFIG:
@@ -433,7 +454,9 @@ def service_settings(kind: str, doc: dict) -> dict:
         "set": service is not None,
         "type": _mapping(service).get("type"),
         "class": _mapping(service).get("loadBalancerClass"),
-        "patched": bool(_items(_mapping(service).get("patches"))),
+        "patches": [
+            _mapping(entry) for entry in _items(_mapping(service).get("patches"))
+        ],
     }
 
 
@@ -508,39 +531,58 @@ def _envoy_service(
     annotations: dict,
     resources: GatewayResources,
 ) -> Service | None:
-    proxies = []
-    for ref, where in (
-        (class_ref, _mapping(class_ref).get("namespace")),
-        # The reference of a Gateway has no namespace: it is to its own.
-        (gateway_ref, namespace),
-    ):
-        proxy = None
-        if ref is not None:
-            proxy = _settings(ref, ENVOY_PROXY, where, resources)
-            if proxy is None or not (
-                proxy["merged"] is None or proxy["merged"] is False
-            ):
-                return None
-        proxies.append(proxy)
-    of_class, of_gateway = proxies
-    if of_gateway is None:
+    of_class = of_gateway = None
+    if class_ref is not None:
+        of_class = _settings(
+            class_ref, ENVOY_PROXY, _mapping(class_ref).get("namespace"), resources
+        )
+        if of_class is None:
+            return None
+    merged = None if of_class is None else of_class["merged"]
+    if merged is True:
+        # The parameters of a merged Gateway are not read.
         chosen = of_class
-    elif of_class is None or of_class["service"] is None:
-        chosen = of_gateway
-    else:
-        # One version creates what the EnvoyProxy of the Gateway says alone
-        # and another merges the two, so nothing is established.
+    elif merged is not None and merged is not False:
         return None
+    elif gateway_ref is None:
+        chosen = of_class
+    else:
+        # The reference of a Gateway has no namespace: it is to its own.
+        of_gateway = _settings(gateway_ref, ENVOY_PROXY, namespace, resources)
+        if of_gateway is None or not (
+            of_gateway["merged"] is None or of_gateway["merged"] is False
+        ):
+            return None
+        if (
+            of_gateway["merge"] not in (None, "Replace")
+            and of_class is not None
+            and of_class["service"] is not None
+        ):
+            # A version that knows the mergeType merges the two, and an
+            # earlier one takes that of the Gateway alone.
+            return None
+        chosen = of_gateway
     service = chosen and chosen["service"]
     if service is None:
-        return ("LoadBalancer", annotations, None)
-    if service["provider"] != "Kubernetes" or service["patched"]:
+        built: Service | None = ("LoadBalancer", annotations, None)
+    elif service["provider"] != "Kubernetes":
         return None
-    return (
-        _or_default(service["type"]),
-        {**annotations, **service["annotations"]},
-        service["class"],
-    )
+    else:
+        built = (
+            _or_default(service["type"]),
+            {**annotations, **service["annotations"]},
+            service["class"],
+        )
+        patch = service["patch"]
+        if patch is not None:
+            if patch.get("type") not in ENVOY_PATCHES:
+                return None
+            built = _patched(built, patch.get("value"), PATCH_SPEC)
+    if merged is True and built is not None and built[0] != "ClusterIP":
+        # The annotations of the one Service are those of a Gateway that
+        # need not be in the scan. Its type is that of the class alone.
+        return None
+    return built
 
 
 def _cilium_service(
@@ -574,61 +616,78 @@ def _nginx_service(
     ]
     if gateway_ref is not None:
         proxies.append(_settings(gateway_ref, NGINX_PROXY, namespace, resources))
-    if any(
-        proxy is None or proxy["version"] != NGINX_VERSION or proxy["patched"]
-        for proxy in proxies
-    ):
+    if any(proxy is None or proxy["version"] != NGINX_VERSION for proxy in proxies):
         return None
     of_class, of_gateway = proxies[0], proxies[-1]
-    return (
+    if gateway_ref is not None and of_class["patches"] and of_gateway["patches"]:
+        return None
+    service: Service | None = (
         _or_default((of_gateway if of_gateway["set"] else of_class)["type"]),
         annotations,
         of_class["class"] if of_gateway["class"] is None else of_gateway["class"],
     )
-
-
-def _patched(service: Service, config_map: dict) -> Service | None:
-    """A Service after the patch of an Istio ConfigMap. None when the patch
-    holds something the scan does not evaluate."""
-    if "patch" not in config_map:
-        return service
-    if not isinstance(config_map["patch"], str):
-        return None
-    try:
-        patch = yaml.load(config_map["patch"], Loader=ManifestLoader)
-    except (ValueError, RecursionError, yaml.YAMLError):
-        return None
-    if not isinstance(patch, dict):
-        return None
-    parts = {}
-    for name, read in PATCH_PARTS.items():
-        # A part that is null removes what the Gateway set.
-        part = patch.get(name, {})
-        if not isinstance(part, dict) or not part.keys() <= read:
+    for patch in of_gateway["patches"] or of_class["patches"]:
+        if service is None or patch.get("type") not in NGINX_PATCHES:
             return None
-        parts[name] = part
-    if not patch.keys() <= PATCH_PARTS.keys():
+        if patch.get("value") is None:
+            continue
+        if patch.get("type") == "JSONPatch":
+            return None
+        service = _patched(service, patch["value"], PATCH_SPEC)
+    return service
+
+
+def _texts(part: Any) -> bool:
+    """Whether a part of a patch holds annotations or labels and no more.
+
+    A key that begins with $ is a directive of a strategic merge patch. The
+    values are strings, and a null removes one. The API server refuses any
+    other value, and the controller then drops the patch or the Service.
+    """
+    return isinstance(part, dict) and all(
+        isinstance(key, str)
+        and not key.startswith("$")
+        and isinstance(value, str | None)
+        for key, value in part.items()
+    )
+
+
+def _patched(
+    service: Service, patch: Any, spec_parts: frozenset[str]
+) -> Service | None:
+    """A Service after a strategic merge patch or a JSON merge patch. None
+    when the patch is no object or holds something the scan does not
+    evaluate.
+
+    In the parts that are read the two kinds of patch do the same: a value
+    replaces what is there, and a null removes it.
+    """
+    if not isinstance(patch, dict) or not patch.keys() <= {"metadata", "spec"}:
         return None
-    service_type, annotations, load_balancer_class = service
-    added = parts["metadata"].get("annotations", {})
-    if not isinstance(added, dict) or any(
-        # A key that begins with $ is a directive of the patch. Annotations
-        # are strings, and a null removes one.
-        not isinstance(key, str)
-        or key.startswith("$")
-        or not isinstance(value, str | None)
-        for key, value in added.items()
+    # A part that is null removes what the controller set.
+    metadata = patch.get("metadata", {})
+    spec = patch.get("spec", {})
+    if (
+        not isinstance(metadata, dict)
+        or not metadata.keys() <= PATCH_METADATA
+        or not isinstance(spec, dict)
+        or not spec.keys() <= spec_parts
     ):
         return None
+    added = metadata.get("annotations", {})
+    if not _texts(added) or not _texts(metadata.get("labels", {})):
+        return None
+    service_type, annotations, load_balancer_class = service
     annotations = {
         key: value
         for key, value in {**annotations, **added}.items()
         if value is not None
     }
-    spec = parts["spec"]
-    if spec.get("loadBalancerClass", "") is None:
-        # A null removes the class. A type that is null is none the scan
-        # knows, so it establishes nothing either.
+    if not isinstance(spec.get("loadBalancerClass", ""), str):
+        # A null removes the class, and no Service holds a class that is no
+        # text: the patch is then dropped, or the Service not created. A
+        # type that is null is none the scan knows, so it establishes
+        # nothing either.
         return None
     return (
         spec.get("type", service_type),
@@ -669,11 +728,17 @@ def _istio_service(
     )
     for key in config_maps:
         config_map = _agreed(resources.settings.get(key))
-        if config_map is None:
+        if config_map is None or service is None:
             return None
-        service = _patched(service, config_map)
-        if service is None:
+        if "patch" not in config_map:
+            continue
+        if not isinstance(config_map["patch"], str):
             return None
+        try:
+            patch = yaml.load(config_map["patch"], Loader=ManifestLoader)
+        except (ValueError, RecursionError, yaml.YAMLError):
+            return None
+        service = _patched(service, patch, ISTIO_PATCH_SPEC)
     return service
 
 

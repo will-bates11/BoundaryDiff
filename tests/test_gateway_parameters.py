@@ -343,10 +343,11 @@ def test_envoy_proxy_load_balancer_class_chooses_its_own_default(tmp_path):
     "patch", [{}, {"type": "StrategicMerge", "value": {"spec": {"type": "NodePort"}}}]
 )
 @pytest.mark.parametrize("service_type", ["LoadBalancer", "ClusterIP"])
-def test_envoy_proxy_patch_of_the_service_establishes_nothing(
+def test_envoy_proxy_patch_of_the_type_or_without_a_value_establishes_nothing(
     tmp_path, patch, service_type
 ):
-    """A patch can change anything, and the scan does not apply it."""
+    """What a patch does to the type of the Service is not read, and a
+    patch has to hold a value."""
     service = {"type": service_type, "annotations": INTERNAL, "patch": patch}
 
     assert _not_established(_envoy(tmp_path, _envoy_proxy(service)))
@@ -372,8 +373,11 @@ def test_envoy_proxy_of_another_provider_establishes_nothing(tmp_path, provider)
 
 
 @pytest.mark.parametrize("merge", [True, "true", 1, 0, "", {}, []])
-def test_envoy_proxy_that_merges_gateways_establishes_nothing(tmp_path, merge):
-    """One Service then serves every Gateway of the class."""
+def test_envoy_proxy_that_merges_gateways_on_a_load_balancer_establishes_nothing(
+    tmp_path, merge
+):
+    """One Service then serves every Gateway of the class, with the
+    annotations of one of them."""
     proxy = _envoy_proxy({"annotations": INTERNAL}, merge=merge)
 
     assert _not_established(_envoy(tmp_path / "a", proxy))
@@ -417,35 +421,29 @@ def test_envoy_proxy_of_the_gateway_is_in_its_namespace(tmp_path):
 
 
 @pytest.mark.parametrize("of_class", [UNSET, {"type": "ClusterIP"}])
-def test_envoy_proxy_of_the_gateway_over_one_of_the_class_that_sets_none(
-    tmp_path, of_class
-):
-    """Older versions take the one of the Gateway alone and newer ones merge
-    the two. Both agree when that of the class sets no provider."""
+def test_envoy_proxy_of_the_gateway_replaces_that_of_the_class(tmp_path, of_class):
+    """Every release takes that of the Gateway alone, unless it asks to be
+    merged with that of the class."""
     proxies = [
         _envoy_proxy(of_class),
         _envoy_proxy({"annotations": INTERNAL}, "own", "shop"),
     ]
     graph = _envoy(tmp_path, *proxies, gateway=_gateway(parameters=ENVOY_OWN))
 
-    if of_class is UNSET:
-        assert _established(graph, _private(ENVOY))
-    else:
-        assert _not_established(graph)
+    assert _established(graph, _private(ENVOY))
 
 
-def test_envoy_proxy_of_the_class_that_sets_a_provider_under_one_of_the_gateway(
+def test_envoy_proxy_of_the_gateway_that_sets_no_provider_replaces_one_that_does(
     tmp_path,
 ):
-    """Also when that of the Gateway sets none: one version then creates the
-    default Service and another that of the class."""
+    """The Service is then the default one, whatever that of the class says."""
     proxies = [
         _envoy_proxy({"annotations": INTERNAL}),
         _envoy_proxy(name="own", namespace="shop"),
     ]
     graph = _envoy(tmp_path, *proxies, gateway=_gateway(parameters=ENVOY_OWN))
 
-    assert _not_established(graph)
+    assert _established(graph, _public(ENVOY))
 
 
 @pytest.mark.parametrize(
@@ -897,7 +895,9 @@ def test_nginx_proxy_load_balancer_class_chooses_its_own_default(tmp_path):
 
 
 @pytest.mark.parametrize("service_type", ["LoadBalancer", "ClusterIP"])
-def test_nginx_proxy_patches_of_the_service_establish_nothing(tmp_path, service_type):
+def test_nginx_proxy_patches_of_the_service_type_establish_nothing(
+    tmp_path, service_type
+):
     patches = [{"type": "Merge", "value": {"spec": {"type": "NodePort"}}}]
     of_class = _nginx_proxy({"type": service_type, "patches": patches})
     of_gateway = _nginx_proxy({"patches": patches}, "own", "shop")

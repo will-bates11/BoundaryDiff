@@ -7,6 +7,54 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A patch of the Service of a Gateway is applied
+  ([#52](https://github.com/will-bates11/BoundaryDiff/issues/52)), so a
+  Gateway whose internal scheme annotation comes from a patch is `private`:
+  - Envoy Gateway: `envoyService.patch` of an `EnvoyProxy`, of type
+    `StrategicMerge` or `JSONMerge`.
+  - NGINX Gateway Fabric: `service.patches` of an `NginxProxy`, of type
+    `StrategicMerge` or `Merge`, in order.
+  - Read in a patch: `metadata.annotations` and `spec.loadBalancerClass`.
+    `metadata.labels` are ignored. Any other part, a `$` directive, a value
+    that is not text, a `JSONPatch`, and `patches` on both the class and the
+    Gateway keep the exposure `unknown`
+    ([#53](https://github.com/will-bates11/BoundaryDiff/issues/53)).
+- Merged Gateways of Envoy Gateway (`spec.mergeGateways: true` on the
+  `EnvoyProxy` of the class) are `private` when that `EnvoyProxy` makes the
+  one Service a `ClusterIP`. On any other type the exposure stays `unknown`:
+  the Service takes its annotations from a Gateway that need not be in the
+  scan.
+- The README gives the reason for each Gateway exposure that is not
+  evaluated: a `NodePort` Service, `spec.addresses`, Istio class defaults
+  outside `istio-system`, the Amazon VPC Lattice controller, the GKE class
+  `gke-td`, `XListenerSet`, and NGINX Gateway Fabric before 2.0.
+
+### Changed
+
+- Compatibility with 0.23.0:
+  - A Gateway whose `EnvoyProxy` or `NginxProxy` patches the Service moves
+    from `unknown` to `public` or `private` when the rules cover the patch.
+    The exposure is part of what identifies a relationship, so compare
+    snapshots written by one version.
+  - When the `GatewayClass` and the Gateway each name an `EnvoyProxy` and
+    that of the class sets a `spec.provider`, that of the Gateway now
+    decides, as it does in every release of Envoy Gateway unless it sets a
+    `spec.mergeType`. Such a Gateway moves from `unknown` to `public` or
+    `private`. With a `spec.mergeType` other than `Replace` it stays
+    `unknown`.
+  - An Istio patch whose `metadata.labels` are not a mapping of text, or
+    whose `spec.loadBalancerClass` is not text, now gives `unknown`
+    exposure. The API server refuses such a Service, and 0.23.0 ignored the
+    labels and took the class as one that is set.
+  - `envoyService.patch` that is not a mapping, and an entry of
+    `service.patches` that is not one, fail the scan with an error that
+    names the manifest.
+  - The scan takes NGINX Gateway Fabric 2.1 or later where an `NginxProxy`
+    has `patches`, and the `EnvoyProxyPatch` runtime flag of Envoy Gateway
+    to be on, which is its default.
+
 ## 0.23.0 - 2026-12-25
 
 ### Added
