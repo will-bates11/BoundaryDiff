@@ -2,6 +2,10 @@
 
 Thank you for your interest in contributing to BoundaryDiff! We welcome contributions from the community to help make this tool better for everyone.
 
+Everyone who takes part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report a suspected vulnerability as [SECURITY.md](SECURITY.md) describes, not in a
+public issue.
+
 ## Getting Started
 
 1.  **Fork the repository** on GitHub.

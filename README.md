@@ -1765,7 +1765,7 @@ read `boundary-policy.yaml` from the base revision of the change. Start from
 name before enabling the job. The templates have not yet been exercised on
 hosted runners ([#1](https://github.com/will-bates11/BoundaryDiff/issues/1)).
 
-The GitHub templates name each action by a full commit SHA, with the release as
+The GitHub template names each action by a full commit SHA, with the release as
 a comment, so a moved tag cannot change what your job runs. To be offered newer
 releases, configure Dependabot for the `github-actions` ecosystem in your
 repository, as [.github/dependabot.yml](.github/dependabot.yml) does here. The

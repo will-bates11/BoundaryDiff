@@ -7,6 +7,18 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A code of conduct (Contributor Covenant 2.1), a bug report template, and a
+  pull request template
+  ([#4](https://github.com/will-bates11/BoundaryDiff/issues/4)).
+
+### Removed
+
+- `examples/ci/release.yml`, a workflow for publishing to PyPI. BoundaryDiff is
+  not published there, and the directory now holds only the templates for
+  running BoundaryDiff in your own pipeline.
+
 ## 0.28.1 - 2026-12-26
 
 ### Changed
