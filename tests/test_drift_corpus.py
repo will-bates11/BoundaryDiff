@@ -204,6 +204,14 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "Env var EGRESS\\_PROXY points to Service" in report
         assert "network\\_exposure\\_rule" not in report
         assert "Passed." in report
+    if name == "gateway-tls-route":
+        assert (
+            "rule `no_new_public_ingress`: Unknown ingress exposure: "
+            "endpoint:ledger.example.test -&gt; workload:prod:ledger "
+            "(Gateway class or address scope not established)"
+        ) in report
+        assert "TLSRoute ingress to port 8443; Gateway prod/edge class nginx" in report
+        assert "k8s.resource\\_kind\\_unmodeled" not in report
     if name == "gateway-route-not-allowed":
         assert "endpoint:admin.example.test" not in report
         assert "Passed." in report

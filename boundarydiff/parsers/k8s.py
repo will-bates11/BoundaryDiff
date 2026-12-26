@@ -19,9 +19,12 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.gateway_api import (
+    AWS_CONFIGURATION,
+    AWS_GROUP,
     EXPOSURE_UNKNOWN,
     GATEWAY_GROUP,
     ROUTE_KINDS,
+    GatewayResources,
     route_graph,
 )
 from boundarydiff.parsers.manifest_yaml import ManifestLoader
@@ -218,10 +221,10 @@ EXPOSURE_KINDS = frozenset(
         "VirtualService",
     }
 )
-# Kinds that add listeners to a Gateway, in the standard and the experimental
-# channel of the Gateway API. A route can attach through one, which the scan
-# does not read.
-LISTENER_SET_KINDS = frozenset({"ListenerSet", "XListenerSet"})
+# Kinds that only configure a resource the scan reads. One of another group
+# is a kind of another project of the same name: it is no way in, so it is
+# not read and is no gap.
+PARAMETER_KINDS = frozenset({AWS_CONFIGURATION})
 GROUPED_EXPOSURE_KINDS = {
     "Mapping": frozenset({"getambassador.io"}),
     "Route": frozenset({"route.openshift.io"}),
@@ -259,10 +262,11 @@ _RBAC = frozenset({"rbac.authorization.k8s.io"})
 _GATEWAY = frozenset({GATEWAY_GROUP})
 KIND_GROUPS: dict[str, frozenset[str]] = {
     "Gateway": _GATEWAY,
-    "GRPCRoute": _GATEWAY,
-    "HTTPRoute": _GATEWAY,
+    **dict.fromkeys(ROUTE_KINDS, _GATEWAY),
     "GatewayClass": _GATEWAY,
+    "ListenerSet": _GATEWAY,
     "ReferenceGrant": _GATEWAY,
+    AWS_CONFIGURATION: frozenset({AWS_GROUP}),
     "ClusterRole": _RBAC,
     "ClusterRoleBinding": _RBAC,
     "CronJob": _BATCH,
@@ -307,7 +311,9 @@ def _foreign_group(kind: Any, doc: dict) -> str | None:
     if group is None or not isinstance(kind, str):
         return None
     if kind in KIND_GROUPS:
-        return None if group in KIND_GROUPS[kind] else group
+        if group in KIND_GROUPS[kind] or kind in PARAMETER_KINDS:
+            return None
+        return group
     if group == KNATIVE_SERVING_GROUP and kind in KNATIVE_SERVING_KINDS:
         return group
     if kind in CLUSTER_POLICY_KINDS or kind in NAMESPACED_POLICY_KINDS:
@@ -460,13 +466,9 @@ def _parse_k8s_manifests(
 
     # Store resources for 2nd pass
     policies: List[Dict[str, Any]] = []
-    # Gateway API: Gateways by (namespace, name), routes, and the
-    # ReferenceGrants of each namespace.
-    gateways: dict[tuple[str, Any], dict] = {}
+    # Gateway API: the routes, and what they are read against.
     routes: List[Dict[str, Any]] = []
-    reference_grants: dict[str, list[dict]] = {}
-    # The controllers that the GatewayClass manifests of each name declare.
-    gateway_classes: dict[Any, set] = {}
+    gateway_resources = GatewayResources(namespace_labels=namespaces, provider=provider)
     ingresses: List[Dict[str, Any]] = []
     pod_owners: List[Dict[str, Any]] = []
     role_bindings: List[Dict[str, Any]] = []
@@ -486,11 +488,10 @@ def _parse_k8s_manifests(
         *CLUSTER_POLICY_KINDS,
         "CiliumNetworkPolicy",
         *EXPOSURE_KINDS,
-        *LISTENER_SET_KINDS,
         "List",
-        "TCPRoute",
-        "TLSRoute",
-        "UDPRoute",
+        # The ListenerSet of the experimental channel, which adds listeners
+        # to a Gateway and is not read.
+        "XListenerSet",
         *THIRD_PARTY_WORKLOAD_KINDS,
     }
 
@@ -553,6 +554,10 @@ def _parse_k8s_manifests(
                             unevaluated_namespaces.add(policy_namespace)
                     continue
                 if not isinstance(kind, str) or kind not in KIND_GROUPS:
+                    continue
+                if kind in PARAMETER_KINDS and (
+                    _api_group(doc) not in KIND_GROUPS[kind]
+                ):
                     continue
                 inputs.add(file_path)
                 name = doc.get("metadata", {}).get("name", "")
@@ -654,8 +659,13 @@ def _parse_k8s_manifests(
                         }
                     )
 
-                elif kind == "Gateway":
-                    gateways[(namespace, name)] = {
+                elif kind in ("Gateway", "ListenerSet"):
+                    held = (
+                        gateway_resources.gateways
+                        if kind == "Gateway"
+                        else gateway_resources.listener_sets
+                    )
+                    held[(namespace, name)] = {
                         "doc": doc,
                         "file": str(file_path),
                         "name": name,
@@ -673,12 +683,19 @@ def _parse_k8s_manifests(
                     )
 
                 elif kind == "ReferenceGrant":
-                    reference_grants.setdefault(namespace, []).append(doc)
+                    gateway_resources.grants.setdefault(namespace, []).append(doc)
 
                 elif kind == "GatewayClass":
-                    gateway_classes.setdefault(name, set()).add(
-                        doc.get("spec", {}).get("controllerName")
-                    )
+                    spec = doc.get("spec", {})
+                    # Read where the manifest is known, so that an error
+                    # names it.
+                    _mapping(spec.get("parametersRef"))
+                    gateway_resources.classes.setdefault(name, []).append(spec)
+
+                elif kind == AWS_CONFIGURATION:
+                    gateway_resources.configurations.setdefault(
+                        (namespace, name), []
+                    ).append(doc.get("spec", {}))
 
                 elif kind == "NetworkPolicy":
                     policies.append(
@@ -941,15 +958,7 @@ def _parse_k8s_manifests(
     attached_gateways: dict[tuple[str, Any], None] = {}
     for route in routes:
         current_file[0] = route["file"]
-        result = route_graph(
-            route,
-            gateways,
-            reference_grants,
-            find_service_node,
-            namespaces,
-            gateway_classes,
-            provider,
-        )
+        result = route_graph(route, gateway_resources, find_service_node)
         for host in result.hostnames:
             _add_node(
                 nodes_by_id,
@@ -967,8 +976,8 @@ def _parse_k8s_manifests(
         gaps.append(
             CoverageGap(
                 "k8s.gateway_exposure_unknown",
-                gateways[key]["file"],
-                gateways[key]["name"],
+                gateway_resources.gateways[key]["file"],
+                gateway_resources.gateways[key]["name"],
                 EXPOSURE_UNKNOWN,
             )
         )

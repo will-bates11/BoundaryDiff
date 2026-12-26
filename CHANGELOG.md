@@ -7,6 +7,53 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `TLSRoute`, `TCPRoute`, and `UDPRoute` are read like an `HTTPRoute`
+  ([#49](https://github.com/will-bates11/BoundaryDiff/issues/49)). Each is
+  an endpoint that calls its backend Services where a listener of its parent
+  allows it, under the same rules for namespace, kind, section, port, and
+  hostname.
+  - A listener that lists no kinds takes those of its protocol: `TLS` takes
+    `TLSRoute` and `TCPRoute`, `TCP` takes `TCPRoute`, and `UDP` takes
+    `UDPRoute`.
+  - A `TCPRoute` or `UDPRoute` has no hostnames and is served under that of
+    its listener, or `*`.
+- `ListenerSet` is read. A route that names one as its parent is served by
+  the listeners of the set, if the Gateway of the set takes it through
+  `allowedListeners`, and has the exposure of that Gateway.
+- The exposure of a Gateway is established on two more providers:
+  - With `--kubernetes-provider azure`, the Application Gateway for
+    Containers class `azure-alb-external` is `public` and
+    `azure-alb-internal` is `private`.
+  - With `--kubernetes-provider aws`, a Gateway of an AWS Load Balancer
+    Controller class has the scheme of its `LoadBalancerConfiguration`:
+    `internet-facing` is `public`, and `internal`, the default, is
+    `private`. The `GatewayClass` must be in the scan, and so must each
+    configuration that it or the Gateway refers to.
+  - With `--kubernetes-provider gke`, the class `asm-l7-gxlb` is `public`.
+- A route that sets `useDefaultGateways` records
+  `k8s.route_parent_unmodeled`, since the Gateways that claim it are not
+  evaluated
+  ([#50](https://github.com/will-bates11/BoundaryDiff/issues/50)).
+
+### Changed
+
+- Compatibility with 0.20.0:
+  - A `TLSRoute`, `TCPRoute`, `UDPRoute`, or `ListenerSet` was a
+    `k8s.resource_kind_unmodeled` gap. A scan that holds one no longer has
+    that gap, and a route that a listener allows is now an endpoint and a
+    call. Until its Gateway establishes exposure, that call is `unknown`
+    with `k8s.gateway_exposure_unknown`, and `no_new_public_ingress` blocks
+    it by default.
+  - A route whose parent is a `ListenerSet` recorded
+    `k8s.route_parent_unmodeled`. It is now evaluated.
+  - On Azure and AWS, a Gateway that the rules above cover moves from
+    `unknown` to `public` or `private`. The exposure is part of what
+    identifies a relationship, so compare snapshots written by one version.
+  - A `LoadBalancerConfiguration` of `gateway.k8s.aws` is a scan input, and
+    one declared more than once is a `k8s.node_id_collision` gap.
+
 ## 0.20.0 - 2026-12-25
 
 ### Added

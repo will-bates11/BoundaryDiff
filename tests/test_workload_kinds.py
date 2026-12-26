@@ -639,11 +639,10 @@ def test_api_version_that_is_not_text_is_not_knative(tmp_path, api):
     assert _types(graph) == {"workload:shop:ledger": NodeType.WORKLOAD}
 
 
-@pytest.mark.parametrize("kind", ["TCPRoute", "TLSRoute", "UDPRoute"])
-def test_gateway_api_kinds_stay_gaps(tmp_path, kind):
+def test_listener_set_of_the_experimental_channel_stays_a_gap(tmp_path):
     doc = {
-        "apiVersion": "gateway.networking.k8s.io/v1",
-        "kind": kind,
+        "apiVersion": "gateway.networking.x-k8s.io/v1alpha1",
+        "kind": "XListenerSet",
         "metadata": {"name": "edge"},
     }
 

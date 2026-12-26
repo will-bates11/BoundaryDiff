@@ -1,19 +1,21 @@
 """Gateway API routes, read like Ingress rules.
 
-A hostname of an HTTPRoute or GRPCRoute is an endpoint, and a Service backend
-is a call to it.
+A hostname of a route is an endpoint, and a Service backend is a call to it.
+A TCPRoute or UDPRoute has no hostname and takes those of its listeners.
 
-A route is served by the listeners of its Gateway that allow it, by its
-namespace, its kind, and its hostnames, as the API defines. A route that no
-listener allows adds nothing. Where the scan cannot tell, because the labels
-of a namespace are not in it, the route is served, with a gap.
+A route is served by the listeners of its parent that allow it, by its
+namespace, its kind, and its hostnames, as the API defines. The parent is a
+Gateway, or a ListenerSet that a Gateway allows. A route that no listener
+allows adds nothing. Where the scan cannot tell, because the labels of a
+namespace are not in it, the route is served, with a gap.
 
 Whether an endpoint can be reached from the internet depends on the
-controller behind the class of the Gateway. A class establishes it only where
-its load balancer is documented and the scan is told the provider of the
-cluster. Otherwise the exposure of the call is unknown and the Gateway is a
-coverage gap. A wrong private is the dangerous error, so nothing is inferred
-from a name that only looks like one.
+controller behind the class of the Gateway. It is established only where the
+controller documents what decides it, the scan is told the provider of the
+cluster, and every manifest the decision rests on is in the scan. Otherwise
+the exposure of the call is unknown and the Gateway is a coverage gap. A
+wrong private is the dangerous error, so nothing is inferred from a name
+that only looks like one.
 
 A reference that the scan cannot confirm, to a Gateway, a Service, or across
 namespaces without a ReferenceGrant, is still a call, with a gap.
@@ -35,23 +37,44 @@ from boundarydiff.parsers.network_policy import NAMESPACE_NAME_LABEL
 from boundarydiff.parsers.network_policy import _matches as selector_matches
 
 GATEWAY_GROUP = "gateway.networking.k8s.io"
-ROUTE_KINDS = frozenset({"GRPCRoute", "HTTPRoute"})
+HTTP_KINDS = frozenset({"GRPCRoute", "HTTPRoute"})
+# Routes of a transport that has no hostname.
+HOSTLESS_KINDS = frozenset({"TCPRoute", "UDPRoute"})
+ROUTE_KINDS = HTTP_KINDS | HOSTLESS_KINDS | {"TLSRoute"}
 EXPOSURE_UNKNOWN = "Gateway class or address scope not established"
 GATEWAY_ABSENT = "Route parent Gateway is absent from the scan input"
+LISTENER_SET_ABSENT = "Route parent ListenerSet is absent from the scan input"
+LISTENER_SET_GATEWAY_ABSENT = "ListenerSet parent Gateway is absent from the scan input"
 ATTACHMENT_UNRESOLVED = (
     "Gateway listener selects namespaces by label and the labels of the "
     "route namespace are not in the scan input"
 )
-# Listener protocols that the API defines and that carry no HTTP, so a
-# listener of one takes no HTTPRoute or GRPCRoute unless it lists the kind.
-# Any other protocol belongs to an implementation and is not ruled out.
-NON_HTTP_PROTOCOLS = frozenset({"TCP", "TLS", "UDP"})
+LISTENER_SET_UNRESOLVED = (
+    "Gateway selects the namespaces of its ListenerSets by label and the "
+    "labels of the ListenerSet namespace are not in the scan input"
+)
+DEFAULT_GATEWAYS = "Route asks for default Gateways, which are not evaluated"
+# The route kinds that a listener of each protocol of the API takes when it
+# lists none. A TLSRoute needs a TLS listener, and a TCPRoute also forwards
+# what a TLS listener terminates. Any other protocol belongs to an
+# implementation and is not ruled out.
+PROTOCOL_KINDS = {
+    "HTTP": HTTP_KINDS,
+    "HTTPS": HTTP_KINDS,
+    "TLS": frozenset({"TCPRoute", "TLSRoute"}),
+    "TCP": frozenset({"TCPRoute"}),
+    "UDP": frozenset({"UDPRoute"}),
+}
 # The controller of the Gateway classes that GKE installs, and where the load
 # balancer of each class is reached from, as the GKE documentation of its
 # GatewayClass capabilities describes them: an internal class is reached from
 # the VPC network and the networks connected to it, an external one from the
 # internet. The class fixes the load balancer, so nothing on the Gateway
-# changes it. The mesh classes are not ways in and are left out.
+# changes it. asm-l7-gxlb is a global external load balancer built on Cloud
+# Service Mesh. The documentation does not name its controller: if it is
+# another one, a scan that holds its GatewayClass keeps the exposure unknown.
+# gke-td, the mesh class, is left out: the documentation does not say where
+# it is reached from.
 GKE_CONTROLLER = "networking.gke.io/gateway"
 GKE_CLASSES = {
     "gke-l7-rilb": ExposureState.PRIVATE,
@@ -63,6 +86,30 @@ GKE_CLASSES = {
     "gke-l7-regional-external-managed-mc": ExposureState.PUBLIC,
     "gke-l7-gxlb": ExposureState.PUBLIC,
     "gke-l7-gxlb-mc": ExposureState.PUBLIC,
+    "asm-l7-gxlb": ExposureState.PUBLIC,
+}
+# Azure Application Gateway for Containers. Its documentation of private
+# ingress says that the gateway class decides whether the ALB Controller
+# creates a public frontend or a private one, which has no public IP address
+# and is reached only through approved private endpoints.
+AZURE_CONTROLLER = "alb.networking.azure.io/alb-controller"
+AZURE_CLASSES = {
+    "azure-alb-external": ExposureState.PUBLIC,
+    "azure-alb-internal": ExposureState.PRIVATE,
+}
+# The AWS Load Balancer Controller. Its Gateway API documentation says that
+# the scheme of the load balancer is the scheme field of a
+# LoadBalancerConfiguration, that it defaults to internal, that the
+# configuration is referenced from the GatewayClass, the Gateway, or both,
+# and that the mergingMode of the configuration of the class says which of
+# the two wins a conflict, the class by default. A class has any name, so the
+# controller is known only from the GatewayClass.
+AWS_GROUP = "gateway.k8s.aws"
+AWS_CONFIGURATION = "LoadBalancerConfiguration"
+AWS_CONTROLLERS = frozenset({"gateway.k8s.aws/alb", "gateway.k8s.aws/nlb"})
+AWS_SCHEMES = {
+    "internal": ExposureState.PRIVATE,
+    "internet-facing": ExposureState.PUBLIC,
 }
 
 
@@ -82,6 +129,25 @@ def _items(value: Any) -> list:
     if not isinstance(value, list):
         raise TypeError("expected a list")
     return value
+
+
+@dataclass
+class GatewayResources:
+    """What a scan holds that its routes are read against."""
+
+    # Gateways and ListenerSets by (namespace, name).
+    gateways: dict[tuple[str, Any], dict] = field(default_factory=dict)
+    listener_sets: dict[tuple[str, Any], dict] = field(default_factory=dict)
+    # ReferenceGrants by namespace.
+    grants: dict[str, list[dict]] = field(default_factory=dict)
+    # The spec of each GatewayClass manifest of a name, and of each AWS
+    # LoadBalancerConfiguration manifest of a (namespace, name).
+    classes: dict[Any, list[dict]] = field(default_factory=dict)
+    configurations: dict[tuple[str, Any], list[dict]] = field(default_factory=dict)
+    # The labels of the Namespace manifests by name.
+    namespace_labels: dict[str, dict] = field(default_factory=dict)
+    # The cloud provider of the cluster, if the scan is told.
+    provider: str | None = None
 
 
 @dataclass
@@ -121,6 +187,9 @@ def _granted(
 
 def _matches(kind: str, rule: dict) -> str:
     """The requests a rule takes, for the reason of a call."""
+    if kind not in HTTP_KINDS:
+        # A rule of another kind takes every connection of its listener.
+        return ""
     texts = []
     # A rule without a match takes every request.
     for match in [_mapping(item) for item in _items(rule.get("matches"))] or [{}]:
@@ -138,9 +207,15 @@ def _matches(kind: str, rule: dict) -> str:
     return ", ".join(dict.fromkeys(texts))
 
 
-def _backends(rule: dict) -> list[tuple[dict, bool]]:
-    """The backends of a rule, and whether each only receives a mirror."""
+def _backends(rule: dict, filtered: bool) -> list[tuple[dict, bool]]:
+    """The backends of a rule, and whether each only receives a mirror.
+
+    filtered says whether rules of the kind have filters. Where they have
+    none the API server drops the field, so nothing is mirrored.
+    """
     backends = [(_mapping(ref), False) for ref in _items(rule.get("backendRefs"))]
+    if not filtered:
+        return backends
     mirrors = []
     for holder in (rule, *(ref for ref, _ in backends)):
         for item in map(_mapping, _items(holder.get("filters"))):
@@ -150,22 +225,125 @@ def _backends(rule: dict) -> list[tuple[dict, bool]]:
     return [*backends, *mirrors]
 
 
-def gateway_exposure(
-    class_name: Any, provider: str | None, classes: dict[Any, set]
-) -> Exposure:
-    """Where a Gateway of a class is reached from, if that is established.
+def _agreed(declarations: list[dict] | None) -> dict | None:
+    """The spec of a resource, if it is in the scan and its manifests agree."""
+    if declarations and all(spec == declarations[0] for spec in declarations):
+        return declarations[0]
+    return None
 
-    classes holds the controllers of the GatewayClass manifests in the scan.
-    A class of a documented name that another controller serves is not the
-    documented one.
+
+def _class_exposure(
+    states: dict[str, ExposureState],
+    controller: str,
+    product: str,
+    class_name: str,
+    resources: GatewayResources,
+) -> Exposure | None:
+    """The exposure that a class of a documented name establishes.
+
+    A class of that name that another controller serves is not the documented
+    one. A scan without the GatewayClass relies on the provider, which
+    installs these classes itself.
     """
-    if provider == "gke" and isinstance(class_name, str):
-        state = GKE_CLASSES.get(class_name)
-        if state is not None and classes.get(class_name, {GKE_CONTROLLER}) == {
-            GKE_CONTROLLER
-        }:
-            return Exposure(state, f"GKE Gateway class {class_name}")
-    return Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
+    state = states.get(class_name)
+    declared = resources.classes.get(class_name, [])
+    if state is None or any(
+        spec.get("controllerName") != controller for spec in declared
+    ):
+        return None
+    return Exposure(state, f"{product} class {class_name}")
+
+
+def _configuration(
+    ref: Any, namespace: Any, resources: GatewayResources
+) -> dict | None:
+    """The AWS LoadBalancerConfiguration that a parametersRef names.
+
+    Empty without a reference. None when the reference cannot be resolved.
+    """
+    if ref is None:
+        return {}
+    ref = _mapping(ref)
+    name = ref.get("name")
+    if (
+        ref.get("group") != AWS_GROUP
+        or ref.get("kind") != AWS_CONFIGURATION
+        or not isinstance(name, str)
+        or not isinstance(namespace, str)
+    ):
+        return None
+    return _agreed(resources.configurations.get((namespace, name)))
+
+
+def _aws_exposure(
+    gateway_spec: dict, namespace: str, class_name: str, resources: GatewayResources
+) -> Exposure | None:
+    """The exposure that the AWS Load Balancer Controller gives a Gateway."""
+    of_class = _agreed(resources.classes.get(class_name))
+    if of_class is None:
+        return None
+    controller = of_class.get("controllerName")
+    if not isinstance(controller, str) or controller not in AWS_CONTROLLERS:
+        return None
+    class_ref = of_class.get("parametersRef")
+    first = _configuration(class_ref, _mapping(class_ref).get("namespace"), resources)
+    # The reference of a Gateway has no namespace: it is to its own.
+    second = _configuration(
+        _mapping(gateway_spec.get("infrastructure")).get("parametersRef"),
+        namespace,
+        resources,
+    )
+    if first is None or second is None:
+        return None
+    # The mode is read from the configuration of the class alone.
+    mode = first.get("mergingMode")
+    if mode == "prefer-gateway":
+        first, second = second, first
+    elif mode is not None and mode != "prefer-gateway-class":
+        return None
+    scheme = second.get("scheme") if first.get("scheme") is None else first["scheme"]
+    if scheme is None:
+        return Exposure(
+            ExposureState.PRIVATE,
+            "AWS Load Balancer Controller default scheme internal",
+        )
+    state = AWS_SCHEMES.get(scheme) if isinstance(scheme, str) else None
+    if state is None:
+        return None
+    return Exposure(state, f"AWS Load Balancer Controller scheme {scheme}")
+
+
+def gateway_exposure(
+    gateway_spec: dict, namespace: str, resources: GatewayResources
+) -> Exposure:
+    """Where a Gateway is reached from, if that is established."""
+    class_name = gateway_spec.get("gatewayClassName")
+    exposure = None
+    if not isinstance(class_name, str):
+        pass
+    elif resources.provider == "gke":
+        exposure = _class_exposure(
+            GKE_CLASSES, GKE_CONTROLLER, "GKE Gateway", class_name, resources
+        )
+    elif resources.provider == "azure":
+        exposure = _class_exposure(
+            AZURE_CLASSES,
+            AZURE_CONTROLLER,
+            "Application Gateway for Containers",
+            class_name,
+            resources,
+        )
+        if (
+            exposure is not None
+            and exposure.state == ExposureState.PRIVATE
+            and _items(gateway_spec.get("addresses"))
+        ):
+            # A frontend that was made outside the cluster is named as an
+            # address. The class did not make it, so it does not describe it.
+            exposure = None
+    elif resources.provider == "aws":
+        exposure = _aws_exposure(gateway_spec, namespace, class_name, resources)
+    return exposure or Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
 
 
 def _allows_kind(listener: dict, route_kind: str) -> bool:
@@ -179,37 +357,41 @@ def _allows_kind(listener: dict, route_kind: str) -> bool:
             for item in map(_mapping, kinds)
         )
     # Without a list, the protocol decides.
-    return listener.get("protocol") not in NON_HTTP_PROTOCOLS
+    return route_kind in PROTOCOL_KINDS.get(listener.get("protocol"), ROUTE_KINDS)
 
 
 def _allows_namespace(
-    listener: dict,
-    gateway_namespace: str,
-    route_namespace: str,
+    namespaces: Any,
+    default: str,
+    own_namespace: str,
+    namespace: str,
     namespace_labels: dict[str, dict],
 ) -> bool | None:
-    """Whether a listener takes routes of a namespace. None is undecided."""
-    namespaces = _mapping(_mapping(listener.get("allowedRoutes")).get("namespaces"))
-    source = namespaces.get("from")
-    if source is None or source == "Same":
-        # The default of the API.
-        return route_namespace == gateway_namespace
+    """Whether a namespace rule takes a route or ListenerSet of a namespace.
+
+    None is undecided. default is what the API takes for a rule without a
+    from, and own_namespace is the namespace that Same means.
+    """
+    namespaces = _mapping(namespaces)
+    source = default if namespaces.get("from") is None else namespaces["from"]
+    if source == "Same":
+        return namespace == own_namespace
     if source == "All":
         return True
     if source == "None":
         return False
     if source != "Selector":
-        raise ValueError("unknown Gateway listener namespace setting")
+        raise ValueError("unknown Gateway namespace setting")
     if namespaces.get("selector") is None:
         # A selector that is not there selects nothing.
         return False
     labels = {
-        **namespace_labels.get(route_namespace, {}),
+        **namespace_labels.get(namespace, {}),
         # Every namespace carries its name as this label.
-        NAMESPACE_NAME_LABEL: route_namespace,
+        NAMESPACE_NAME_LABEL: namespace,
     }
     return selector_matches(
-        labels, _mapping(namespaces["selector"]), route_namespace in namespace_labels
+        labels, _mapping(namespaces["selector"]), namespace in namespace_labels
     )
 
 
@@ -249,22 +431,23 @@ def _attachment(
     route_kind: str,
     route_namespace: str,
     route_hostnames: list,
-    gateway_namespace: str,
-    gateway_spec: dict,
+    own_namespace: str,
+    spec: dict,
     section: Any,
     port: Any,
     namespace_labels: dict[str, dict],
 ) -> tuple[list, bool]:
-    """The hostnames a Gateway serves a route under, and whether any listener
+    """The hostnames a parent serves a route under, and whether any listener
     was undecided.
 
-    A route is attached when at least one of the listeners it names allows
-    it. A hostname of the route that no such listener shares is ignored, and
-    a route left without one is not attached.
+    spec is that of the Gateway or ListenerSet, in own_namespace. A route is
+    attached when at least one of the listeners it names allows it. A
+    hostname of the route that no such listener shares is ignored, and a
+    route left without one is not attached.
     """
     hostnames: list = []
     undecided = False
-    for listener in map(_mapping, _items(gateway_spec.get("listeners"))):
+    for listener in map(_mapping, _items(spec.get("listeners"))):
         if section is not None and listener.get("name") != section:
             continue
         if port is not None and listener.get("port") != port:
@@ -272,7 +455,11 @@ def _attachment(
         if not _allows_kind(listener, route_kind):
             continue
         allowed = _allows_namespace(
-            listener, gateway_namespace, route_namespace, namespace_labels
+            _mapping(listener.get("allowedRoutes")).get("namespaces"),
+            "Same",
+            own_namespace,
+            route_namespace,
+            namespace_labels,
         )
         if allowed is False:
             continue
@@ -283,34 +470,69 @@ def _attachment(
     return hostnames, undecided
 
 
+def _parent_kind(ref: dict) -> str | None:
+    """The kind that a parent reference names, if it is one the scan reads."""
+    group = GATEWAY_GROUP if ref.get("group") is None else ref.get("group")
+    kind = ref.get("kind") or "Gateway"
+    if group == GATEWAY_GROUP and kind in ("Gateway", "ListenerSet"):
+        return kind
+    return None
+
+
+def _set_gateway(
+    spec: dict, namespace: str, gateways: dict[tuple[str, Any], dict]
+) -> tuple[tuple[str, Any] | None, dict | None]:
+    """The Gateway that a ListenerSet adds listeners to, and its manifest if
+    the scan holds it. No Gateway when the parent is of another kind."""
+    ref = _mapping(spec.get("parentRef"))
+    if _parent_kind(ref) != "Gateway":
+        return None, None
+    key = (ref.get("namespace") or namespace, ref.get("name"))
+    return key, gateways.get(key)
+
+
+def _read(resource: dict, what: str, read: Callable[[dict], Any]) -> Any:
+    """What a part of a Gateway or ListenerSet says.
+
+    A shape that cannot be read is in that manifest, not in that of the
+    route, so the error names it.
+    """
+    try:
+        return read(_mapping(resource["doc"].get("spec")))
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{resource['file']}: invalid {what}") from exc
+
+
 def route_graph(
     route: dict,
-    gateways: dict[tuple[str, Any], dict],
-    grants: dict[str, list[dict]],
+    resources: GatewayResources,
     has_service: Callable[[Any, str], Any],
-    namespace_labels: dict[str, dict],
-    gateway_classes: dict[Any, set],
-    provider: str | None = None,
 ) -> RouteGraph:
-    """What a route adds. provider is the cloud provider of the cluster."""
+    """What a route adds to the graph."""
     kind = route["kind"]
     namespace = route["namespace"]
     spec = _mapping(route["doc"].get("spec"))
     evidence = Evidence(file=route["file"], resource_name=route["name"])
+    labels = resources.namespace_labels
     result = RouteGraph()
 
     def gap(code: str, message: str) -> None:
         result.gaps.append(CoverageGap(code, route["file"], route["name"], message))
 
+    if spec.get("useDefaultGateways") not in (None, "", "None"):
+        # Which Gateways claim the route is decided by the Gateways of the
+        # cluster, not by the route.
+        gap("k8s.route_parent_unmodeled", DEFAULT_GATEWAYS)
     parents = []
     for ref in map(_mapping, _items(spec.get("parentRefs"))):
-        group = GATEWAY_GROUP if ref.get("group") is None else ref.get("group")
-        if group != GATEWAY_GROUP or (ref.get("kind") or "Gateway") != "Gateway":
+        parent_kind = _parent_kind(ref)
+        if parent_kind is None:
             # A Service parent is a mesh route, which is not a way in.
             gap("k8s.route_parent_unmodeled", "Route parent is not a Gateway")
             continue
         parents.append(
             (
+                parent_kind,
                 ref.get("namespace") or namespace,
                 ref.get("name"),
                 ref.get("sectionName"),
@@ -327,7 +549,7 @@ def route_graph(
     backend_gaps = len(result.gaps)
     for rule in map(_mapping, _items(spec.get("rules"))):
         match = _matches(kind, rule)
-        for ref, mirrored in _backends(rule):
+        for ref, mirrored in _backends(rule, kind in HTTP_KINDS):
             name = ref.get("name")
             if (
                 ref.get("group")
@@ -341,7 +563,7 @@ def route_graph(
                 continue
             target_namespace = ref.get("namespace") or namespace
             if target_namespace != namespace and not _granted(
-                grants.get(target_namespace, []), kind, namespace, name
+                resources.grants.get(target_namespace, []), kind, namespace, name
             ):
                 gap(
                     "k8s.route_reference_not_granted",
@@ -353,54 +575,100 @@ def route_graph(
                     "k8s.route_service_unresolved",
                     "Route backend Service is absent from the scan input",
                 )
+            words = [
+                kind,
+                "ingress",
+                match,
+                "mirrored" if mirrored else "",
+                f"to port {ref.get('port')}",
+            ]
             calls.append(
-                (
-                    f"workload:{target_namespace}:{name}",
-                    f"{kind} ingress {match} {'mirrored ' if mirrored else ''}"
-                    f"to port {ref.get('port')}",
-                )
+                (f"workload:{target_namespace}:{name}", " ".join(filter(None, words)))
             )
 
     unconfirmed = result.gaps[backend_gaps:]
     del result.gaps[backend_gaps:]
-    route_hostnames = _items(spec.get("hostnames"))
-    undecided = False
-    for gateway_namespace, gateway_name, section, port in parents:
-        gateway = gateways.get((gateway_namespace, gateway_name))
-        where = f"Gateway {gateway_namespace}/{gateway_name}"
-        if gateway is None:
-            gap("k8s.route_gateway_unresolved", GATEWAY_ABSENT)
-            exposure = Exposure(ExposureState.UNKNOWN, GATEWAY_ABSENT)
-            where = f"{where} absent from the scan"
-            hostnames = route_hostnames or ["*"]
+    # The API server drops the hostnames of a kind that has none.
+    route_hostnames = [] if kind in HOSTLESS_KINDS else _items(spec.get("hostnames"))
+    undecided: list[str] = []
+    for parent_kind, parent_namespace, parent_name, section, port in parents:
+        where = f"{parent_kind} {parent_namespace}/{parent_name}"
+        # The manifest that holds the listeners, and the Gateway behind it.
+        gateway_key = (parent_namespace, parent_name)
+        if parent_kind == "Gateway":
+            holder = gateway = resources.gateways.get(gateway_key)
+            absent = GATEWAY_ABSENT if holder is None else None
         else:
-            try:
-                gateway_spec = _mapping(gateway["doc"].get("spec"))
-                hostnames, unsure = _attachment(
+            holder = resources.listener_sets.get(gateway_key)
+            gateway, absent = None, LISTENER_SET_ABSENT
+        unsure = []
+        if parent_kind == "ListenerSet" and holder is not None:
+            gateway_key, gateway = _read(
+                holder,
+                "ListenerSet parent",
+                lambda s: _set_gateway(s, parent_namespace, resources.gateways),
+            )
+            if gateway_key is None:
+                gap("k8s.route_parent_unmodeled", "ListenerSet parent is not a Gateway")
+                continue
+            where = f"{where} of Gateway {gateway_key[0]}/{gateway_key[1]}"
+            absent = LISTENER_SET_GATEWAY_ABSENT if gateway is None else None
+            if gateway is not None:
+                # A Gateway takes no ListenerSet unless it says so.
+                taken = _read(
+                    gateway,
+                    "Gateway allowedListeners",
+                    lambda s: _allows_namespace(
+                        _mapping(s.get("allowedListeners")).get("namespaces"),
+                        "None",
+                        gateway_key[0],
+                        parent_namespace,
+                        labels,
+                    ),
+                )
+                if taken is False:
+                    continue
+                if taken is None:
+                    unsure.append(LISTENER_SET_UNRESOLVED)
+        # A parent that is not in the scan cannot reject the route.
+        hostnames = route_hostnames or ["*"]
+        if holder is not None:
+            hostnames, open_selector = _read(
+                holder,
+                f"{parent_kind} listener",
+                lambda s: _attachment(
                     kind,
                     namespace,
                     route_hostnames,
-                    gateway_namespace,
-                    gateway_spec,
+                    parent_namespace,
+                    s,
                     section,
                     port,
-                    namespace_labels,
-                )
-            except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                # The shape that cannot be read is in the manifest of the
-                # Gateway, not in that of the route.
-                raise ValueError(
-                    f"{gateway['file']}: invalid Gateway listener"
-                ) from exc
+                    labels,
+                ),
+            )
             if not hostnames:
-                # No listener serves the route, so this Gateway is no way in
+                # No listener serves the route, so this parent is no way in
                 # for it.
                 continue
-            undecided = undecided or unsure
-            class_name = gateway_spec.get("gatewayClassName")
-            exposure = gateway_exposure(class_name, provider, gateway_classes)
+            if open_selector:
+                unsure.append(ATTACHMENT_UNRESOLVED)
+        undecided.extend(unsure)
+        if gateway is None:
+            gap("k8s.route_gateway_unresolved", absent)
+            exposure = Exposure(ExposureState.UNKNOWN, absent)
+            where = f"{where} absent from the scan"
+        else:
+            class_name, exposure = _read(
+                gateway,
+                "Gateway",
+                lambda s: (
+                    s.get("gatewayClassName"),
+                    gateway_exposure(s, gateway_key[0], resources),
+                ),
+            )
             if exposure.state == ExposureState.UNKNOWN:
-                result.gateways.append((gateway_namespace, gateway_name))
+                result.gateways.append(gateway_key)
             where = f"{where} class {class_name or 'unspecified'}"
         for host in hostnames:
             if host not in result.hostnames:
@@ -419,8 +687,8 @@ def route_graph(
                 )
     if result.hostnames:
         result.gaps.extend(unconfirmed)
-    if undecided:
-        gap("k8s.route_attachment_unresolved", ATTACHMENT_UNRESOLVED)
+    for message in undecided:
+        gap("k8s.route_attachment_unresolved", message)
     for host in result.hostnames:
         if str(host) in ("public", "private") or ":" in str(host):
             # Not a DNS name. The endpoint would merge with a node that stands

@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: prod
+spec:
+  ports:
+    - port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger
+  namespace: prod
+spec:
+  ports:
+    - port: 8443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: prod
+spec:
+  gatewayClassName: nginx
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+    - name: passthrough
+      port: 8443
+      protocol: TLS
+      tls:
+        mode: Passthrough
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+  namespace: prod
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - shop.example.test
+  rules:
+    - backendRefs:
+        - name: web
+          port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: ledger
+  namespace: prod
+spec:
+  parentRefs:
+    - name: edge
+  hostnames:
+    - ledger.example.test
+  rules:
+    - backendRefs:
+        - name: ledger
+          port: 8443

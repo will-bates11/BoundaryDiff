@@ -207,6 +207,17 @@
     "exit": 1,
     "decision": "rule no_new_public_ingress"
   },
+  "gateway-tls-route": {
+    "added_nodes": ["endpoint:ledger.example.test"],
+    "removed_nodes": [],
+    "added_edges": [
+      ["endpoint:ledger.example.test", "workload:prod:ledger", "calls"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": ["k8s.gateway_exposure_unknown"],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
   "gateway-route-not-allowed": {
     "added_nodes": [],
     "removed_nodes": [],

@@ -35,6 +35,7 @@ EXTERNAL = [
     "gke-l7-regional-external-managed-mc",
     "gke-l7-gxlb",
     "gke-l7-gxlb-mc",
+    "asm-l7-gxlb",
 ]
 GKE_CONTROLLER = "networking.gke.io/gateway"
 CALL = (
@@ -627,18 +628,21 @@ def test_rejected_parent_does_not_hide_an_accepting_one(tmp_path):
     assert _gaps(graph) == [("k8s.gateway_exposure_unknown", "open")]
 
 
-@pytest.mark.parametrize("kind", ["ListenerSet", "XListenerSet"])
 @pytest.mark.parametrize("api", [API, "gateway.networking.x-k8s.io/v1alpha1", None])
-def test_listener_set_is_a_gap(tmp_path, kind, api):
+def test_listener_set_of_the_experimental_channel_is_a_gap(tmp_path, api):
     """It adds listeners to a Gateway, which the scan does not read."""
-    doc = {"kind": kind, "metadata": {"name": "extra"}}
+    doc = {"kind": "XListenerSet", "metadata": {"name": "extra"}}
     if api:
         doc["apiVersion"] = api
 
     graph = _scan(tmp_path, doc)
 
     assert [(gap.code, gap.resource, gap.message) for gap in graph.coverage.gaps] == [
-        ("k8s.resource_kind_unmodeled", "extra", f"Resource kind {kind} is not modeled")
+        (
+            "k8s.resource_kind_unmodeled",
+            "extra",
+            "Resource kind XListenerSet is not modeled",
+        )
     ]
 
 
@@ -792,7 +796,6 @@ def test_gke_class_establishes_nothing_for_another_cluster(
         None,
         "",
         "gke-td",
-        "asm-l7-gxlb",
         "GKE-L7-RILB",
         "gke-l7-rilb ",
         "my-gke-l7-rilb",

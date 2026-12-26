@@ -64,6 +64,10 @@ public ingress and any added medium-or-higher risk finding.
   the Service. Its exposure is unknown, because the class of the Gateway does
   not establish it, so the public ingress rule blocks it. Both sides are
   incomplete for the same reason.
+- `gateway-tls-route` adds a `TLSRoute` that publishes the `ledger` Service
+  through the TLS passthrough listener of a Gateway. The route is an
+  endpoint that calls the Service, with unknown exposure, so the public
+  ingress rule blocks it as it blocks an `HTTPRoute`.
 - `gateway-route-not-allowed` adds an `HTTPRoute` in the namespace `team`
   that names a Gateway in `prod`. The listener of the Gateway takes routes of
   its own namespace only, so the Gateway does not serve the route: nothing
