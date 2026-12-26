@@ -1,0 +1,307 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/will-bates11/BoundaryDiff/blob/main/docs/schemas/boundaries.schema.json",
+  "title": "BoundaryDiff boundaries.json",
+  "description": "The trust-boundary graph of one scan.",
+  "type": "object",
+  "required": [
+    "nodes",
+    "edges",
+    "version"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/node"
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/edge"
+      }
+    },
+    "version": {
+      "description": "Version of the graph format.",
+      "const": "1.0"
+    },
+    "coverage": {
+      "$ref": "#/definitions/coverage"
+    },
+    "generator": {
+      "$ref": "#/definitions/generator"
+    }
+  },
+  "definitions": {
+    "generator": {
+      "description": "The build that wrote an artifact.",
+      "type": "object",
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The tool, boundarydiff.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}$"
+        },
+        "version": {
+          "description": "Its version.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}$"
+        }
+      }
+    },
+    "evidence": {
+      "description": "Where in the scanned input a node or a relationship comes from.",
+      "type": "object",
+      "required": [
+        "file",
+        "line_range",
+        "resource_name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "Path of the input file, relative to the scan root.",
+          "type": "string"
+        },
+        "line_range": {
+          "description": "Reserved. Null in every artifact written so far.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resource_name": {
+          "description": "Name of the resource in that file.",
+          "type": "string"
+        }
+      }
+    },
+    "exposure": {
+      "description": "The reachability of an ingress relationship.",
+      "type": "object",
+      "required": [
+        "state",
+        "basis"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "description": "Whether the source is reachable from outside.",
+          "enum": [
+            "public",
+            "private",
+            "unknown"
+          ]
+        },
+        "basis": {
+          "description": "The declaration that decides the state.",
+          "type": "string"
+        }
+      }
+    },
+    "node": {
+      "description": "A resource, an identity, a grant, or an endpoint.",
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "name",
+        "metadata"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Identifier, unique in the graph. See the node ID forms in formats.md.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Kind of node.",
+          "enum": [
+            "workload",
+            "datastore",
+            "identity",
+            "boundary",
+            "endpoint"
+          ]
+        },
+        "name": {
+          "description": "Name of the resource.",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "Facts about the resource that are compared between scans. The keys depend on the resource and are listed in formats.md.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "Absent when the node has no evidence.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/evidence"
+          }
+        }
+      }
+    },
+    "edge": {
+      "description": "A relationship between two nodes.",
+      "type": "object",
+      "required": [
+        "from_node",
+        "to_node",
+        "type",
+        "evidence",
+        "from_boundary",
+        "to_boundary",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_node": {
+          "description": "ID of the source node.",
+          "type": "string"
+        },
+        "to_node": {
+          "description": "ID of the target node.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Kind of relationship.",
+          "enum": [
+            "calls",
+            "reads",
+            "writes",
+            "assumes_identity",
+            "crosses_boundary"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/evidence"
+          }
+        },
+        "from_boundary": {
+          "description": "Reserved. Null in every artifact written so far.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_boundary": {
+          "description": "Reserved. Null in every artifact written so far.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "What declares the relationship, as text. It holds names from the scanned input.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exposure": {
+          "$ref": "#/definitions/exposure"
+        },
+        "network_rule": {
+          "description": "Present when a network rule declares the relationship: its direction.",
+          "enum": [
+            "ingress",
+            "egress"
+          ]
+        }
+      }
+    },
+    "gap": {
+      "description": "Something the scan read and could not evaluate.",
+      "type": "object",
+      "required": [
+        "code",
+        "file",
+        "resource",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "description": "Stable code of the gap. See the gap codes in formats.md.",
+          "type": "string"
+        },
+        "file": {
+          "description": "Input file of the resource, relative to the scan root.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Name or node ID of the resource.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What could not be evaluated.",
+          "type": "string"
+        }
+      }
+    },
+    "coverage": {
+      "description": "What a scan evaluated and what it could not.",
+      "type": "object",
+      "required": [
+        "status",
+        "inputs",
+        "gaps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "description": "incomplete with any gap, complete with inputs and no gap, empty otherwise.",
+          "enum": [
+            "complete",
+            "incomplete",
+            "empty"
+          ]
+        },
+        "inputs": {
+          "description": "Input files that hold a modeled resource, sorted.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/gap"
+          }
+        },
+        "origins": {
+          "description": "Kinds of input that were read. Absent when empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unmodeled_resources": {
+          "description": "Count of Terraform resources of types that are not evaluated and are no gap. Absent when zero.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "excluded": {
+          "description": "Paths left out with --exclude. Absent when empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

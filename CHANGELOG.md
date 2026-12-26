@@ -7,6 +7,24 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A reference for the `boundaries.json` and `diff.json` formats,
+  [docs/formats.md](docs/formats.md): an annotated example of each file, every
+  field, the forms of node IDs, the coverage gap codes, and the risk signals
+  with their points. Each format has a JSON Schema under `docs/schemas`. The
+  test suite validates the output of real scans and diffs against the
+  schemas, and fails when a field, a gap code, or a risk signal is written
+  and not described. The artifacts themselves are unchanged
+  ([#16](https://github.com/will-bates11/BoundaryDiff/issues/16)).
+- The example Rego policy has a second rule, which reads the type of an added
+  node and the exposure state of an added relationship in place of names.
+
+### Changed
+
+- `fastjsonschema` joins the development dependencies, for the schema tests.
+  Nothing that BoundaryDiff needs at run time changes.
+
 ## 0.30.0 - 2026-12-26
 
 ### Added

@@ -600,6 +600,12 @@ node IDs above. A name is a convention and not evidence, so prefer the
 - `diff.md`: before-and-after evidence, coverage, and risk summary
 - `policy.md`: optional policy decision and supporting evidence
 
+[docs/formats.md](docs/formats.md) is the reference for `boundaries.json` and
+`diff.json`: every field, the forms of node IDs, the coverage gap codes, and
+the risk signals with their points. Both formats have a JSON Schema in
+[docs/schemas](docs/schemas), which the test suite validates real output
+against.
+
 ## Threat-Model Use Cases
 
 - Detect new public endpoints
@@ -1000,7 +1006,10 @@ The JSON diff remains available for integrations. The policy report is written
 for pass and block decisions, including blocks caused by incomplete coverage.
 
 Rego policies use OPA with Rego v1 syntax and must define `data.boundarydiff.deny`
-as a collection of strings. Run trusted policy files only. The command exits nonzero
+as a collection of strings. The input is the diff in the format that
+[docs/formats.md](docs/formats.md) describes, and
+[examples/policies/no_public_db.rego](examples/policies/no_public_db.rego)
+shows a rule on node types and exposure. Run trusted policy files only. The command exits nonzero
 if OPA is unavailable, an evaluation fails, or a policy reports a violation.
 
 ## Scan coverage
@@ -1819,7 +1828,8 @@ depends on the type:
     contains a word for an access rule, a grant, or an endpoint, such as
     `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
     `public_ip`.
-- Any other type is counted and does not change the status. The summary shows
+- Any other type does not change the status. Every resource of a type that
+  is not evaluated is counted, whether it is a gap or not. The summary shows
   the count, as in `complete (4 inputs, 0 gaps, 37 resources not modeled)`, and
   `boundaries.json` records it as `coverage.unmodeled_resources`.
 
@@ -1992,8 +2002,6 @@ Usability:
   without a finding
   ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
-- The `boundaries.json` and `diff.json` formats have no reference documentation
-  ([#16](https://github.com/will-bates11/BoundaryDiff/issues/16)).
 - YAML policies cannot express reviewed exceptions
   ([#18](https://github.com/will-bates11/BoundaryDiff/issues/18)).
 

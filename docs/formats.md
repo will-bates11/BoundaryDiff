@@ -1,0 +1,630 @@
+# Artifact formats
+
+`boundarydiff scan` writes `boundaries.json`, the trust-boundary graph of one
+scan. `boundarydiff diff` and `boundarydiff pr-diff` write `diff.json`, the
+difference between two scans with its risk. This page describes every field
+that the current version writes to those two files, and the values that a
+policy or a script can rely on.
+
+Both files are UTF-8 JSON with sorted keys. Each has a JSON Schema (draft 07):
+
+- [schemas/boundaries.schema.json](schemas/boundaries.schema.json)
+- [schemas/diff.schema.json](schemas/diff.schema.json)
+
+The schemas are closed: an object holds the listed fields and no other. The
+test suite validates the output of real scans and diffs against them, and
+checks that this page names every field, gap code, and risk signal, so a
+field cannot be added to an artifact without being described here.
+
+The other output files (`boundaries.md`, `boundaries.dot`, `boundaries.html`,
+`diff.md`, `policy.md`) are reports for people. Their layout is not a format
+to parse.
+
+## Compatibility
+
+BoundaryDiff is pre-1.0. The artifact formats can change in any release, and
+[CHANGELOG.md](../CHANGELOG.md) calls out each such change. What holds today:
+
+- The schemas describe what this version writes. A release that adds,
+  removes, or renames a field changes the schema in the same commit.
+- An artifact records the version that wrote it in `generator`. Compare two
+  scans only when the same version wrote both: a change in what a version
+  models appears as a change in the diff. `diff --require-same-version` and
+  the `require_same_version` policy rule enforce it. See
+  [Artifact versions](../README.md#artifact-versions).
+- `version` in `boundaries.json` is the version of the graph format, `1.0`.
+  It has not changed so far, also across releases that added fields, so it
+  does not tell two releases apart. Use `generator` for that.
+- The commands read artifacts of older versions, which lack some of these
+  fields. The schemas do not describe those older artifacts.
+- Gap codes, type values, and the names of risk signals are identifiers:
+  a policy can match on them. The texts in `message`, `reason`, and `basis`
+  are written for people, hold names from the scanned input, and can be
+  reworded in any release. Do not match on them.
+
+## boundaries.json
+
+The scan of one Service of type `LoadBalancer` in namespace `shop`:
+
+```json
+{
+  "coverage": {
+    "gaps": [],
+    "inputs": [
+      "svc.yaml"
+    ],
+    "origins": [
+      "kubernetes-source"
+    ],
+    "status": "complete"
+  },
+  "edges": [
+    {
+      "evidence": [
+        {
+          "file": "svc.yaml",
+          "line_range": null,
+          "resource_name": "web"
+        }
+      ],
+      "exposure": {
+        "basis": "Service type LoadBalancer without an internal scheme",
+        "state": "public"
+      },
+      "from_boundary": null,
+      "from_node": "endpoint:public",
+      "reason": "Service type LoadBalancer exposes ports 443/TCP",
+      "to_boundary": null,
+      "to_node": "workload:shop:web",
+      "type": "calls"
+    }
+  ],
+  "generator": {
+    "name": "boundarydiff",
+    "version": "0.31.0"
+  },
+  "nodes": [
+    {
+      "evidence": [
+        {
+          "file": "svc.yaml",
+          "line_range": null,
+          "resource_name": "web"
+        }
+      ],
+      "id": "workload:shop:web",
+      "metadata": {},
+      "name": "web",
+      "type": "workload"
+    },
+    {
+      "id": "endpoint:public",
+      "metadata": {},
+      "name": "public",
+      "type": "endpoint"
+    }
+  ],
+  "version": "1.0"
+}
+```
+
+### Top level
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `nodes` | array of nodes | always | The resources, identities, grants, and endpoints of the scan. |
+| `edges` | array of relationships | always | The relationships between them. |
+| `version` | string | always | Version of the graph format, `1.0`. |
+| `coverage` | object | always from a scan command | What the scan evaluated and what it could not. See [Coverage](#coverage). |
+| `generator` | object | when BoundaryDiff is installed | The build that wrote the file: `name` is `boundarydiff` and `version` is its version. A checkout that runs without being installed writes none. |
+
+### Nodes
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | always | Identifier, unique in the graph. The diff compares nodes by it. See [Node IDs](#node-ids). |
+| `type` | string | always | One of the [node types](#node-types). |
+| `name` | string | always | Name of the resource. |
+| `metadata` | object | always | Facts about the resource that the diff compares. See [Node metadata](#node-metadata). Empty for most nodes. |
+| `evidence` | array of evidence | when there is any | Where the scanned input declares the node. A node that stands for something outside the input, such as `endpoint:public`, has none. |
+
+### Node types
+
+| Value | Stands for |
+| --- | --- |
+| `workload` | Something that runs: a Kubernetes workload or Service, an EC2 instance, a Lambda function, an ECS task definition. |
+| `datastore` | Something that holds data: a database, cache, or warehouse resource, or a Kubernetes workload declared a datastore with the `boundarydiff/datastore` annotation. |
+| `identity` | Something that acts: a ServiceAccount, an RBAC user or group, an IAM role or instance profile. |
+| `boundary` | Something that grants or limits access: a Role or ClusterRole, an IAM policy, a security group. |
+| `endpoint` | Somewhere traffic comes from or goes to: the internet, a private network, a hostname, a CIDR block, a load balancer. |
+
+### Relationships
+
+A relationship is an entry of `edges`.
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `from_node` | string | always | ID of the source node. |
+| `to_node` | string | always | ID of the target node. |
+| `type` | string | always | One of the [relationship types](#relationship-types). |
+| `evidence` | array of evidence | always | Where the scanned input declares the relationship. It can be empty. |
+| `reason` | string or null | always | What declares the relationship, as text for a report. |
+| `exposure` | object | on network relationships | Where the source is reached from. `state` is `public`, `private`, or `unknown`, and `basis` is the declaration that decides it, as text. `unknown` means the input does not establish it, which is not the same as private. A Service exposure, a route, a network policy rule, a security group rule, and a load balancer carry it. A grant and an identity assumption do not. |
+| `network_rule` | string | when a network rule declares the relationship | `ingress` or `egress`. A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy rule, or a security group rule. |
+| `from_boundary` | null | always | Reserved. No version has written a value. |
+| `to_boundary` | null | always | Reserved. No version has written a value. |
+
+Two relationships are the same when their nodes, type, reason, and exposure
+are the same. Evidence is not part of that, so moving a manifest to another
+file is no change.
+
+### Relationship types
+
+| Value | Stands for |
+| --- | --- |
+| `calls` | Traffic that can reach the target: a Service exposure, an Ingress or Gateway API route, an environment variable that names a Service. |
+| `reads` | Reserved for read access to a datastore. No parser writes it yet. |
+| `writes` | Reserved for write access to a datastore. No parser writes it yet. |
+| `assumes_identity` | The source runs as the target identity: a workload and its ServiceAccount, a function and its IAM role. |
+| `crosses_boundary` | A grant or a network permission: a RoleBinding, an IAM policy attachment, a NetworkPolicy rule, a security group rule, a load balancer scheme. |
+
+### Evidence
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `file` | string | Path of the input file, relative to the scan path. |
+| `resource_name` | string | Name or address of the resource in that file. |
+| `line_range` | null | Reserved. No version has written a value. |
+
+### Coverage
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `status` | string | always | `incomplete` when there is any gap, `complete` when there are inputs and no gap, `empty` when the scan found no modeled input. |
+| `inputs` | array of strings | always | The input files that hold a modeled resource, sorted. |
+| `gaps` | array of gaps | always | What the scan read and could not evaluate. |
+| `origins` | array of strings | when not empty | The [kinds of input](#input-origins) that were read. |
+| `unmodeled_resources` | integer | when above zero | Count of Terraform resources of types that are not evaluated. One of a type that can grant access or expose an endpoint is also a gap. The others are counted and nothing more. |
+| `excluded` | array of strings | when not empty | The paths left out with `--exclude`. A directory ends with `/`. See [Excluding paths](../README.md#excluding-paths). |
+
+A gap has four fields, all strings and all present:
+
+| Field | Meaning |
+| --- | --- |
+| `code` | One of the [coverage gap codes](#coverage-gap-codes). |
+| `file` | Input file of the resource, relative to the scan path. |
+| `resource` | Name, address, or node ID of the resource. |
+| `message` | What could not be evaluated, as text. |
+
+### Input origins
+
+| Value | Read from |
+| --- | --- |
+| `kubernetes-source` | Kubernetes manifests under a source path. |
+| `kubernetes-rendered:helm` | Manifests that `helm template` rendered. |
+| `kubernetes-rendered:kustomize` | Manifests that `kustomize build` rendered. |
+| `terraform-source` | Terraform configuration under a source path. |
+| `terraform-plan` | The JSON of a Terraform plan. |
+
+See [Resolved inputs](../README.md#resolved-inputs) for the rendered and
+planned kinds.
+
+## Node IDs
+
+An ID is a kind, then what tells the resource apart within that kind, joined
+by colons. A part in angle brackets stands for a value of the scanned input.
+A name can itself contain a colon, as in `identity:group:system:authenticated`,
+so read an ID from its prefix and do not split it on colons.
+
+| Form | Type | Stands for |
+| --- | --- | --- |
+| `workload:<namespace>:<name>` | `workload` or `datastore` | A Kubernetes workload of any kind, and the Service of the same name. |
+| `identity:sa:<namespace>:<name>` | `identity` | A ServiceAccount. |
+| `identity:user:<name>` | `identity` | A User subject of a RoleBinding or ClusterRoleBinding. |
+| `identity:group:<name>` | `identity` | A Group subject of a RoleBinding or ClusterRoleBinding. |
+| `boundary:rbac_role:<namespace>:<name>` | `boundary` | A Role. |
+| `boundary:rbac_cluster_role:<name>` | `boundary` | A ClusterRole. |
+| `endpoint:public` | `endpoint` | The internet. |
+| `endpoint:private` | `endpoint` | The private network around a cluster or a load balancer. |
+| `endpoint:network:any` | `endpoint` | The peers of a network policy rule that names none, which is every peer. |
+| `endpoint:cidr:<block>` | `endpoint` | A CIDR block that a network policy rule names. |
+| `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route. `*` for an Ingress rule that names none. |
+| `workload:ec2:<name>` | `workload` | An `aws_instance`. |
+| `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
+| `workload:ecs_task:<name>` | `workload` | An `aws_ecs_task_definition`. |
+| `identity:iam_role:<name>` | `identity` | An `aws_iam_role`, or a role that the input names without declaring it. |
+| `identity:iam_profile:<name>` | `identity` | An `aws_iam_instance_profile`. |
+| `boundary:iam_policy:<name>` | `boundary` | An `aws_iam_policy`, or a managed policy that the input names by ARN. |
+| `boundary:iam_policy_inline:<label>` | `boundary` | An `aws_iam_role_policy`, by its resource label. |
+| `boundary:iam_policy_inline:<label>:<policy>` | `boundary` | An `inline_policy` block of the role with that label, by the name of the policy, or by `#` and its position when the name is not a literal. |
+| `boundary:<name>` | `boundary` | An `aws_security_group`. |
+| `endpoint:<type>:<name>` | `endpoint` | A load balancer, with its resource type, as in `endpoint:aws_lb:web`. |
+| `datastore:<type>:<name>` | `datastore` | A datastore resource, with its resource type, as in `datastore:aws_db_instance:ledger`. |
+
+The `<name>` of a Terraform resource is its label in the scan path itself and
+the directory in front of the label elsewhere, as in `boundary:envs/prod/web`.
+In a plan it is the label for a resource of the root module and the full
+address for a resource of a child module. [Node identity](../README.md#node-identity)
+says what follows from this, and what happens when two resources produce one
+ID.
+
+## Node metadata
+
+`metadata` holds what the diff compares besides the type and the name: a
+node whose metadata differs between two scans is a modified node. The keys
+depend on what the node stands for. A key is absent when it does not apply.
+
+| Key | On | Value |
+| --- | --- | --- |
+| `rules` | Role, ClusterRole | The `rules` of the role as written. |
+| `aggregation_rule` | ClusterRole | The `aggregationRule` as written, when there is one. |
+| `aggregation_labels` | ClusterRole | The labels of the role that can decide aggregation, as an object. |
+| `aggregation_label_keys` | ClusterRole | The label keys named with `--aggregation-label-key`, when any are. |
+| `network_isolation` | Kubernetes workload | An object with `ingress` and `egress`, each `isolated`, `unrestricted`, or `unknown`: whether a NetworkPolicy selects the workload in that direction. |
+| `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
+| `policy_sha256` | IAM role, IAM policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. |
+| `policy_statements` | IAM role, IAM policy | The statements of that document as written, when the scan can read them. |
+| `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
+| `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
+| `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. |
+| `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
+
+[Risk scoring](../README.md#risk-scoring) describes the privilege flags and
+how a change of each key is scored.
+
+## Coverage gap codes
+
+A gap says that the scan read something and could not evaluate it, so the
+graph may lack a node or a relationship. The `require_complete_coverage`
+policy rule and `scan --require-complete` block any gap. The prefix says
+where the gap comes from: `k8s` for Kubernetes input, `terraform` for
+Terraform input, `scan` for the two together.
+
+| Code | Recorded when |
+| --- | --- |
+| `k8s.datastore_annotation_invalid` | The `boundarydiff/datastore` annotation of a resource is not `true` or `false`. |
+| `k8s.gateway_exposure_unknown` | The class or the address of a Gateway does not establish where it is reached from. |
+| `k8s.ingress_backend_unmodeled` | An Ingress backend does not reference a Service. |
+| `k8s.ingress_exposure_unknown` | The controller or the scheme of an Ingress is not established. |
+| `k8s.ingress_service_unresolved` | The Service that an Ingress backend names is not in the scan input. |
+| `k8s.network_policy_unresolved` | A network policy selects by labels that the input does not show, or has a part that is not evaluated. |
+| `k8s.node_id_collision` | Two Kubernetes resources produce one node ID and are merged, or a hostname would produce the ID of a reserved endpoint. |
+| `k8s.resource_kind_unmodeled` | A resource of a kind that can grant access or expose a workload is not evaluated. |
+| `k8s.route_attachment_unresolved` | Whether a Gateway listener accepts a route depends on something the input does not show. |
+| `k8s.route_backend_unmodeled` | A route backend does not reference a Service. |
+| `k8s.route_gateway_unresolved` | The Gateway or ListenerSet that a route names, or a default Gateway that it asks for, is not in the scan input. |
+| `k8s.route_parent_unmodeled` | The parent of a route or of a ListenerSet is of a kind or a scope that is not evaluated. |
+| `k8s.route_reference_not_granted` | A route backend in another namespace has no ReferenceGrant in the scan input. |
+| `k8s.route_service_unresolved` | The Service that a route backend names is not in the scan input. |
+| `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
+| `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
+| `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean. |
+| `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source. |
+| `terraform.file_format_unsupported` | The scan path holds Terraform JSON or OpenTofu files, which are not read. |
+| `terraform.iam_attachment_unresolved` | The role or the policy of an IAM attachment does not resolve. |
+| `terraform.iam_inline_role_unresolved` | The role of an inline policy does not resolve. |
+| `terraform.iam_policy_unresolved` | An IAM policy document cannot be evaluated from the source. |
+| `terraform.load_balancer_scheme_unresolved` | The `internal` argument of a load balancer is not a literal boolean. |
+| `terraform.module_unresolved` | A module call is present. What a child module declares is outside a source scan. |
+| `terraform.node_id_collision` | Two Terraform declarations produce one node ID and are merged. |
+| `terraform.plan_incomplete` | Terraform reports that the plan is incomplete or holds deferred changes. |
+| `terraform.plan_peer_unmodeled` | A planned security group rule has a self reference or a prefix list as its peer. |
+| `terraform.plan_resource_unmodeled` | A planned resource is of a type that is not evaluated. |
+| `terraform.plan_value_unavailable` | A planned field that the scan needs is absent, unknown until apply, or sensitive. |
+| `terraform.plan_value_unmodeled` | A planned field has a value of a type that the scan does not read. |
+| `terraform.plan_values_unavailable` | A planned resource has no values. |
+| `terraform.resource_type_unmodeled` | A resource of a type that can grant access or expose an endpoint is not evaluated. |
+| `terraform.security_group_cidr_unmodeled` | A security group rule names a CIDR block other than the whole internet. |
+| `terraform.security_group_direction_unresolved` | The direction of a security group rule does not resolve. |
+| `terraform.security_group_dynamic_rule` | A security group has `dynamic` rule blocks, which a source scan cannot expand. |
+| `terraform.security_group_peer_unmodeled` | A security group rule has neither a modeled CIDR block nor a security group as its peer. |
+| `terraform.security_group_peer_unresolved` | The peer security group of a rule is absent or does not resolve. |
+| `terraform.security_group_rule_unmodeled` | A security group rule resource is of a type that a source scan does not read. |
+| `terraform.security_group_target_unresolved` | The security group that a rule belongs to is absent or does not resolve. |
+| `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload does not resolve. |
+
+[Scan coverage](../README.md#scan-coverage) and the sections after it describe
+when each part of the input is evaluated.
+
+## diff.json
+
+The diff of two scans of that Service, the first with type `ClusterIP` and the
+second with type `LoadBalancer`:
+
+```json
+{
+  "added_edges": [
+    {
+      "evidence": [
+        {
+          "file": "svc.yaml",
+          "line_range": null,
+          "resource_name": "web"
+        }
+      ],
+      "exposure": {
+        "basis": "Service type LoadBalancer without an internal scheme",
+        "state": "public"
+      },
+      "from_boundary": null,
+      "from_node": "endpoint:public",
+      "reason": "Service type LoadBalancer exposes ports 443/TCP",
+      "risk_score": 6,
+      "severity": "high",
+      "signals": [
+        "edge_type=calls",
+        "exposure=public",
+        "public_source"
+      ],
+      "to_boundary": null,
+      "to_node": "workload:shop:web",
+      "type": "calls"
+    }
+  ],
+  "added_nodes": [
+    {
+      "id": "endpoint:public",
+      "metadata": {},
+      "name": "public",
+      "risk_score": 6,
+      "severity": "high",
+      "signals": [
+        "node_type=endpoint",
+        "new_endpoint",
+        "public_endpoint"
+      ],
+      "type": "endpoint"
+    }
+  ],
+  "coverage": {
+    "base": {
+      "gaps": [],
+      "inputs": [
+        "svc.yaml"
+      ],
+      "origins": [
+        "kubernetes-source"
+      ],
+      "status": "complete"
+    },
+    "head": {
+      "gaps": [],
+      "inputs": [
+        "svc.yaml"
+      ],
+      "origins": [
+        "kubernetes-source"
+      ],
+      "status": "complete"
+    }
+  },
+  "generator": {
+    "name": "boundarydiff",
+    "version": "0.31.0"
+  },
+  "removed_edges": [],
+  "removed_nodes": [],
+  "risk": {
+    "findings": [
+      {
+        "change": "added",
+        "edge_type": "calls",
+        "exposure": {
+          "basis": "Service type LoadBalancer without an internal scheme",
+          "state": "public"
+        },
+        "from_node": "endpoint:public",
+        "id": "endpoint:public->workload:shop:web:calls",
+        "kind": "edge",
+        "reason": "Service type LoadBalancer exposes ports 443/TCP",
+        "score": 6,
+        "severity": "high",
+        "signals": [
+          "edge_type=calls",
+          "exposure=public",
+          "public_source"
+        ],
+        "to_node": "workload:shop:web"
+      },
+      {
+        "change": "added",
+        "id": "endpoint:public",
+        "kind": "node",
+        "node_type": "endpoint",
+        "reason": "new node introduced",
+        "score": 6,
+        "severity": "high",
+        "signals": [
+          "node_type=endpoint",
+          "new_endpoint",
+          "public_endpoint"
+        ]
+      }
+    ],
+    "summary": {
+      "added_findings": 2,
+      "counts": {
+        "critical": 0,
+        "high": 2,
+        "low": 0,
+        "medium": 0
+      },
+      "max_severity": "high",
+      "total_score": 12
+    }
+  },
+  "snapshot_generators": {
+    "base": {
+      "name": "boundarydiff",
+      "version": "0.31.0"
+    },
+    "head": {
+      "name": "boundarydiff",
+      "version": "0.31.0"
+    }
+  }
+}
+```
+
+### Top level
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `added_nodes` | array of nodes | always | Nodes of the head that the base lacks, and the head state of each node that differs. |
+| `removed_nodes` | array of nodes | always | Nodes of the base that the head lacks, and the base state of each node that differs. |
+| `added_edges` | array of relationships | always | Relationships of the head that the base lacks. |
+| `removed_edges` | array of relationships | always | Relationships of the base that the head lacks. |
+| `risk` | object | always | The findings and their totals. See [Risk](#risk). |
+| `snapshot_generators` | object | always | `base` and `head`: the `generator` of each scan, or null for a scan that records none. |
+| `coverage` | object | when either scan has coverage | `base` and `head`: the [coverage](#coverage) of each scan, or null for a scan that has none. |
+| `generator` | object | when BoundaryDiff is installed | The build that wrote the diff. |
+
+The nodes and relationships have the fields they have in `boundaries.json`.
+A modified node or relationship has no entry of its own: it is in the removed
+list with its base state and in the added list with its head state. A node is
+modified when its ID is on both sides and its type, name, or metadata
+differs.
+
+An entry of `added_nodes` or `added_edges` that has a finding carries three
+more fields, copied from the finding so that a policy can read one record:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `risk_score` | integer | The `score` of the finding. |
+| `severity` | string | The `severity` of the finding. |
+| `signals` | array of strings | The `signals` of the finding. |
+
+Removed entries carry none of the three.
+
+### Risk
+
+`risk` has two fields. `findings` holds one finding for each entry of
+`added_nodes` and `added_edges`, highest score first. `summary` holds the
+totals:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `total_score` | integer | Sum of the scores of all findings. |
+| `max_severity` | string | The highest severity among the findings, `low` when there are none. |
+| `counts` | object | The number of findings of each severity: `critical`, `high`, `medium`, `low`. |
+| `added_findings` | integer | The number of findings. |
+
+A finding:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `kind` | string | always | `node` or `edge`. |
+| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. |
+| `id` | string | always | The node ID, or `<from_node>-><to_node>:<type>` for a relationship. |
+| `score` | integer | always | At most 10. |
+| `severity` | string | always | `low` below 3, `medium` from 3, `high` from 6, `critical` from 9. |
+| `signals` | array of strings | always | What the score is made of. See [Risk signals](#risk-signals). |
+| `reason` | string or null | always | For a relationship its `reason`. For a node a text that says what changed. |
+| `node_type` | string | on a node finding | The `type` of the node. |
+| `from_node` | string | on a relationship finding | ID of the source node. |
+| `to_node` | string | on a relationship finding | ID of the target node. |
+| `edge_type` | string | on a relationship finding | The `type` of the relationship. |
+| `exposure` | object | on a relationship finding with exposure | The `exposure` of the relationship. |
+
+## Risk signals
+
+A signal is a name, or a name and a value joined by `=`. A score is the
+[base score](#base-scores) of the node or relationship plus the points of its
+signals, and at most 10. The table gives the points each signal stands for.
+Where a signal carries a value, the first column is the name in front of the
+`=`. The test suite computes the score of real findings from these tables and
+compares it with the score that was written.
+
+| Signal | On | Points | Meaning |
+| --- | --- | --- | --- |
+| `edge_type` | relationship | base | Carries the relationship type, which decides the base score. |
+| `exposure` | relationship | 0 | Carries the exposure state, when the relationship has exposure. |
+| `public_source` | relationship | 4 | The exposure state is `public`, or without exposure the source is `endpoint:public` or a CIDR block of the whole internet. |
+| `identity_assumption` | relationship | 2 | The type is `assumes_identity`. |
+| `privileged_identity` | relationship | 3 | The identity that is assumed holds a privilege flag. |
+| `identity_privilege` | relationship | 0 | Carries one privilege flag of that identity. |
+| `sensitive_destination` | relationship | 3 | The target is a datastore or the security group of one, or its name holds a marker of one. |
+| `privilege` | both | 3 | Carries one privilege flag of the role, policy, or identity. The points are added once, however many flags there are. |
+| `aggregated_privilege` | both | 0 | A privilege flag of a ClusterRole comes from a role aggregated into it. |
+| `broad_subject` | relationship | 3 | A grant to every authenticated user, every ServiceAccount, or every unauthenticated caller. |
+| `cluster_scope` | relationship | 1 | A grant made by a ClusterRoleBinding. |
+| `network_exposure_rule` | relationship | 1 | The relationship has `network_rule`. |
+| `node_type` | node | base | Carries the node type, which decides the base score. |
+| `new_endpoint` | node | 0 | An added endpoint. |
+| `new_identity` | node | 0 | An added identity. |
+| `new_boundary` | node | 0 | An added boundary. |
+| `modified_endpoint` | node | 0 | An endpoint that differs from the base. |
+| `modified_identity` | node | 0 | An identity that differs from the base. |
+| `modified_boundary` | node | 0 | A boundary that differs from the base. |
+| `public_endpoint` | node | 3 | An endpoint that a relationship of the head reaches with public exposure, or `endpoint:public` when none has exposure. |
+| `privilege_added` | node | 0 | Carries one privilege flag that the head has and the base lacks. |
+| `network_isolation_removed` | node | 6 for `ingress`, 3 for `egress` | Carries the direction in which a workload was isolated and no longer is. |
+| `network_isolation_not_replaced` | node | 6 for `ingress`, 3 for `egress` | Carries the direction in which an added workload is open, when the change removes a workload of the same namespace that was isolated in it. |
+| `changed` | node | 0 | Carries one part of a modified node that differs: `type`, `name`, or a metadata key. |
+| `grants_added` | node | 0 | Carries the number of grants that a modified role or policy gains. |
+| `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |
+| `access_not_widened` | node | sets 1 | A modified role or policy whose change adds no grant. The score is 1 in place of the sum so far. |
+| `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
+
+### Base scores
+
+| Type | Base score |
+| --- | --- |
+| `calls` | 2 |
+| `reads` | 3 |
+| `writes` | 3 |
+| `assumes_identity` | 4 |
+| `crosses_boundary` | 4 |
+| `endpoint` | 3 |
+| `identity` | 4 |
+| `boundary` | 3 |
+| `workload` | 1 |
+| `datastore` | 1 |
+
+### Severities
+
+A severity is read from a score:
+
+| Severity | From score |
+| --- | --- |
+| `low` | 0 |
+| `medium` | 3 |
+| `high` | 6 |
+| `critical` | 9 |
+
+[Risk scoring](../README.md#risk-scoring) gives the reasoning behind each
+signal and the conditions in full.
+
+## Reading the formats from a policy
+
+A Rego policy receives the diff as `input`, in the format of this page.
+`boundarydiff policy` does not hand over the file as it is: it reads
+`diff.json`, checks its risk report against the one it computes, and hands
+the policy the diff as this version writes it. With `--base-snapshot` and
+`--head-snapshot` the diff and its risk come from the two scans.
+
+Match on the structured fields: a node `type`, an `exposure.state`, a signal,
+a gap code. They say what the scan established. A name says what someone
+called a resource. [examples/policies/no_public_db.rego](../examples/policies/no_public_db.rego)
+shows both: one rule that matches on names, and one that matches on
+`added_nodes` types and `exposure.state`.
+
+```rego
+deny contains msg if {
+    node := input.added_nodes[_]
+    node.type == "datastore"
+    edge := input.added_edges[_]
+    edge.to_node == node.id
+    edge.exposure.state != "private"
+    msg := sprintf("Datastore '%s' is reachable from '%s' (%s)", [node.id, edge.from_node, edge.exposure.state])
+}
+```
+
+A relationship without `exposure` does not match, because the comparison
+has nothing to read. `added_nodes` holds the nodes that are new or differ,
+so this rule reads the type of a datastore that the change adds or modifies.
+A relationship to a datastore that the change leaves as it is has no entry
+there. To cover it,
+match the relationship alone, on `exposure.state` and on the
+`sensitive_destination` signal, or use the `no_new_public_ingress` rule of a
+YAML policy.

@@ -54,8 +54,10 @@ make verify-image
 
 Workflows name each action by a full commit SHA with the release as a comment,
 and Dependabot proposes newer releases. Dependabot does not move the pins of
-`pytest`, `ruff`, and `black` in `pyproject.toml`: change them by hand, together
-with the matching `rev` in `.pre-commit-config.yaml`. The test suite checks both.
+the development tools in `pyproject.toml`: change them by hand, and change the
+matching `rev` in `.pre-commit-config.yaml` with `ruff` and `black`. The test
+suite checks that the two agree. `fastjsonschema` is there for the tests that
+validate real output against the schemas in `docs/schemas`.
 
 The `make` targets and the scripts under `scripts/` need GNU Make and a POSIX
 shell. On Windows, run them in WSL or a Linux container. `python -m pytest tests/`
