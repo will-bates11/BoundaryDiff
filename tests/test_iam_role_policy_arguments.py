@@ -204,6 +204,7 @@ def test_empty_arguments_add_nothing(tmp_path):
     assert sorted(_nodes(graph)[ROLE_ID].metadata) == [
         "policy_sha256",
         "policy_statements",
+        "role_name",
     ]
 
 

@@ -29,6 +29,8 @@ rules may change before 1.0.
   - Inferred app-to-app calls from workload environment variable values that
     name a Service, including `<service>.<namespace>` cluster DNS names
   - Workload identity assumptions (workload to ServiceAccount) and RBAC grant edges
+  - The cloud identity that an annotation gives a ServiceAccount on EKS, GKE,
+    and AKS, related to the Terraform IAM role of that name
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
   - Workloads that run a known datastore image, and the Services that select
     them, typed as datastores
@@ -491,7 +493,9 @@ Two kinds of node hold more than their own record shows:
   [Risk scoring](#risk-scoring).
 - An identity holds the flags of every role or policy it is granted, and so
   does a workload or an identity that assumes it, through any number of
-  identities. A Kubernetes service account also holds what is granted to the
+  identities: a workload holds what is attached to the IAM role that its
+  service account is annotated with. A Kubernetes service account also holds
+  what is granted to the
   groups `system:serviceaccounts`, `system:serviceaccounts:<namespace>`, and
   `system:authenticated`. `wildcard_principal` is not passed on, because it
   says who may use a role and not what the role may do.
@@ -988,7 +992,10 @@ change to `prod` alone is reported for `prod`.
   environment as it is without the option.
 - `endpoint:public`, `endpoint:private`, `endpoint:network:any`, and
   `endpoint:cidr:<block>` stay one node for every environment. The internet
-  and a block of addresses are the same thing everywhere.
+  and a block of addresses are the same thing everywhere. So is the cloud
+  identity that an annotation of a ServiceAccount names: an IAM role, a
+  Google service account, or an Azure identity is one node whichever
+  environment names it.
 - Manifests outside every named directory are scanned together as one more
   cluster, with the IDs they have without the option.
 - A directory is named from the scan path down, with `/` between its parts
@@ -1251,6 +1258,48 @@ of a CronJob, or the Pod itself.
 
   A change that drops the token removes the relationship, and a change that
   mounts it again adds it, which is a high finding.
+- **Cloud identity.** An annotation of a ServiceAccount lets its pods act as
+  an identity of the cloud. The service account gets an `assumes_identity`
+  relationship to that identity, with the reason
+  `ServiceAccount annotation <annotation>`, so a workload is scored with what
+  the identity is granted (see
+  [Privileges held through another node](#privileges-held-through-another-node)),
+  and adding the annotation is a finding.
+
+  | Annotation | Identity | Node |
+  | --- | --- | --- |
+  | `eks.amazonaws.com/role-arn` | An IAM role, by the last part of the ARN | `identity:iam_role:<name>` |
+  | `iam.gke.io/gcp-service-account` | A Google service account, by its address | `identity:gcp_service_account:<address>` |
+  | `azure.workload.identity/client-id` | An Azure identity, by its client ID in lower case | `identity:azure_identity:<client ID>` |
+
+  - A scan of manifests and Terraform together relates the service account
+    to the `aws_iam_role` whose `name` argument is that role name as a
+    literal, when exactly one role of the scan carries it. With none, the
+    role is a node known by name alone, which holds no grants. With several,
+    it stays known by name and each service account that names it records
+    the coverage gap `k8s.service_account_role_ambiguous`: the account in the
+    ARN is not compared, so the scan cannot say which role is meant.
+  - A declared role can have the node ID of the role known by name, when its
+    resource label is that role name, while its `name` is another one or no
+    literal. The two are then merged and `scan.node_id_collision` is
+    recorded.
+  - The account of the ARN may be a placeholder such as `${ACCOUNT_ID}`. A
+    value that names no role, address, or client ID, such as a placeholder
+    for the whole value, records `k8s.service_account_identity_unresolved`
+    and adds no relationship.
+  - The cloud does not hand out its token through the mounted service account
+    token. A workload that mounts none therefore gets an `assumes_identity`
+    relationship of its own to each identity, with the reason
+    `<kind> uses ServiceAccount <name>, annotated with <annotation>`, and
+    none to the service account.
+  - Only the annotation of a ServiceAccount is read. Whether the role, the
+    Google service account, or the Azure identity trusts the service account
+    is not checked
+    ([#71](https://github.com/will-bates11/BoundaryDiff/issues/71)), so the
+    relationship says what the manifests ask for.
+  - With `--terraform-plan` no IAM role is read
+    ([#67](https://github.com/will-bates11/BoundaryDiff/issues/67)), so the
+    role is known by name alone.
 - **Calls.** An `env` value that names a Service is a call to it, in
   `containers`, `initContainers`, and `ephemeralContainers`.
 - **Host network.** Pods with `hostNetwork` share the network of their node.
@@ -2200,10 +2249,14 @@ Detection:
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,
   for its own service account or another one.
-- The cloud identity of a service account, such as the IAM role of an
-  `eks.amazonaws.com/role-arn` annotation, is not read, so a workload is not
-  related to the role its pods can assume
-  ([#44](https://github.com/will-bates11/BoundaryDiff/issues/44)).
+- The cloud identity of a service account is read from its annotation
+  alone. Whether the cloud side trusts the service account is not checked:
+  the trust policy of an IAM role, the IAM binding of a Google service
+  account, or the federated credential of an Azure identity. A relationship
+  can be reported that does not work, a role that trusts every service
+  account of a cluster is not reported as such, and an
+  `aws_eks_pod_identity_association` is a coverage gap
+  ([#71](https://github.com/will-bates11/BoundaryDiff/issues/71)).
 - The exposure of a Gateway API route is established only for GKE classes,
   Azure Application Gateway for Containers classes, the AWS Load Balancer
   Controller, and a Gateway of Istio, Envoy Gateway, Cilium, or NGINX

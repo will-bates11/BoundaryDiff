@@ -20,6 +20,17 @@ OPTION = "--kubernetes-environment"
 # addresses.
 SHARED_IDS = frozenset({"endpoint:public", "endpoint:private", "endpoint:network:any"})
 SHARED_PREFIX = "endpoint:cidr:"
+# A cloud identity that an annotation of a service account names. It is one
+# identity whichever environment names it.
+IAM_ROLE_PREFIX = "identity:iam_role:"
+GOOGLE_ACCOUNT_PREFIX = "identity:gcp_service_account:"
+AZURE_IDENTITY_PREFIX = "identity:azure_identity:"
+SHARED_PREFIXES = (
+    SHARED_PREFIX,
+    IAM_ROLE_PREFIX,
+    GOOGLE_ACCOUNT_PREFIX,
+    AZURE_IDENTITY_PREFIX,
+)
 # Every form of node ID that a Kubernetes scan writes, by what comes before
 # the namespace or the name.
 KUBERNETES_PREFIXES = (
@@ -77,7 +88,7 @@ def environment_of(relative: str, roots: Iterable[str]) -> str | None:
 
 def is_shared(node_id: str) -> bool:
     """Whether a Kubernetes node is one node for every environment."""
-    return node_id in SHARED_IDS or node_id.startswith(SHARED_PREFIX)
+    return node_id in SHARED_IDS or node_id.startswith(SHARED_PREFIXES)
 
 
 def scoped_id(node_id: str, root: str) -> str:

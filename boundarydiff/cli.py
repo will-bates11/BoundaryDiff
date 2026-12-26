@@ -18,6 +18,7 @@ from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import OPTION as ENVIRONMENT_OPTION
 from boundarydiff.model.environment import named_environments
 from boundarydiff.model.generator import generator_to_dict, mismatches, this_build
+from boundarydiff.parsers.cloud_identity import match_declared_roles
 from boundarydiff.parsers.environments import parse_k8s_environments
 from boundarydiff.parsers.gateway_api import named_gateway_classes
 from boundarydiff.parsers.rbac_aggregation import named_label_keys
@@ -201,7 +202,7 @@ def _build_graph(
         exclusions=exclusions,
     )
     tf_graph = parse_terraform_files(scan_path, exclusions)
-    graph = merge_graphs([k8s_graph, tf_graph])
+    graph = merge_graphs([match_declared_roles(k8s_graph, tf_graph), tf_graph])
     if exclusions:
         excluded = [*excluded, *excluded_paths(scan_path, exclusions, SCANNED_ENDINGS)]
     if graph.coverage is not None:

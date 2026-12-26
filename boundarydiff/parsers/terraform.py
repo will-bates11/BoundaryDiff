@@ -249,6 +249,19 @@ def _resolve_policy_node_id(
     return policy_node_id
 
 
+def _role_name(resource: Dict[str, Any]) -> Dict[str, Any]:
+    """Node metadata for the name of a role in AWS, where it is written out.
+
+    The node of a role is named by its resource. Anything outside Terraform
+    that names the role, such as an annotation of a Kubernetes service
+    account, knows it by this name.
+    """
+    name = resource.get("name")
+    if isinstance(name, str) and name and "${" not in name:
+        return {"role_name": name}
+    return {}
+
+
 def _permissions_boundary(resource: Dict[str, Any]) -> Dict[str, Any]:
     """Node metadata for the permissions boundary of a role, as written.
 
@@ -717,6 +730,7 @@ def _parse_module(
                                         resource_name,
                                     ),
                                     **_permissions_boundary(resource),
+                                    **_role_name(resource),
                                 },
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id

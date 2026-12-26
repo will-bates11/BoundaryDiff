@@ -222,6 +222,8 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:sa:<namespace>:<name>` | `identity` | A ServiceAccount. |
 | `identity:user:<name>` | `identity` | A User subject of a RoleBinding or ClusterRoleBinding. |
 | `identity:group:<name>` | `identity` | A Group subject of a RoleBinding or ClusterRoleBinding. |
+| `identity:gcp_service_account:<address>` | `identity` | The Google service account that an `iam.gke.io/gcp-service-account` annotation of a ServiceAccount names, by its address. |
+| `identity:azure_identity:<client ID>` | `identity` | The Azure identity that an `azure.workload.identity/client-id` annotation of a ServiceAccount names, by its client ID in lower case. |
 | `boundary:rbac_role:<namespace>:<name>` | `boundary` | A Role. |
 | `boundary:rbac_cluster_role:<name>` | `boundary` | A ClusterRole. |
 | `endpoint:public` | `endpoint` | The internet. |
@@ -232,7 +234,7 @@ so read an ID from its prefix and do not split it on colons.
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
 | `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
 | `workload:ecs_task:<name>` | `workload` | An `aws_ecs_task_definition`. |
-| `identity:iam_role:<name>` | `identity` | An `aws_iam_role`, or a role that the input names without declaring it. |
+| `identity:iam_role:<name>` | `identity` | An `aws_iam_role` by its resource label, or a role that the input names without declaring it, by its name: in a role ARN of the Terraform source, or in an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount. |
 | `identity:iam_profile:<name>` | `identity` | An `aws_iam_instance_profile`. |
 | `boundary:iam_policy:<name>` | `boundary` | An `aws_iam_policy`, or a managed policy that the input names by ARN. |
 | `boundary:iam_policy_inline:<label>` | `boundary` | An `aws_iam_role_policy`, by its resource label. |
@@ -255,8 +257,11 @@ in front of `<name>` and `<host>` where the form has no namespace:
 `boundary:rbac_cluster_role:overlays/prod/admin`,
 `identity:group:overlays/prod/system:authenticated`,
 `endpoint:overlays/prod/www.example.com`. The directory holds no colon.
-`endpoint:public`, `endpoint:private`, `endpoint:network:any`, and
-`endpoint:cidr:<block>` never carry one. A namespace and the name of a
+`endpoint:public`, `endpoint:private`, `endpoint:network:any`,
+`endpoint:cidr:<block>`, and the cloud identity that an annotation of a
+ServiceAccount names (`identity:iam_role:<name>`,
+`identity:gcp_service_account:<address>`,
+`identity:azure_identity:<client ID>`) never carry one. A namespace and the name of a
 ServiceAccount, a Role, or a ClusterRole hold no slash in a cluster, so the
 directory of such an ID ends at the last slash before them. The name of a
 user or of a group can hold a slash, and its ID alone does not say where the
@@ -281,6 +286,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `policy_statements` | IAM role, IAM policy | The statements of that document as written, when the scan can read them. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
 | `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
+| `role_name` | IAM role | The `name` argument of a declared role, when it is a literal. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
 
@@ -311,6 +317,8 @@ Terraform input, `scan` for the two together.
 | `k8s.route_parent_unmodeled` | The parent of a route or of a ListenerSet is of a kind or a scope that is not evaluated. |
 | `k8s.route_reference_not_granted` | A route backend in another namespace has no ReferenceGrant in the scan input. |
 | `k8s.route_service_unresolved` | The Service that a route backend names is not in the scan input. |
+| `k8s.service_account_identity_unresolved` | An annotation of a ServiceAccount that gives it a cloud identity does not name one. |
+| `k8s.service_account_role_ambiguous` | Several declared IAM roles carry the name that an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, or the `vpc_options` block of a domain is generated. |

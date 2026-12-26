@@ -7,6 +7,40 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A Kubernetes ServiceAccount is related to the cloud identity that its
+  annotation names, as an `assumes_identity` relationship:
+  `eks.amazonaws.com/role-arn` (an IAM role, `identity:iam_role:<name>`),
+  `iam.gke.io/gcp-service-account` (a Google service account, the new node
+  form `identity:gcp_service_account:<address>`), and
+  `azure.workload.identity/client-id` (an Azure identity, the new node form
+  `identity:azure_identity:<client ID>`). A workload is scored with what the
+  identity is granted, and adding the annotation is a finding. See
+  [Kubernetes workloads](README.md#kubernetes-workloads).
+- A scan of manifests and Terraform together relates such a service account
+  to the declared `aws_iam_role` whose literal `name` is the role name of the
+  ARN, when exactly one role carries it. Otherwise the role is a node known
+  by name. Several roles of one name record the new coverage gap
+  `k8s.service_account_role_ambiguous`, and an annotation that names no
+  identity records `k8s.service_account_identity_unresolved`.
+- A declared `aws_iam_role` node records the literal `name` argument as
+  `role_name`.
+
+### Changed
+
+- **Graph change:** a snapshot written by an earlier version has none of
+  these relationships, so a diff against one reports every annotated service
+  account as a new relationship. An annotation that names no identity, or a
+  role name that several declared roles carry, makes a scan incomplete that
+  was complete before.
+- **Graph change:** a workload that mounts no service account token and uses
+  an annotated service account now has an `assumes_identity` relationship to
+  the cloud identity, since the cloud token does not depend on the mounted
+  one. It still has none to the service account.
+- **Graph change:** the node of a declared `aws_iam_role` with a literal
+  `name` changes once, because it now records `role_name`.
+
 ## 0.37.0 - 2026-12-26
 
 ### Added

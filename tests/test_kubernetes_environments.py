@@ -321,6 +321,16 @@ def test_scoped_scan_is_the_plain_scan_with_other_ids(tmp_path):
         ("endpoint:network:any", "endpoint:network:any"),
         ("endpoint:cidr:10.0.0.0/8", "endpoint:cidr:10.0.0.0/8"),
         ("endpoint:cidr:::/0", "endpoint:cidr:::/0"),
+        # A cloud identity that an annotation of a ServiceAccount names.
+        ("identity:iam_role:app", "identity:iam_role:app"),
+        (
+            "identity:gcp_service_account:app@shop.iam.gserviceaccount.com",
+            "identity:gcp_service_account:app@shop.iam.gserviceaccount.com",
+        ),
+        (
+            "identity:azure_identity:0f8fad5b-d9cb-469f-a165-70867728950e",
+            "identity:azure_identity:0f8fad5b-d9cb-469f-a165-70867728950e",
+        ),
     ],
 )
 def test_form_of_a_scoped_id(node_id, scoped):
@@ -329,7 +339,12 @@ def test_form_of_a_scoped_id(node_id, scoped):
 
 @pytest.mark.parametrize(
     "node_id",
-    ["datastore:aws_db_instance:ledger", "boundary:web", "identity:iam_role:app", ""],
+    [
+        "datastore:aws_db_instance:ledger",
+        "boundary:web",
+        "identity:iam_profile:app",
+        "",
+    ],
 )
 def test_id_of_no_kubernetes_form_is_not_scoped(node_id):
     # A form the scan does not know would otherwise stay shared unnoticed.

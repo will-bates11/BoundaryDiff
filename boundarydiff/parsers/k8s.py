@@ -20,6 +20,8 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import scoped_id
+from boundarydiff.parsers.cloud_identity import UNRESOLVED as IDENTITY_UNRESOLVED
+from boundarydiff.parsers.cloud_identity import named_identities
 from boundarydiff.parsers.cluster_network_policy import GROUP as CLUSTER_POLICY_GROUP
 from boundarydiff.parsers.cluster_network_policy import (
     VERSIONS as CLUSTER_POLICY_VERSIONS,
@@ -521,6 +523,9 @@ def _parse_k8s_manifests(
     # Service accounts that some declaration lets mount their token. One that
     # only says automountServiceAccountToken: false is recorded as False.
     account_mounts: dict[tuple[str, str], bool] = {}
+    # Service account -> the annotation and node of each cloud identity that
+    # its annotations name.
+    account_identities: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
     # Node ID -> what its resources declare. A workload and a Service of
     # one name are one node, and a declaration of a datastore wins.
     datastore_declared: dict[str, bool] = {}
@@ -864,6 +869,34 @@ def _parse_k8s_manifests(
                         name,
                         evidence=evidence,
                     )
+                    named, unresolved = named_identities(
+                        (doc.get("metadata") or {}).get("annotations")
+                    )
+                    gaps.extend(
+                        CoverageGap(
+                            IDENTITY_UNRESOLVED,
+                            file_path,
+                            str(name),
+                            f"Annotation {annotation} does not name a cloud identity",
+                        )
+                        for annotation in unresolved
+                    )
+                    for annotation, identity_id, identity_name in named:
+                        _add_node(
+                            nodes_by_id, identity_id, NodeType.IDENTITY, identity_name
+                        )
+                        edges.append(
+                            Edge(
+                                from_node=sa_node_id,
+                                to_node=identity_id,
+                                type=EdgeType.ASSUMES_IDENTITY,
+                                evidence=[evidence],
+                                reason=f"ServiceAccount annotation {annotation}",
+                            )
+                        )
+                        account_identities.setdefault((namespace, name), {})[
+                            (annotation, identity_id)
+                        ] = None
 
                 elif kind == "Role":
                     role_node_id = f"boundary:rbac_role:{namespace}:{name}"
@@ -1167,6 +1200,29 @@ def _parse_k8s_manifests(
                         f"{deployment['kind']} uses ServiceAccount "
                         f"{service_account_name}"
                     ),
+                )
+            )
+        else:
+            # The cloud gives its token to the pods of an annotated service
+            # account by other means than the mounted token, so these pods
+            # act as the cloud identity and not as the service account.
+            edges.extend(
+                Edge(
+                    from_node=deployment["id"],
+                    to_node=identity_id,
+                    type=EdgeType.ASSUMES_IDENTITY,
+                    evidence=[
+                        Evidence(
+                            file=deployment["file"], resource_name=deployment["name"]
+                        )
+                    ],
+                    reason=(
+                        f"{deployment['kind']} uses ServiceAccount "
+                        f"{service_account_name}, annotated with {annotation}"
+                    ),
+                )
+                for annotation, identity_id in account_identities.get(
+                    (deployment["namespace"], _name(service_account_name)), ()
                 )
             )
 

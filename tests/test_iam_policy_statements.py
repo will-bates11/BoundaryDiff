@@ -167,7 +167,7 @@ def test_document_without_statements_records_none(tmp_path):
 def test_role_without_a_trust_policy_records_no_statements(tmp_path):
     nodes, _ = _nodes(tmp_path, 'resource "aws_iam_role" "app" {\n  name = "app"\n}\n')
 
-    assert nodes["identity:iam_role:app"].metadata == {}
+    assert nodes["identity:iam_role:app"].metadata == {"role_name": "app"}
 
 
 DATA_SOURCE = """
