@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.32.0 - 2026-12-26
+
 ### Added
 
 - A YAML policy can hold reviewed exceptions, in an `exceptions` list beside
