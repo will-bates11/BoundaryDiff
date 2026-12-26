@@ -174,7 +174,12 @@ def read_coverage(value: Any) -> ScanCoverage | None:
     unmodeled = value.get("unmodeled_resources", 0)
     if type(unmodeled) is not int or unmodeled < 0:
         raise ValueError("coverage unmodeled_resources must be a whole number")
-    report = ScanCoverage.collect(inputs, gaps, origins, unmodeled)
+    excluded = value.get("excluded", [])
+    if not isinstance(excluded, list) or not all(
+        isinstance(name, str) and name for name in excluded
+    ):
+        raise ValueError("coverage excluded must be an array of paths")
+    report = ScanCoverage.collect(inputs, gaps, origins, unmodeled, excluded)
     if value.get("status") != report.status:
         raise ValueError("coverage status disagrees with its diagnostics")
     return report

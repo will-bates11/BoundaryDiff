@@ -53,7 +53,12 @@ from boundarydiff.parsers.rbac_aggregation import (
     selector_keys,
 )
 from boundarydiff.parsers.service_exposure import PROVIDERS, service_exposure
-from boundarydiff.parsers.source import source_file, source_files
+from boundarydiff.parsers.source import (
+    NO_EXCLUSIONS,
+    PathExclusions,
+    source_file,
+    source_files,
+)
 
 
 def _service_candidates(value: str, namespace: str) -> List[Tuple[str, str]]:
@@ -437,10 +442,12 @@ def parse_k8s_manifests(
     aggregation_label_keys: Iterable[str] = (),
     provider: str | None = None,
     complete_gateway_classes: Iterable[str] = (),
+    exclusions: PathExclusions = NO_EXCLUSIONS,
 ) -> BoundaryGraph:
     """Scan manifests. provider is the cloud provider of the target cluster,
-    and complete_gateway_classes are the classes whose Gateways are all in
-    the scan."""
+    complete_gateway_classes are the classes whose Gateways are all in the
+    scan, and exclusions are the paths of a directory scan that are not
+    read."""
     # The relationship pass reports the manifest it was reading when a resource
     # has an unexpected shape, so the failure names a file instead of surfacing
     # a Python attribute or type error.
@@ -453,7 +460,13 @@ def parse_k8s_manifests(
         )
     try:
         return _parse_k8s_manifests(
-            path, rendered_by, current_file, label_keys, provider, complete_classes
+            path,
+            rendered_by,
+            current_file,
+            label_keys,
+            provider,
+            complete_classes,
+            exclusions,
         )
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(
@@ -468,6 +481,7 @@ def _parse_k8s_manifests(
     label_keys: Tuple[str, ...] = (),
     provider: str | None = None,
     complete_classes: frozenset[str] = frozenset(),
+    exclusions: PathExclusions = NO_EXCLUSIONS,
 ) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
@@ -542,7 +556,7 @@ def _parse_k8s_manifests(
     if rendered_by and not Path(path).is_dir():
         manifests = (source_file(Path(path), suffixes),)
     else:
-        manifests = source_files(path, suffixes)
+        manifests = source_files(path, suffixes, exclusions)
     for file_path, source in manifests:
         try:
             docs = list(yaml.load_all(source, Loader=ManifestLoader))

@@ -641,7 +641,8 @@ diagnostics and exits nonzero if analysis has known gaps.
 Scan only files in a stable local checkout or an explicitly selected Git ref. Scan
 ignores Git metadata and Terraform cache directories and rejects symlinked directories, linked or non-regular
 manifest files, and invalid manifests. If a supported file cannot be read or parsed,
-scan exits nonzero with a diagnostic. Use fresh output directories and stop on
+scan exits nonzero with a diagnostic. To leave such a path out of a scan, see
+[Excluding paths](#excluding-paths). Use fresh output directories and stop on
 command failure before consuming artifacts. Manifest files are limited to 8 MiB
 and Git snapshots to 128 MiB.
 
@@ -696,8 +697,70 @@ value is recorded, it is recorded as text:
 `--ref` and `pr-diff` read the files of the selected commit directly from the Git
 object database. The snapshot is the committed content: `.gitattributes`
 settings such as `export-ignore`, `export-subst`, and end-of-line conversion do
-not apply. A commit that contains a symbolic link is rejected, and submodule
-contents are not scanned.
+not apply. A commit that contains a symbolic link is rejected unless the link
+is [excluded](#excluding-paths), and submodule contents are not scanned.
+
+### Excluding paths
+
+A source scan reads every `.yaml`, `.yml`, and `.tf` file below `--path` and
+stops at the first one it cannot parse. Most repositories hold files that a
+scan cannot read as manifests: Helm templates, CloudFormation templates with
+tags such as `!Ref`, vendored trees, and links. Name those paths with
+`--exclude`, on `scan` and on `pr-diff`, once for each path:
+
+```bash
+boundarydiff scan --path . --out scan --require-complete \
+  --exclude charts/web/templates --exclude '**/node_modules'
+boundarydiff pr-diff --repo . --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" \
+  --exclude charts/web/templates --exclude '**/node_modules' --out diff
+```
+
+A pattern is a path below the scan root, with `/` between its parts:
+
+- It is matched from the scan root. `templates` is the entry of that name in
+  the root, and `**/templates` is an entry of that name at any depth.
+- `*` and `?` match within one part of the path. A part that is `**` matches
+  any number of parts, including none, and at the end of a pattern at least
+  one. Every other character stands for itself, and names are compared as
+  written.
+- A pattern that matches a directory excludes everything in it.
+- A pattern that starts with `/`, or that has a backslash, an empty part, `.`,
+  or `..`, is refused.
+
+An excluded path is not read at all. It can hold invalid YAML, a link, or an
+entry of a commit that a scan otherwise rejects, and nothing in it is in the
+graph. `--exclude` applies to a source `--path`, not to resolved inputs.
+
+The scan records what it left out:
+
+- `boundaries.json` lists the paths as `coverage.excluded`, and `diff.json`
+  lists them for the base and the head. The field is absent when nothing was
+  excluded.
+- The summary counts them, as in
+  `complete (4 inputs, 0 gaps, 2 paths excluded)`, and `diff.md` names them.
+- A directory is listed once, with a trailing `/`. A file is listed if the
+  scan would have read it: a `.yaml`, `.yml`, or `.tf` file, or a Terraform
+  file in a [format that is not read](#terraform-resource-types). A link is
+  listed by its name. A pattern that matches nothing lists nothing.
+
+An exclusion is not a coverage gap. The scan stays complete, and
+`--require-complete` and `require_complete_coverage` pass. Completeness then
+describes only what was not excluded, so review the list.
+
+Without `--exclude` nothing changes: a file that cannot be parsed, and a link,
+still end the scan.
+
+When the scan is a gate:
+
+- Set the patterns where the author of a change cannot edit them, as with the
+  policy. `pr-diff` reads both sides with the same patterns.
+- A resource that a change moves under an excluded path leaves the graph. The
+  diff shows it as removed and raises no finding for what it now does
+  ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Keep the
+  patterns narrow.
+- For a Helm chart, excluding the templates means that the chart is not
+  evaluated. To evaluate it, render it and scan the result with
+  `--rendered-kubernetes`, as in [Resolved inputs](#resolved-inputs).
 
 ### Node identity
 
@@ -915,6 +978,9 @@ stable code, source path, resource name, and message.
 - **Incomplete** means at least one modeled resource or relationship could not be evaluated.
 - **Empty** means the scan found no modeled input and no known gaps.
 - **Unavailable** means the artifact predates coverage reporting or lacks that data.
+
+Paths left out with `--exclude` are listed apart from the gaps and do not
+change the status. See [Excluding paths](#excluding-paths).
 
 To block known gaps and unavailable coverage, add this rule to a YAML policy:
 
@@ -1878,10 +1944,12 @@ Coverage and identity:
 
 Usability:
 
-- A source scan stops at the first YAML or Terraform file it cannot parse, and
-  there are no include or exclude options. Repositories with Helm templates
-  need to render first and use `--rendered-kubernetes`
-  ([#12](https://github.com/will-bates11/BoundaryDiff/issues/12)).
+- A source scan stops at the first YAML or Terraform file it cannot parse
+  unless the path is named with `--exclude`. An excluded path is not
+  evaluated, and a resource that a change moves under one leaves the graph
+  without a finding
+  ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Helm
+  templates are evaluated only after rendering, with `--rendered-kubernetes`.
 - Artifacts do not record the BoundaryDiff version that produced them
   ([#15](https://github.com/will-bates11/BoundaryDiff/issues/15)).
 - The `boundaries.json` and `diff.json` formats have no reference documentation

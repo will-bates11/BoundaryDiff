@@ -1,47 +1,148 @@
 import os
+import re
 import stat
 from pathlib import Path
-from typing import Iterator, Tuple
+from typing import Iterable, Iterator, Tuple
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
+
+
+def _segment(text: str) -> str:
+    """One path segment of a pattern as a regular expression. * and ? do not
+    reach past the segment, and every other character stands for itself."""
+    return "".join(
+        "[^/]*" if char == "*" else "[^/]" if char == "?" else re.escape(char)
+        for char in text
+    )
+
+
+def _compile(pattern: str) -> re.Pattern[str]:
+    segments = pattern.removesuffix("/").split("/")
+    if "\\" in pattern or any(part in ("", ".", "..") for part in segments):
+        # A pattern is read from the scan root down and never leaves it.
+        raise ValueError(
+            f"--exclude {pattern!r}: expected a path or glob below the scan "
+            "root, with / between its parts"
+        )
+    last = len(segments) - 1
+    expression = ""
+    for index, part in enumerate(segments):
+        if part == "**":
+            # Any number of whole segments, and at the end at least one.
+            expression += "[^/]+(?:/[^/]+)*" if index == last else "(?:[^/]+/)*"
+        else:
+            expression += _segment(part) + ("" if index == last else "/")
+    return re.compile(expression)
+
+
+class PathExclusions:
+    """Paths that a scan is told not to read.
+
+    A pattern names a path below the scan root. * and ? match within one
+    segment, ** matches any number of segments, and a pattern that names a
+    directory covers everything in it. What is excluded is not analyzed, so
+    the caller records it in the coverage of the scan.
+    """
+
+    def __init__(self, patterns: Iterable[str]) -> None:
+        self._patterns = tuple(_compile(pattern) for pattern in patterns)
+
+    def __bool__(self) -> bool:
+        return bool(self._patterns)
+
+    def covering(self, relative: str) -> str | None:
+        """The excluded path that covers this one: the topmost directory a
+        pattern names, with a trailing slash, or the path itself. None for a
+        path that is not excluded."""
+        parts = relative.split("/")
+        for count in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:count])
+            if any(pattern.fullmatch(prefix) for pattern in self._patterns):
+                return prefix if count == len(parts) else prefix + "/"
+        return None
+
+
+NO_EXCLUSIONS = PathExclusions(())
 
 
 def _raise_walk_error(error: OSError) -> None:
     raise ValueError("Cannot enumerate the scan directory") from error
 
 
-def _scan_paths(root: str) -> Iterator[Tuple[Path, str]]:
+def _scan_paths(
+    root: str,
+    exclusions: PathExclusions = NO_EXCLUSIONS,
+    excluded: list[Tuple[str, bool]] | None = None,
+) -> Iterator[Tuple[Path, str]]:
+    """The files below root that are not excluded. Each excluded entry is
+    added to excluded with whether it is a link: a directory with a trailing
+    slash, and a file or a link by its name."""
     if not Path(root).is_dir():
         raise ValueError("Scan input must be a directory")
 
+    skipped = excluded if excluded is not None else []
     root_path = Path(root).resolve()
     for current, directories, files in os.walk(root_path, onerror=_raise_walk_error):
         directory = Path(current)
-        directories[:] = sorted(
-            name for name in directories if name not in {".git", ".terraform"}
-        )
-        for name in directories:
+        kept = []
+        for name in sorted(directories):
+            if name in {".git", ".terraform"}:
+                continue
             path = directory / name
+            relative = path.relative_to(root_path).as_posix()
+            # An excluded directory is not entered, whatever it is. Its
+            # parents are not excluded, or the walk would not be here.
+            if exclusions.covering(relative) is not None:
+                # A link is one entry, as it is in a commit, and no directory.
+                link = path.is_symlink()
+                skipped.append((relative if link else relative + "/", link))
+                continue
             if path.is_symlink():
-                relative = path.relative_to(root_path).as_posix()
                 raise ValueError(f"{relative}: symlink directory in scan input")
+            kept.append(name)
+        directories[:] = kept
         for name in sorted(files):
             path = directory / name
-            yield path, path.relative_to(root_path).as_posix()
+            relative = path.relative_to(root_path).as_posix()
+            if exclusions.covering(relative) is not None:
+                skipped.append((relative, path.is_symlink()))
+                continue
+            yield path, relative
 
 
-def source_files(root: str, suffixes: Tuple[str, ...]) -> Iterator[Tuple[str, str]]:
+def source_files(
+    root: str, suffixes: Tuple[str, ...], exclusions: PathExclusions = NO_EXCLUSIONS
+) -> Iterator[Tuple[str, str]]:
     """Read bounded, regular manifest files and retain relative evidence paths."""
-    for path, relative in _scan_paths(root):
+    for path, relative in _scan_paths(root, exclusions):
         if path.suffix in suffixes:
             yield relative, _read_regular(path, relative)
 
 
-def source_names(root: str, endings: Tuple[str, ...]) -> Iterator[str]:
+def source_names(
+    root: str, endings: Tuple[str, ...], exclusions: PathExclusions = NO_EXCLUSIONS
+) -> Iterator[str]:
     """Relative paths of files whose names end as given, without reading them."""
-    for path, relative in _scan_paths(root):
+    for path, relative in _scan_paths(root, exclusions):
         if path.name.endswith(endings):
             yield relative
+
+
+def excluded_paths(
+    root: str, exclusions: PathExclusions, endings: Tuple[str, ...]
+) -> list[str]:
+    """What the exclusions take out of a scan of root: every excluded
+    directory, every excluded link, and every excluded file that the scan
+    would otherwise have read, which is one whose name ends as given. Any
+    other excluded file is one that the scan passes over in any case."""
+    found: list[Tuple[str, bool]] = []
+    for _ in _scan_paths(root, exclusions, found):
+        pass
+    return sorted(
+        path
+        for path, link in found
+        if link or path.endswith("/") or path.endswith(endings)
+    )
 
 
 def source_file(path: Path, suffixes: Tuple[str, ...]) -> Tuple[str, str]:

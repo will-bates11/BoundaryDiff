@@ -25,7 +25,12 @@ from boundarydiff.parsers.iam_policy import (
     unread_policies_hash,
 )
 from boundarydiff.parsers.plain import plain
-from boundarydiff.parsers.source import source_files, source_names
+from boundarydiff.parsers.source import (
+    NO_EXCLUSIONS,
+    PathExclusions,
+    source_files,
+    source_names,
+)
 from boundarydiff.parsers.terraform_datastores import (
     DATASTORE_TYPES,
     GROUP_NAMES_ARGUMENT,
@@ -1032,10 +1037,12 @@ def _parse_module(
     return list(nodes_by_id.values()), deduped_edges, gaps, declarations, unmodeled
 
 
-def parse_terraform_files(path: str) -> BoundaryGraph:
+def parse_terraform_files(
+    path: str, exclusions: PathExclusions = NO_EXCLUSIONS
+) -> BoundaryGraph:
     inputs: set[str] = set()
     modules: Dict[str, list[tuple[str, dict]]] = {}
-    for file_path, source in source_files(path, (".tf",)):
+    for file_path, source in source_files(path, (".tf",), exclusions):
         inputs.add(file_path)
         try:
             content = hcl2.loads(source, serialization_options=HCL_OPTIONS)
@@ -1055,7 +1062,7 @@ def parse_terraform_files(path: str) -> BoundaryGraph:
     declared: Dict[str, list[tuple[str, str]]] = {}
     unmodeled = 0
     # Listed by name only. Their content is never read.
-    for file_path in source_names(path, UNREAD_FORMATS):
+    for file_path in source_names(path, UNREAD_FORMATS, exclusions):
         gaps.append(
             CoverageGap(
                 "terraform.file_format_unsupported",

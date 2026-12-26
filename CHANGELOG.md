@@ -9,6 +9,14 @@ and such changes are called out below.
 
 ### Added
 
+- `--exclude`, on `scan` and on `pr-diff`, leaves a path or a glob out of a
+  source scan, so a repository with Helm templates, vendored trees, or links
+  can be scanned. `*` and `?` match within one part of a path and `**` matches
+  any number of parts. An excluded path is not read, and the scan lists it:
+  `coverage.excluded` in `boundaries.json` and `diff.json`, a count in the
+  summary, and the names in `diff.md`. An exclusion is not a coverage gap.
+  Without the option a scan fails as before
+  ([#12](https://github.com/will-bates11/BoundaryDiff/issues/12)).
 - A code of conduct (Contributor Covenant 2.1), a bug report template, and a
   pull request template
   ([#4](https://github.com/will-bates11/BoundaryDiff/issues/4)).

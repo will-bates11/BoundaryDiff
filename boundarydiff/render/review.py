@@ -24,6 +24,9 @@ def coverage_summary(report: ScanCoverage | None) -> str:
     if report.unmodeled_resources:
         noun = "resource" if report.unmodeled_resources == 1 else "resources"
         counts += f", {report.unmodeled_resources} {noun} not modeled"
+    if report.excluded:
+        noun = "path" if len(report.excluded) == 1 else "paths"
+        counts += f", {len(report.excluded)} {noun} excluded"
     return f"{report.status} ({counts})"
 
 
@@ -225,6 +228,12 @@ def write_review(
                     file.write(
                         "  - Input origin: "
                         + ", ".join(map(markdown_text, report.origins))
+                        + "\n"
+                    )
+                if report.excluded:
+                    file.write(
+                        "  - Excluded from the scan: "
+                        + ", ".join(map(markdown_text, report.excluded))
                         + "\n"
                     )
                 for gap in report.gaps:

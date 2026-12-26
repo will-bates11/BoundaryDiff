@@ -18,7 +18,12 @@ from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.gateway_api import named_gateway_classes
 from boundarydiff.parsers.k8s import parse_k8s_manifests
 from boundarydiff.parsers.rbac_aggregation import named_label_keys
-from boundarydiff.parsers.terraform import parse_terraform_files
+from boundarydiff.parsers.source import (
+    NO_EXCLUSIONS,
+    PathExclusions,
+    excluded_paths,
+)
+from boundarydiff.parsers.terraform import UNREAD_FORMATS, parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 from boundarydiff.policy.opa import check_policy_opa
 from boundarydiff.policy.policy import check_policy
@@ -114,6 +119,7 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
             [*(gap for report in reports for gap in report.gaps), *collisions],
             (origin for report in reports for origin in report.origins),
             sum(report.unmodeled_resources for report in reports),
+            (item for report in reports for item in report.excluded),
         )
         if len(reports) == len(graphs)
         else None
@@ -141,6 +147,18 @@ COMPLETE_GATEWAY_CLASS_HELP = (
 )
 
 
+EXCLUDE_HELP = (
+    "Path or glob below the scan root that the scan does not read. * and ? "
+    "match within one path segment, ** matches any number of segments, and "
+    "a directory covers everything in it. Excluded paths are listed in the "
+    "coverage of the scan. Repeat for several paths."
+)
+
+# The names of the files that a source scan reads or reports. An excluded
+# file is recorded only if it is one of them.
+SCANNED_ENDINGS = (".yaml", ".yml", ".tf", *UNREAD_FORMATS)
+
+
 def _provider(provider: Optional[KubernetesProvider]) -> Optional[str]:
     return provider.value if provider is not None else None
 
@@ -150,15 +168,31 @@ def _build_graph(
     label_keys: Tuple[str, ...] = (),
     provider: Optional[str] = None,
     complete_classes: Iterable[str] = (),
+    exclusions: PathExclusions = NO_EXCLUSIONS,
+    excluded: Iterable[str] = (),
 ) -> BoundaryGraph:
+    """Scan a directory. excluded are paths that were already taken out of
+    it, which a snapshot of a commit is."""
     k8s_graph = parse_k8s_manifests(
         scan_path,
         aggregation_label_keys=label_keys,
         provider=provider,
         complete_gateway_classes=complete_classes,
+        exclusions=exclusions,
     )
-    tf_graph = parse_terraform_files(scan_path)
-    return merge_graphs([k8s_graph, tf_graph])
+    tf_graph = parse_terraform_files(scan_path, exclusions)
+    graph = merge_graphs([k8s_graph, tf_graph])
+    if exclusions:
+        excluded = [*excluded, *excluded_paths(scan_path, exclusions, SCANNED_ENDINGS)]
+    if graph.coverage is not None:
+        graph.coverage = ScanCoverage.collect(
+            graph.coverage.inputs,
+            graph.coverage.gaps,
+            graph.coverage.origins,
+            graph.coverage.unmodeled_resources,
+            excluded,
+        )
+    return graph
 
 
 def _run_git(
@@ -205,8 +239,11 @@ def _resolve_first_ref(repo_path: str, candidates: List[str]) -> Optional[str]:
     return None
 
 
-def _snapshot_entries(repo_path: str, commit: str) -> List[Tuple[str, str]]:
-    """List the regular files of a commit as (object ID, relative path)."""
+def _snapshot_entries(
+    repo_path: str, commit: str, exclusions: PathExclusions = NO_EXCLUSIONS
+) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """List the regular files of a commit as (object ID, relative path), and
+    the paths that the exclusions take out of it."""
     listing = subprocess.run(
         [
             "git",
@@ -225,6 +262,7 @@ def _snapshot_entries(repo_path: str, commit: str) -> List[Tuple[str, str]]:
     if listing.returncode != 0:
         raise RuntimeError("Git snapshot export failed")
     entries = []
+    excluded = []
     total = 0
     for record in listing.stdout.split(b"\0"):
         if not record:
@@ -237,12 +275,23 @@ def _snapshot_entries(repo_path: str, commit: str) -> List[Tuple[str, str]]:
         if kind == "commit":
             # A submodule has no content in this repository to scan.
             continue
-        if kind != "blob" or mode not in ("100644", "100755"):
-            raise ValueError("Git snapshot contains an unsupported entry")
         try:
             name = raw_path.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError("Git snapshot contains an unsupported path") from exc
+        regular = kind == "blob" and mode in ("100644", "100755")
+        covered = exclusions.covering(name)
+        if covered is not None:
+            # An excluded entry is not exported, whatever its type, name,
+            # or size. A directory is recorded as one path. A file is recorded
+            # if the scan would have read it, and so is an entry that would
+            # have ended the scan. A path that is not UTF-8 cannot be matched
+            # and is refused above.
+            if covered.endswith("/") or not regular or name.endswith(SCANNED_ENDINGS):
+                excluded.append(covered)
+            continue
+        if not regular:
+            raise ValueError("Git snapshot contains an unsupported entry")
         if any(
             not part
             or part.endswith((".", " "))
@@ -256,16 +305,25 @@ def _snapshot_entries(repo_path: str, commit: str) -> List[Tuple[str, str]]:
         if total > MAX_SNAPSHOT_BYTES:
             raise ValueError("Git snapshot exceeds 128 MiB")
         entries.append((object_id, name))
-    return entries
+    return entries, sorted(set(excluded))
 
 
-def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
+def _export_git_ref(
+    repo_path: str,
+    ref: str,
+    destination: str,
+    exclusions: PathExclusions = NO_EXCLUSIONS,
+) -> List[str]:
+    """Write the files of a commit below destination, and return the paths
+    that the exclusions left out."""
     resolved = _run_git(
         repo_path, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]
     )
     if resolved.returncode != 0:
         raise RuntimeError("Cannot resolve Git ref to a commit")
-    entries = _snapshot_entries(repo_path, resolved.stdout.strip())
+    entries, excluded = _snapshot_entries(
+        repo_path, resolved.stdout.strip(), exclusions
+    )
     root = Path(destination)
     # Blobs are read directly so the snapshot is exactly the committed content.
     # git archive would apply the commit's own .gitattributes, and an
@@ -305,6 +363,7 @@ def _export_git_ref(repo_path: str, ref: str, destination: str) -> None:
                 deadline.cancel()
                 if proc.poll() is None:
                     proc.kill()
+    return excluded
 
 
 def _scan_graph(
@@ -313,16 +372,21 @@ def _scan_graph(
     label_keys: Tuple[str, ...] = (),
     provider: Optional[str] = None,
     complete_classes: Iterable[str] = (),
+    exclusions: PathExclusions = NO_EXCLUSIONS,
 ) -> BoundaryGraph:
     if not ref:
-        return _build_graph(path, label_keys, provider, complete_classes)
+        return _build_graph(path, label_keys, provider, complete_classes, exclusions)
 
     if not _is_git_repo(path):
         raise RuntimeError(f"Path '{path}' is not a git repository, cannot use --ref")
 
     with tempfile.TemporaryDirectory(prefix="boundarydiff-ref-") as temp_dir:
-        _export_git_ref(path, ref, temp_dir)
-        return _build_graph(temp_dir, label_keys, provider, complete_classes)
+        # The exclusions are applied to the commit, so an excluded entry is
+        # never written and the directory is then scanned whole.
+        excluded = _export_git_ref(path, ref, temp_dir, exclusions)
+        return _build_graph(
+            temp_dir, label_keys, provider, complete_classes, excluded=excluded
+        )
 
 
 def _detect_pr_refs(
@@ -498,11 +562,15 @@ def scan(
     complete_gateway_class: Optional[List[str]] = typer.Option(
         None, "--complete-gateway-class", help=COMPLETE_GATEWAY_CLASS_HELP
     ),
+    exclude: Optional[List[str]] = typer.Option(None, "--exclude", help=EXCLUDE_HELP),
 ):
     """Scan source or explicitly selected resolved inputs for trust boundaries."""
     try:
         label_keys = named_label_keys(aggregation_label_key or [])
         complete_classes = named_gateway_classes(complete_gateway_class or [])
+        exclusions = PathExclusions(exclude or [])
+        if exclusions and path is None:
+            raise ValueError("--exclude applies to a source --path")
         resolved = terraform_plan is not None or rendered_kubernetes is not None
         if path is not None and resolved:
             raise ValueError("Choose source --path or explicit resolved inputs")
@@ -519,6 +587,7 @@ def scan(
                 label_keys=label_keys,
                 provider=_provider(kubernetes_provider),
                 complete_classes=complete_classes,
+                exclusions=exclusions,
             )
         else:
             graphs = []
@@ -623,6 +692,7 @@ def pr_diff(
     complete_gateway_class: Optional[List[str]] = typer.Option(
         None, "--complete-gateway-class", help=COMPLETE_GATEWAY_CLASS_HELP
     ),
+    exclude: Optional[List[str]] = typer.Option(None, "--exclude", help=EXCLUDE_HELP),
 ):
     """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
     if not os.path.exists(repo):
@@ -636,8 +706,14 @@ def pr_diff(
         label_keys = named_label_keys(aggregation_label_key or [])
         provider = _provider(kubernetes_provider)
         complete = named_gateway_classes(complete_gateway_class or [])
-        base_graph = _scan_graph(repo, resolved_base, label_keys, provider, complete)
-        head_graph = _scan_graph(repo, resolved_head, label_keys, provider, complete)
+        # Both sides are read with the same exclusions.
+        exclusions = PathExclusions(exclude or [])
+        base_graph = _scan_graph(
+            repo, resolved_base, label_keys, provider, complete, exclusions
+        )
+        head_graph = _scan_graph(
+            repo, resolved_head, label_keys, provider, complete, exclusions
+        )
 
         if keep_scan_outputs:
             base_out = Path(out) / "base"
