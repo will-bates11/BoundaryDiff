@@ -12,10 +12,13 @@ and such changes are called out below.
 - Every action in the workflow of this repository and in the GitHub templates
   under `examples/ci/` is named by a full commit SHA, with the release as a
   comment, in place of a tag that can be moved
-  ([#3](https://github.com/will-bates11/BoundaryDiff/issues/3)). The commits are
-  those the tags pointed at, so the jobs run what they ran before:
-  `actions/checkout` 4.4.0, `actions/setup-python` 5.6.0,
-  `actions/upload-artifact` 4.6.2, and `pypa/gh-action-pypi-publish` 1.14.3.
+  ([#3](https://github.com/will-bates11/BoundaryDiff/issues/3)).
+- The pinned actions are the current releases: `actions/checkout` 7.0.1,
+  `actions/setup-python` 7.1.0, and `actions/upload-artifact` 7.0.2, up from
+  4.4.0, 5.6.0, and 4.6.2, and `pypa/gh-action-pypi-publish` 1.14.3 as before.
+  The first three now run on Node 24. Compatibility: a self-hosted runner needs
+  version 2.327.1 or later for the GitHub templates. GitHub-hosted runners are
+  not affected.
 - `.github/dependabot.yml` has Dependabot propose newer releases of those
   actions, for the workflow and for the templates in one change.
 

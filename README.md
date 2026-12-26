@@ -1768,7 +1768,9 @@ hosted runners ([#1](https://github.com/will-bates11/BoundaryDiff/issues/1)).
 The GitHub templates name each action by a full commit SHA, with the release as
 a comment, so a moved tag cannot change what your job runs. To be offered newer
 releases, configure Dependabot for the `github-actions` ecosystem in your
-repository, as [.github/dependabot.yml](.github/dependabot.yml) does here.
+repository, as [.github/dependabot.yml](.github/dependabot.yml) does here. The
+pinned releases run on Node 24, so a self-hosted runner needs version 2.327.1 or
+later.
 
 ## Known limitations
 
