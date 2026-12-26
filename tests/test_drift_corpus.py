@@ -204,6 +204,10 @@ def test_labeled_drift_cases(tmp_path, name, expected):
         assert "Env var EGRESS\\_PROXY points to Service" in report
         assert "network\\_exposure\\_rule" not in report
         assert "Passed." in report
+    if name == "gateway-route-not-allowed":
+        assert "endpoint:admin.example.test" not in report
+        assert "Passed." in report
+        assert "- Base: complete" in report and "- Head: complete" in report
     if name == "gateway-route":
         assert (
             "rule `no_new_public_ingress`: Unknown ingress exposure: "

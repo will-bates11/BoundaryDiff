@@ -207,6 +207,15 @@
     "exit": 1,
     "decision": "rule no_new_public_ingress"
   },
+  "gateway-route-not-allowed": {
+    "added_nodes": [],
+    "removed_nodes": [],
+    "added_edges": [],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
+  },
   "unevaluated-policy": {
     "added_nodes": ["workload:prod:web"],
     "removed_nodes": ["workload:prod:web"],

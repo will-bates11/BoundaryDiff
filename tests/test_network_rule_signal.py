@@ -92,7 +92,9 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata: {{name: {n}-gateway, namespace: {n}}}
-spec: {{gatewayClassName: {n}}}
+spec:
+  gatewayClassName: {n}
+  listeners: [{{name: {n}, port: 80, protocol: HTTP}}]
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

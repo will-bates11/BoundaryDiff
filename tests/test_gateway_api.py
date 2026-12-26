@@ -18,6 +18,7 @@ API = f"{GROUP}/v1"
 UNMODELED = "k8s.resource_kind_unmodeled"
 EXPOSURE = ("k8s.gateway_exposure_unknown", "edge")
 UNSET = object()
+LISTENER = {"name": "http", "port": 80, "protocol": "HTTP"}
 # Kinds of other projects that expose a Service, with a group that serves each.
 BY_NAME = {
     "ApisixRoute": "apisix.apache.org/v2",
@@ -54,8 +55,8 @@ def _gateway(name="edge", namespace="shop", listeners=UNSET, class_name="nginx")
     spec = {}
     if class_name is not None:
         spec["gatewayClassName"] = class_name
-    if listeners is not UNSET:
-        spec["listeners"] = listeners
+    # A Gateway serves a route through a listener that allows it.
+    spec["listeners"] = [LISTENER] if listeners is UNSET else listeners
     return {
         "apiVersion": API,
         "kind": "Gateway",
@@ -343,11 +344,12 @@ def test_gateway_with_two_routes_is_one_gap(tmp_path):
         (
             [{"name": "a", "hostname": "a.example.com"}],
             {"sectionName": "missing"},
-            ["*"],
+            [],
         ),
         ([{"name": "a", "hostname": None}], {}, ["*"]),
-        ([], {}, ["*"]),
-        (None, {}, ["*"]),
+        # A Gateway without a listener serves nothing.
+        ([], {}, []),
+        (None, {}, []),
         (UNSET, {}, ["*"]),
     ],
 )
@@ -370,12 +372,18 @@ def test_route_without_hostnames_and_without_its_gateway_serves_every_host(
     assert _endpoints(graph) == ["endpoint:*"]
 
 
-def test_hostnames_of_the_route_are_not_narrowed_by_the_listeners(tmp_path):
-    gateway = _gateway(listeners=[{"name": "a", "hostname": "other.example.com"}])
+def test_hostname_that_no_listener_shares_is_not_served(tmp_path):
+    gateway = _gateway(
+        listeners=[
+            {"name": "a", "hostname": "other.example.com"},
+            {"name": "b", "hostname": "*.example.net"},
+        ]
+    )
+    route = _route(hostnames=("shop.example.com", "shop.example.net"))
 
-    graph = _scan(tmp_path, _service(), gateway, _route())
+    graph = _scan(tmp_path, _service(), gateway, route)
 
-    assert _endpoints(graph) == ["endpoint:shop.example.com"]
+    assert _endpoints(graph) == ["endpoint:shop.example.net"]
 
 
 @pytest.mark.parametrize("host", ["public", "private", "a:b", "10.0.0.0/8:x"])
@@ -422,7 +430,10 @@ def test_gateway_is_looked_up_in_the_namespace_of_the_parent(tmp_path):
     graph = _scan(
         tmp_path,
         _service(),
-        _gateway(namespace="infra"),
+        _gateway(
+            namespace="infra",
+            listeners=[{**LISTENER, "allowedRoutes": {"namespaces": {"from": "All"}}}],
+        ),
         _gateway(class_name="other"),
         route,
     )
@@ -514,8 +525,9 @@ def test_route_with_two_gateways_is_a_call_through_each(tmp_path):
 def test_parent_named_twice_is_one_call(tmp_path):
     route = _route(
         parents=[
-            {"name": "edge", "sectionName": "a"},
-            {"name": "edge", "sectionName": "b"},
+            {"name": "edge"},
+            {"name": "edge", "sectionName": "http"},
+            {"name": "edge", "port": 80},
         ]
     )
 

@@ -64,6 +64,10 @@ public ingress and any added medium-or-higher risk finding.
   the Service. Its exposure is unknown, because the class of the Gateway does
   not establish it, so the public ingress rule blocks it. Both sides are
   incomplete for the same reason.
+- `gateway-route-not-allowed` adds an `HTTPRoute` in the namespace `team`
+  that names a Gateway in `prod`. The listener of the Gateway takes routes of
+  its own namespace only, so the Gateway does not serve the route: nothing
+  is published, the scan stays complete, and the change passes.
 - `unevaluated-policy` adds a `CiliumNetworkPolicy` that admits the internet
   to a namespace under a default-deny NetworkPolicy. Both sides already hold
   a Cilium policy for another namespace, so both are incomplete. The scan

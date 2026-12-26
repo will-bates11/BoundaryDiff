@@ -13,7 +13,8 @@ rules may change before 1.0.
 
 - Kubernetes manifests (`.yaml`, `.yml`)
   - `Service`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
-  - Gateway API: `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`
+  - Gateway API: `Gateway`, `GatewayClass`, `HTTPRoute`, `GRPCRoute`,
+    `ReferenceGrant`
   - `ServiceAccount`, `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`
   - Workloads: `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
     `ReplicationController`, `Job`, `CronJob`, and `Pod`
@@ -782,6 +783,10 @@ An internal annotation of another provider is then unknown exposure and a
 creates the balancer that its default calls for. Scan both sides of a
 comparison with the same provider.
 
+The provider also decides whether the class of a Gateway establishes
+exposure, see [Where a Gateway is reached from](#where-a-gateway-is-reached-from).
+Unlike an annotation, a class is not taken at its word without the provider.
+
 The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
 blocking or `unknown_exposure: allow` to permit it. A relationship without
@@ -899,8 +904,9 @@ A resource of a kind that grants access, exposes a Service, or runs pods and
 is not evaluated is a `k8s.resource_kind_unmodeled` coverage gap, and the
 scan is incomplete:
 
-- The Gateway API kinds `TCPRoute`, `TLSRoute`, and `UDPRoute`
-  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+- The Gateway API kinds `TCPRoute`, `TLSRoute`, `UDPRoute`, `ListenerSet`,
+  and `XListenerSet`
+  ([#49](https://github.com/will-bates11/BoundaryDiff/issues/49)).
 - Kinds of other projects that publish a Service (see
   [Exposure kinds of other projects](#exposure-kinds-of-other-projects)).
 - Workload kinds of other projects: an Argo `Rollout`, an OpenShift
@@ -921,7 +927,7 @@ that shares its kind with a built-in one is not read as that one:
 | `batch` | `Job`, `CronJob` |
 | `networking.k8s.io` | `Ingress`, `IngressClass`, `NetworkPolicy` |
 | `rbac.authorization.k8s.io` | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding` |
-| `gateway.networking.k8s.io` | `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` |
+| `gateway.networking.k8s.io` | `Gateway`, `GatewayClass`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` |
 
 - Any version of the group is read. The legacy `extensions` group is read
   for the kinds it served: `Deployment`, `DaemonSet`, `ReplicaSet`,
@@ -941,10 +947,8 @@ A resource of any other kind is not read and leaves no gap.
 
 An `HTTPRoute` or a `GRPCRoute` is read like an Ingress rule:
 
-- **Endpoints.** Each hostname of the route is an `endpoint:<hostname>` node.
-  A route without hostnames takes those of the listeners of its Gateway, the
-  listener that `sectionName` names if it names one, and `*` where a listener
-  has no hostname.
+- **Endpoints.** Each hostname that a Gateway serves the route under is an
+  `endpoint:<hostname>` node.
 - **Calls.** Each `backendRefs` entry that names a Service is a `calls`
   relationship from each endpoint to `workload:<namespace>:<service>`. So is
   the backend of a `RequestMirror` filter, whose reason says `mirrored`.
@@ -953,33 +957,79 @@ An `HTTPRoute` or a `GRPCRoute` is read like an Ingress rule:
   `HTTPRoute ingress path /api (PathPrefix) to port 80; Gateway shop/edge class nginx`.
   A route that moves to another Gateway, or a Gateway that changes its class,
   therefore shows as the relationship removed and added.
-- **Parents.** A route is served by the Gateways in its `parentRefs`. A route
-  without one adds nothing. A route with several is a call through each.
-- **Exposure.** Whether an endpoint can be reached from the internet depends
-  on the controller behind the class of the Gateway, which the manifests do
-  not establish. The exposure of every call is `unknown`, and each Gateway
-  that a route attaches to is a coverage gap
-  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
-  `no_new_public_ingress` blocks unknown exposure by default. A Gateway that
-  no route attaches to adds nothing.
+- **Parents.** A route is served by the Gateways in its `parentRefs` that
+  accept it. A route without a parent adds nothing. A route with several is
+  a call through each that accepts it.
+
+#### Which routes a Gateway serves
+
+A route is attached to a Gateway when at least one listener that it names
+allows it, as the Gateway API defines. A route that no listener allows adds
+no endpoint and no call, and leaves no gap, since the Gateway does not serve
+it.
+
+| Evaluated | Rule |
+| --- | --- |
+| `sectionName` and `port` of the parent | Only the listeners of that name and that port are asked. Without either, every listener is. |
+| `allowedRoutes.namespaces.from` | `Same`, the default, takes routes of the namespace of the Gateway. `All` takes every namespace. `Selector` takes the namespaces whose labels match `selector`, and none without a selector. |
+| `allowedRoutes.kinds` | A listener that lists kinds takes those. Otherwise its protocol decides: `TCP`, `TLS`, and `UDP` take no `HTTPRoute` or `GRPCRoute`, and every other protocol does. |
+| Hostnames | A listener without a hostname serves every hostname of the route, or `*` for a route without one. A listener with a hostname serves the hostnames of the route that it shares, and its own for a route without one. A route with hostnames of which the listener shares none is not attached to it. |
+
+- A wildcard such as `*.example.com` takes `a.example.com` and
+  `a.b.example.com` and not `example.com`. Where a wildcard meets a name it
+  takes, or a narrower wildcard, the narrower one is the endpoint.
+- A `Selector` is matched against the labels of the `Namespace` manifest in
+  the scan. Every namespace also carries `kubernetes.io/metadata.name`. When
+  the selector needs a label and the Namespace is not in the scan, the route
+  is served and the scan records `k8s.route_attachment_unresolved`.
+- A Gateway without listeners serves nothing. Listeners that a `ListenerSet`
+  adds are not read, and a scan that holds one is incomplete.
+- A `from` value other than the four, and a selector that cannot be read,
+  fail the scan and name the manifest of the Gateway.
+
+#### Where a Gateway is reached from
+
+Whether an endpoint can be reached from the internet depends on the load
+balancer that the controller behind the class of the Gateway creates. A
+class establishes it only in these cases:
+
+| Provider | Class | Exposure |
+| --- | --- | --- |
+| `--kubernetes-provider gke` | `gke-l7-rilb`, `gke-l7-rilb-mc`, `gke-l7-cross-regional-internal-managed-mc` | `private` |
+| `--kubernetes-provider gke` | `gke-l7-global-external-managed`, `gke-l7-regional-external-managed`, `gke-l7-gxlb`, and the `-mc` class of each | `public` |
+
+- The basis says which class decided, as in `GKE Gateway class gke-l7-rilb`.
+- The class is taken at its word only when the scan is told the provider.
+  A class name is a name, and a cluster of another provider can hold a class
+  called `gke-l7-rilb`.
+- A `GatewayClass` of that name in the scan must name the GKE controller,
+  `networking.gke.io/gateway`. One that names another controller, or none,
+  establishes nothing. A scan without the `GatewayClass` relies on the
+  provider, since GKE installs these classes itself.
+- Every other class is `unknown` exposure, and the Gateway is a
+  `k8s.gateway_exposure_unknown` coverage gap
+  ([#49](https://github.com/will-bates11/BoundaryDiff/issues/49)).
+  That includes any class on AWS or Azure, the GKE classes `gke-td` and
+  `asm-l7-gxlb`, and a Gateway without a class.
+- `no_new_public_ingress` blocks unknown exposure by default. A Gateway that
+  serves no route adds nothing and is no gap.
+- Scan both sides of a comparison with the same provider: the exposure of a
+  relationship is part of what identifies it.
 
 A reference that the scan cannot confirm is still a call, with a gap:
 
 | Code | Recorded when |
 | --- | --- |
-| `k8s.gateway_exposure_unknown` | A route attaches to the Gateway. Recorded once for the Gateway. |
+| `k8s.gateway_exposure_unknown` | The Gateway serves a route and its class does not establish exposure. Recorded once for the Gateway. |
+| `k8s.route_attachment_unresolved` | A listener selects namespaces by label, and the labels of the namespace of the route are not in the scan input. The route is served. Recorded once for the route. |
 | `k8s.route_gateway_unresolved` | A parent Gateway is absent from the scan input. |
 | `k8s.route_service_unresolved` | A backend Service is absent from the scan input. |
 | `k8s.route_reference_not_granted` | A backend is in another namespace, and no `ReferenceGrant` in that namespace allows routes of this kind and namespace to use the Service. |
 | `k8s.route_backend_unmodeled` | A backend is not a Service of the core group, or has no name. No call is recorded. |
-| `k8s.route_parent_unmodeled` | A parent is not a Gateway, such as the Service parent of a mesh route. Nothing is recorded for that parent. |
+| `k8s.route_parent_unmodeled` | A parent is not a Gateway, such as the Service parent of a mesh route or a `ListenerSet`. Nothing is recorded for that parent. |
 
-A route is taken as accepted by each Gateway it names. The namespaces and
-kinds a listener allows, and its hostname against those of the route, are
-not evaluated, so a route that its Gateway rejects is still an endpoint and
-a call
-([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
-`GatewayClass` is not read.
+A parent Gateway that is absent from the scan cannot reject a route, so the
+route is an endpoint for each of its hostnames, or `*`.
 
 ### Exposure kinds of other projects
 
@@ -1196,10 +1246,11 @@ Detection:
   `eks.amazonaws.com/role-arn` annotation, is not read, so a workload is not
   related to the role its pods can assume
   ([#44](https://github.com/will-bates11/BoundaryDiff/issues/44)).
-- The exposure of a Gateway API route is always unknown, a route is taken as
-  accepted by each Gateway it names, and `TCPRoute`, `TLSRoute`, and
-  `UDPRoute` are coverage gaps
-  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+- The exposure of a Gateway API route is established only by a GKE class
+  with `--kubernetes-provider gke`. On every other provider it is unknown.
+  `TCPRoute`, `TLSRoute`, `UDPRoute`, and `ListenerSet` are coverage gaps,
+  and a route that its Gateway does not serve is not mentioned in a report
+  ([#49](https://github.com/will-bates11/BoundaryDiff/issues/49)).
 - Exposure kinds of other projects, such as an OpenShift `Route` or an Istio
   `VirtualService`, are coverage gaps and are not evaluated. Only the kinds
   listed under

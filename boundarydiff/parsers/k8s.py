@@ -218,6 +218,10 @@ EXPOSURE_KINDS = frozenset(
         "VirtualService",
     }
 )
+# Kinds that add listeners to a Gateway, in the standard and the experimental
+# channel of the Gateway API. A route can attach through one, which the scan
+# does not read.
+LISTENER_SET_KINDS = frozenset({"ListenerSet", "XListenerSet"})
 GROUPED_EXPOSURE_KINDS = {
     "Mapping": frozenset({"getambassador.io"}),
     "Route": frozenset({"route.openshift.io"}),
@@ -257,6 +261,7 @@ KIND_GROUPS: dict[str, frozenset[str]] = {
     "Gateway": _GATEWAY,
     "GRPCRoute": _GATEWAY,
     "HTTPRoute": _GATEWAY,
+    "GatewayClass": _GATEWAY,
     "ReferenceGrant": _GATEWAY,
     "ClusterRole": _RBAC,
     "ClusterRoleBinding": _RBAC,
@@ -389,6 +394,7 @@ def _projects_token(pod_spec: dict) -> bool:
 CLUSTER_SCOPED_KINDS = {
     "ClusterRole",
     "ClusterRoleBinding",
+    "GatewayClass",
     "IngressClass",
     "Namespace",
 }
@@ -459,6 +465,8 @@ def _parse_k8s_manifests(
     gateways: dict[tuple[str, Any], dict] = {}
     routes: List[Dict[str, Any]] = []
     reference_grants: dict[str, list[dict]] = {}
+    # The controllers that the GatewayClass manifests of each name declare.
+    gateway_classes: dict[Any, set] = {}
     ingresses: List[Dict[str, Any]] = []
     pod_owners: List[Dict[str, Any]] = []
     role_bindings: List[Dict[str, Any]] = []
@@ -478,6 +486,7 @@ def _parse_k8s_manifests(
         *CLUSTER_POLICY_KINDS,
         "CiliumNetworkPolicy",
         *EXPOSURE_KINDS,
+        *LISTENER_SET_KINDS,
         "List",
         "TCPRoute",
         "TLSRoute",
@@ -665,6 +674,11 @@ def _parse_k8s_manifests(
 
                 elif kind == "ReferenceGrant":
                     reference_grants.setdefault(namespace, []).append(doc)
+
+                elif kind == "GatewayClass":
+                    gateway_classes.setdefault(name, set()).add(
+                        doc.get("spec", {}).get("controllerName")
+                    )
 
                 elif kind == "NetworkPolicy":
                     policies.append(
@@ -922,11 +936,20 @@ def _parse_k8s_manifests(
                 )
 
     # 2a. Gateway API routes
-    # In the order the routes name them, so that the gaps have one order.
+    # Gateways that serve a route and whose exposure is not established, in
+    # the order the routes name them, so that the gaps have one order.
     attached_gateways: dict[tuple[str, Any], None] = {}
     for route in routes:
         current_file[0] = route["file"]
-        result = route_graph(route, gateways, reference_grants, find_service_node)
+        result = route_graph(
+            route,
+            gateways,
+            reference_grants,
+            find_service_node,
+            namespaces,
+            gateway_classes,
+            provider,
+        )
         for host in result.hostnames:
             _add_node(
                 nodes_by_id,
@@ -938,8 +961,8 @@ def _parse_k8s_manifests(
         edges.extend(result.edges)
         gaps.extend(result.gaps)
         attached_gateways.update(dict.fromkeys(result.gateways))
-    # A Gateway that no route attaches to serves nothing, so only one that is
-    # a way in is a gap.
+    # A Gateway that serves no route is no way in, so only one that does is
+    # a gap.
     for key in attached_gateways:
         gaps.append(
             CoverageGap(

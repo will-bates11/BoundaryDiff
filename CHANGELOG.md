@@ -7,6 +7,43 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A GKE Gateway class establishes the exposure of the routes of its Gateway
+  when the scan is told `--kubernetes-provider gke`
+  ([#48](https://github.com/will-bates11/BoundaryDiff/issues/48)).
+  `gke-l7-rilb`, `gke-l7-rilb-mc`, and
+  `gke-l7-cross-regional-internal-managed-mc` are `private`, and the global
+  external, regional external, and classic classes with their `-mc` variants
+  are `public`. Such a Gateway is no longer a coverage gap, so a GKE
+  repository on the Gateway API can reach a complete scan.
+  - `GatewayClass` is read. One of a GKE name in the scan must name the
+    controller `networking.gke.io/gateway`, or it establishes nothing.
+  - Without the provider, and for every other class, exposure stays
+    `unknown` with the `k8s.gateway_exposure_unknown` gap.
+
+### Changed
+
+- A route is an endpoint and a call only where a listener of its Gateway
+  allows it. A route was taken as accepted by each Gateway it named, so one
+  that its Gateway rejects was reported as a way in.
+  - Evaluated: `sectionName` and `port` of the parent, the namespaces a
+    listener allows (`Same` by default, `All`, `Selector`), the kinds it
+    allows, by list or by protocol, and its hostname against those of the
+    route.
+  - A hostname of a route that no listener shares is no longer an endpoint,
+    and a wildcard is narrowed to what both sides serve.
+  - A Gateway without listeners serves nothing. A route in another
+    namespace than its Gateway needs a listener that allows that namespace.
+  - A listener that selects namespaces by a label of a Namespace that is
+    not in the scan serves the route, with the new gap
+    `k8s.route_attachment_unresolved`.
+  - A scan that holds Gateway API routes can lose endpoints and calls
+    against 0.19.1, so regenerate both sides of a comparison.
+- `ListenerSet` and `XListenerSet` are `k8s.resource_kind_unmodeled`
+  coverage gaps. They add listeners to a Gateway, which the scan does not
+  read.
+
 ## 0.19.1 - 2026-12-25
 
 ### Fixed

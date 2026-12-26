@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin
+  namespace: team
+spec:
+  ports:
+    - port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: prod
+spec:
+  gatewayClassName: nginx
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin
+  namespace: team
+spec:
+  parentRefs:
+    - name: edge
+      namespace: prod
+  hostnames:
+    - admin.example.test
+  rules:
+    - backendRefs:
+        - name: admin
+          port: 8080
