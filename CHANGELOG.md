@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.37.0 - 2026-12-26
+
 ### Added
 
 - More Terraform resource types are `datastore` nodes, in source mode and
