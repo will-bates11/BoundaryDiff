@@ -3,6 +3,7 @@ from enum import Enum
 from typing import List, Optional
 
 from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.model.generator import Generator
 
 
 class NodeType(Enum):
@@ -80,3 +81,6 @@ class BoundaryGraph:
     edges: List[Edge]
     version: str = "1.0"
     coverage: ScanCoverage | None = None
+    # What wrote the graph. None for a graph that was read from an artifact
+    # without a record, and for one that no scan command built.
+    generator: Generator | None = None

@@ -7,6 +7,17 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- Artifacts record the BoundaryDiff version that wrote them. `boundaries.json`
+  and `diff.json` gain `generator`, and `diff.json` gains
+  `snapshot_generators` for its two scans. `diff` warns when the scans were
+  written by different versions or when one has no record, and `diff.md`
+  names what wrote each side. `diff --require-same-version` and the policy
+  rule `require_same_version` fail on it. Artifacts of earlier releases are
+  still read, and count as having no record
+  ([#15](https://github.com/will-bates11/BoundaryDiff/issues/15)).
+
 ## 0.29.0 - 2026-12-26
 
 ### Added

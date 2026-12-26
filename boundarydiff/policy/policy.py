@@ -16,6 +16,7 @@ from boundarydiff.diff.risk import (
     matches_marker,
 )
 from boundarydiff.model.boundary import EdgeType, ExposureState
+from boundarydiff.model.generator import mismatches
 
 EDGE_TYPES = {edge_type.value for edge_type in EdgeType}
 
@@ -24,6 +25,7 @@ DEFAULT_INGRESS_EDGE_TYPES = ["calls", "crosses_boundary"]
 
 RULE_FIELDS = {
     "require_complete_coverage": set(),
+    "require_same_version": set(),
     "no_new_public_ingress": {"public_markers", "edge_types", "unknown_exposure"},
     "require_network_isolation": {"directions", "namespaces"},
     "max_total_risk_score": {"threshold", "severity"},
@@ -254,6 +256,12 @@ def check_policy(
                         },
                     )
                 )
+
+        elif rule_type == "require_same_version":
+            # Scans of different versions differ where the infrastructure
+            # does not, so the diff is not one to decide on.
+            for message in mismatches(diff.base_generator, diff.head_generator):
+                violations.append(_violation(rule_type, message, "high", 7))
 
         elif rule_type == "require_complete_coverage":
             for side, report in (

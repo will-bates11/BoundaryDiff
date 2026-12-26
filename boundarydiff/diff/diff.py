@@ -3,6 +3,7 @@ from typing import List, Optional, Tuple
 
 from boundarydiff.model.boundary import BoundaryGraph, Edge, EdgeType, Exposure, Node
 from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.model.generator import Generator
 
 
 @dataclass
@@ -13,6 +14,8 @@ class Diff:
     removed_edges: List[Edge]
     base_coverage: ScanCoverage | None = None
     head_coverage: ScanCoverage | None = None
+    base_generator: Generator | None = None
+    head_generator: Generator | None = None
 
 
 def edge_key(
@@ -45,4 +48,6 @@ def compute_diff(base: BoundaryGraph, head: BoundaryGraph) -> Diff:
         [edge for edge in base.edges if edge_key(edge) not in head_edges],
         base.coverage,
         head.coverage,
+        base.generator,
+        head.generator,
     )

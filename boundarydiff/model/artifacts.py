@@ -15,6 +15,7 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.model.generator import read_generator
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 RULE_DIRECTIONS = frozenset(rule.value for rule in NetworkRule)
@@ -195,6 +196,8 @@ def read_graph(path: Path) -> BoundaryGraph:
         _edges(data, "edges"),
         version,
         read_coverage(data.get("coverage")),
+        # An artifact of an earlier release has no record.
+        read_generator(data["generator"]) if "generator" in data else None,
     )
 
 
@@ -204,6 +207,15 @@ def read_diff(data: Dict[str, Any]) -> Diff:
         raise ValueError("diff coverage must be an object")
     if "coverage" in data and set(coverage) != {"base", "head"}:
         raise ValueError("diff coverage requires base and head")
+    if "generator" in data:
+        read_generator(data["generator"])
+    generators = data.get("snapshot_generators", {"base": None, "head": None})
+    if not isinstance(generators, dict) or set(generators) != {"base", "head"}:
+        raise ValueError("diff snapshot_generators requires base and head")
+    base_generator, head_generator = (
+        None if generators[side] is None else read_generator(generators[side])
+        for side in ("base", "head")
+    )
     return Diff(
         _nodes(data, "added_nodes"),
         _nodes(data, "removed_nodes"),
@@ -211,4 +223,6 @@ def read_diff(data: Dict[str, Any]) -> Diff:
         _edges(data, "removed_edges"),
         read_coverage(coverage.get("base")),
         read_coverage(coverage.get("head")),
+        base_generator,
+        head_generator,
     )

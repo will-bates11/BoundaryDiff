@@ -169,6 +169,7 @@ settings are rejected, and the file is limited to 1 MiB.
 | --- | --- | --- |
 | `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default none; see [Name matching](#name-matching)) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
 | `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
+| `require_same_version` | none | The two scans do not record the same BoundaryDiff version, or either records none. See [Artifact versions](#artifact-versions). |
 | `require_network_isolation` | `directions` (`ingress`, `egress`; default both), `namespaces` (default every namespace) | A Kubernetes workload that the change adds is not isolated by a NetworkPolicy in a listed direction, or an existing workload loses isolation in one. |
 | `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
 | `block_severity_at_or_above` | `severity` (`low`, `medium`, `high`, or `critical`; default `high`) | Any finding is at or above `severity`. |
@@ -762,6 +763,46 @@ When the scan is a gate:
   evaluated. To evaluate it, render it and scan the result with
   `--rendered-kubernetes`, as in [Resolved inputs](#resolved-inputs).
 
+### Artifact versions
+
+How a resource is classified changes between releases, so two scans written by
+different versions of BoundaryDiff differ where the infrastructure does not.
+Each artifact records what wrote it:
+
+- `boundaries.json` has `generator`, an object with the `name` `boundarydiff`
+  and the `version` that ran the scan.
+- `diff.json` has the same `generator` for the build that computed the diff,
+  and `snapshot_generators`, which holds the `generator` of the `base` and of
+  the `head` scan. A scan without a record is `null` there.
+
+An artifact written before 0.30.0 has no record and is still read. A scan run
+from a checkout that was not installed has none either, since its version is
+not known.
+
+`diff` compares the two records. Scans are of one version when both records
+are present and equal, name and version, compared as they are written. When
+they are not, `diff` prints a warning and `diff.md` carries it, with what wrote
+each side:
+
+```text
+Warning: The base and head scans were written by different versions: boundarydiff 0.28.1 and boundarydiff 0.30.0
+```
+
+To fail instead:
+
+- `diff --require-same-version` writes the diff and exits nonzero, as
+  `scan --require-complete` does for an incomplete scan.
+- The policy rule `require_same_version` blocks. Given `--base-snapshot` and
+  `--head-snapshot`, `policy` takes the records from the snapshots and rejects
+  a `diff.json` whose `snapshot_generators` disagree with them.
+
+Both treat a scan without a record as a mismatch, so a baseline written before
+0.30.0 has to be regenerated once before the check is turned on. `pr-diff`
+scans both sides itself, with one version.
+
+The check compares the two scans with each other. It does not compare them
+with the build that runs `diff` or `policy`.
+
 ### Node identity
 
 The diff compares nodes by ID, so an ID has to name one resource.
@@ -810,7 +851,8 @@ the removed and added lists. Comparisons include the inferred Ingress route and
 backend port, the inferred security group rule port range and protocol, and
 available role or policy metadata. Evidence paths are relative and excluded from
 drift identity. Regenerate both sides with the same BoundaryDiff version before
-using them as a baseline. The added side of a modification contributes to risk,
+using them as a baseline; [Artifact versions](#artifact-versions) describes the
+check for it. The added side of a modification contributes to risk,
 and its finding is marked as modified.
 
 Kubernetes NetworkPolicy relationships describe declared permissions. Ingress and
@@ -1950,8 +1992,6 @@ Usability:
   without a finding
   ([#63](https://github.com/will-bates11/BoundaryDiff/issues/63)). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
-- Artifacts do not record the BoundaryDiff version that produced them
-  ([#15](https://github.com/will-bates11/BoundaryDiff/issues/15)).
 - The `boundaries.json` and `diff.json` formats have no reference documentation
   ([#16](https://github.com/will-bates11/BoundaryDiff/issues/16)).
 - YAML policies cannot express reviewed exceptions

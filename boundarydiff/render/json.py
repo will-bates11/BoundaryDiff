@@ -4,6 +4,7 @@ from pathlib import Path
 
 from boundarydiff.model.boundary import BoundaryGraph
 from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.model.generator import generator_to_dict
 from boundarydiff.render.files import output_file
 
 
@@ -68,5 +69,7 @@ def render_json(graph: BoundaryGraph, out_dir: str):
     }
     if graph.coverage is not None:
         data["coverage"] = coverage_to_dict(graph.coverage)
+    if graph.generator is not None:
+        data["generator"] = generator_to_dict(graph.generator)
     with output_file(Path(out_dir) / "boundaries.json") as f:
         json.dump(data, f, indent=2, sort_keys=True)

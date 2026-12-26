@@ -15,6 +15,7 @@ from boundarydiff.diff.risk import assess_diff_risk
 from boundarydiff.model.artifacts import load_object, read_diff, read_graph
 from boundarydiff.model.boundary import BoundaryGraph, NodeType
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.model.generator import generator_to_dict, mismatches, this_build
 from boundarydiff.parsers.gateway_api import named_gateway_classes
 from boundarydiff.parsers.k8s import parse_k8s_manifests
 from boundarydiff.parsers.rbac_aggregation import named_label_keys
@@ -124,7 +125,11 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
         if len(reports) == len(graphs)
         else None
     )
-    return BoundaryGraph(nodes=nodes, edges=edges, coverage=coverage)
+    # Every graph that a scan builds is merged here, so this is where it is
+    # marked as the work of this build.
+    return BoundaryGraph(
+        nodes=nodes, edges=edges, coverage=coverage, generator=this_build()
+    )
 
 
 AGGREGATION_LABEL_KEY_HELP = (
@@ -493,6 +498,14 @@ def _diff_payload(diff_result: Diff, risk_report: Dict[str, Any]) -> Dict[str, A
             "base": coverage_to_dict(diff_result.base_coverage),
             "head": coverage_to_dict(diff_result.head_coverage),
         }
+    # The build that wrote this, and the build that wrote each scan. A scan
+    # without a record is null.
+    if this_build() is not None:
+        data["generator"] = generator_to_dict(this_build())
+    data["snapshot_generators"] = {
+        "base": generator_to_dict(diff_result.base_generator),
+        "head": generator_to_dict(diff_result.head_generator),
+    }
     return data
 
 
@@ -643,6 +656,14 @@ def diff(
     base: str = typer.Option(..., "--base", help="Base scan output directory"),
     head: str = typer.Option(..., "--head", help="Head scan output directory"),
     out: str = typer.Option(..., "--out", help="Output directory"),
+    require_same_version: bool = typer.Option(
+        False,
+        "--require-same-version",
+        help=(
+            "Exit nonzero after writing the diff unless both scans record "
+            "the same BoundaryDiff version"
+        ),
+    ),
 ):
     """Diff two boundary graphs."""
     try:
@@ -656,6 +677,16 @@ def diff(
         risk_report = _compute_and_write_diff(base_graph, head_graph, out)
     except Exception as e:
         typer.secho(f"Error writing diff output: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    # Scans of different versions differ where the infrastructure does not.
+    problems = mismatches(base_graph.generator, head_graph.generator)
+    for problem in problems:
+        if require_same_version:
+            typer.secho(f"Error: {problem}", fg=typer.colors.RED)
+        else:
+            typer.secho(f"Warning: {problem}", fg=typer.colors.YELLOW, err=True)
+    if problems and require_same_version:
         raise typer.Exit(code=1)
 
     typer.echo(
@@ -763,6 +794,13 @@ def _policy_input(
         or artifact_diff.head_coverage != verified_diff.head_coverage
     ):
         raise ValueError("Diff coverage does not match the supplied snapshots")
+    if "snapshot_generators" in diff_data and (
+        artifact_diff.base_generator != verified_diff.base_generator
+        or artifact_diff.head_generator != verified_diff.head_generator
+    ):
+        raise ValueError(
+            "Diff snapshot_generators does not match the supplied snapshots"
+        )
     return verified_diff, assess_diff_risk(verified_diff, head_graph=head_graph)
 
 

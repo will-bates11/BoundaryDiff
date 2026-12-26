@@ -8,6 +8,7 @@ from typing import TextIO
 from boundarydiff.diff.diff import Diff
 from boundarydiff.model.boundary import Edge, Node
 from boundarydiff.model.coverage import ScanCoverage
+from boundarydiff.model.generator import mismatches, written_by
 from boundarydiff.render.files import output_file
 
 
@@ -218,11 +219,12 @@ def write_review(
         )
 
         file.write("\n## Scan Coverage\n\n")
-        for side, report in (
-            ("Base", diff.base_coverage),
-            ("Head", diff.head_coverage),
+        for side, report, generator in (
+            ("Base", diff.base_coverage, diff.base_generator),
+            ("Head", diff.head_coverage, diff.head_generator),
         ):
             file.write(f"- {side}: {coverage_summary(report)}\n")
+            file.write(f"  - Written by: {markdown_text(written_by(generator))}\n")
             if report is not None:
                 if report.origins:
                     file.write(
@@ -240,6 +242,11 @@ def write_review(
                     file.write(
                         f"  - {_identifier(gap.code)} in {markdown_text(gap.file)} ({markdown_text(gap.resource)}): {markdown_text(gap.message)}\n"
                     )
+        for message in mismatches(diff.base_generator, diff.head_generator):
+            file.write(
+                f"- Warning: {markdown_text(message)}. A difference between "
+                "versions can appear as a change.\n"
+            )
 
         _write_changes(
             file,
