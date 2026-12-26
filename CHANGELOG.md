@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-26
+
 ### Added
 
 - The Docker image runs the whole CLI. It now has `git`, so `scan --ref` and
