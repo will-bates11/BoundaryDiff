@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.41.0 - 2026-12-26
+
 ### Added
 
 - A scan with `--exclude` records the files under the excluded paths that it
