@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.26.0 - 2026-12-26
+
 ### Added
 
 - `--complete-gateway-class NAME`, on `scan` and on `pr-diff`, says that
