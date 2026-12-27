@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.45.0 - 2026-12-27
+
 ### Added
 
 - More Terraform types are datastore nodes, in a source scan and with
