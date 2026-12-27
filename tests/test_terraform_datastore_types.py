@@ -45,10 +45,28 @@ ARGUMENTS = {
     "aws_redshiftserverless_workgroup": "security_group_ids",
     "aws_timestreaminfluxdb_db_cluster": "vpc_security_group_ids",
     "aws_timestreaminfluxdb_db_instance": "vpc_security_group_ids",
+    "aws_db_proxy": "vpc_security_group_ids",
+    "aws_db_proxy_endpoint": "vpc_security_group_ids",
+    "aws_msk_vpc_connection": "security_groups",
+    "aws_neptunegraph_private_graph_endpoint": "vpc_security_group_ids",
+    "aws_opensearchserverless_vpc_endpoint": "security_group_ids",
+    "aws_redshift_endpoint_access": "vpc_security_group_ids",
+    "aws_redshiftserverless_endpoint_access": "vpc_security_group_ids",
 }
 # Types whose security groups are in a nested block, and that are inside a
 # VPC whatever the block says. tests/test_terraform_datastore_settings.py.
-BLOCKS = ["aws_msk_cluster", "aws_msk_serverless_cluster"]
+BLOCKS = [
+    "aws_elasticsearch_vpc_endpoint",
+    "aws_msk_cluster",
+    "aws_msk_serverless_cluster",
+    "aws_opensearch_vpc_endpoint",
+]
+# Types that take no security group.
+UNGROUPED = [
+    "aws_lightsail_database",
+    "aws_neptunegraph_graph",
+    "aws_rds_shard_group",
+]
 # An instance is in the security groups of its cluster.
 INSTANCES = [
     "aws_docdb_cluster_instance",
@@ -920,7 +938,7 @@ def test_plan_groups_by_name_are_unresolved_and_not_the_default_group(tmp_path):
 
 def test_datastore_types_are_the_documented_ones():
     assert sorted(DATASTORE_TYPES) == sorted(
-        [*ARGUMENTS, *INSTANCES, *DOMAINS, *BLOCKS]
+        [*ARGUMENTS, *INSTANCES, *DOMAINS, *BLOCKS, *UNGROUPED]
     )
     assert set(DATASTORE_TYPES) <= SOURCE_TYPES
     assert set(DATASTORE_TYPES) <= PLAN_TYPES
@@ -943,11 +961,13 @@ def test_documentation_names_every_type_and_the_new_gap():
     assert DEFAULT in readme
     assert "BoundaryDiff/issues/40)" not in readme
     assert "BoundaryDiff/issues/70)" not in readme
+    assert "BoundaryDiff/issues/85)" not in readme
     for kind in (
         "aws_rds_global_cluster",
         "aws_docdb_global_cluster",
         "aws_neptune_global_cluster",
         "aws_memorydb_multi_region_cluster",
+        "aws_elasticache_global_replication_group",
         "aws_opensearchserverless_collection",
     ):
         assert kind not in DATASTORE_TYPES

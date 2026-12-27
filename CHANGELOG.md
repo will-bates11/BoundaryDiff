@@ -7,6 +7,28 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- More Terraform types are datastore nodes, in a source scan and with
+  `--terraform-plan`: `aws_rds_shard_group`, `aws_lightsail_database`, and
+  `aws_neptunegraph_graph`, with their public access.
+- Proxies and VPC endpoints in front of a datastore are datastore nodes:
+  `aws_db_proxy`, `aws_db_proxy_endpoint`, `aws_redshift_endpoint_access`,
+  `aws_redshiftserverless_endpoint_access`,
+  `aws_neptunegraph_private_graph_endpoint`, `aws_opensearch_vpc_endpoint`,
+  `aws_elasticsearch_vpc_endpoint`, `aws_opensearchserverless_vpc_endpoint`,
+  and `aws_msk_vpc_connection`. A rule into the security group of one carries
+  `sensitive_destination`. See [Datastores](README.md#datastores).
+
+### Changed
+
+- A proxy or a VPC endpoint that names no security group is a
+  `terraform.datastore_security_group_default` coverage gap, and an
+  `aws_rds_shard_group` without `publicly_accessible` is unknown exposure
+  with a gap, so a scan that was complete can become incomplete. The first
+  diff against a base that an earlier version scanned lists the new nodes and
+  relationships as added.
+
 ## 0.45.0 - 2026-12-27
 
 ### Added

@@ -899,7 +899,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         def planned_setting(setting: PublicSetting) -> ExposureState | None:
             """Whether a setting puts this datastore on the internet."""
             found = _planned_at(values, masks, setting.path)
-            if setting.public in found:
+            if any(setting.is_public(value) for value in found):
                 return ExposureState.PUBLIC
             if WITHHELD in found:
                 sensitive = WITHHELD in _planned_at(values, masks[1:], setting.path)
@@ -913,7 +913,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                         f"Planned field {setting.field} is unknown or sensitive",
                     )
                     return ExposureState.UNKNOWN
-            if all(value in (WITHHELD, setting.private) for value in found):
+            if all(value is WITHHELD or setting.is_private(value) for value in found):
                 return None
             record_gap(
                 address,

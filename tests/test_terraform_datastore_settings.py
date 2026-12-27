@@ -24,7 +24,10 @@ SERVERLESS = "aws_msk_serverless_cluster"
 BLOCKS = {
     MSK: ("broker_node_group_info", "security_groups"),
     SERVERLESS: ("vpc_config", "security_group_ids"),
+    "aws_opensearch_vpc_endpoint": ("vpc_options", "security_group_ids"),
+    "aws_elasticsearch_vpc_endpoint": ("vpc_options", "security_group_ids"),
 }
+GRAPH = "aws_neptunegraph_graph"
 # The types whose default a plan leaves null or unknown.
 FILLED = [
     "aws_redshiftserverless_workgroup",
@@ -918,3 +921,134 @@ def test_policy_blocks_an_aurora_instance_whose_public_access_is_unknown(tmp_pat
     policy.write_text("rules:\n  - type: no_new_public_ingress\n", encoding="utf-8")
 
     assert len(check_policy(compute_diff(base, head), str(policy))) == 1
+
+
+# A graph, whose setting is a boolean, and that takes no security group.
+
+
+def graph_source(tmp_path, body=""):
+    return source(tmp_path, f'resource "{GRAPH}" "x" {{\n{body}}}\n')
+
+
+def test_public_connectivity_puts_a_graph_on_the_internet(tmp_path):
+    graph = graph_source(tmp_path, "  public_connectivity = true\n")
+
+    assert edges(graph) == [("endpoint:public", f"datastore:{GRAPH}:x", "public")]
+    assert exposure(graph) == ("public", "Terraform public_connectivity true")
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize("value", [None, "false", "null"])
+def test_graph_without_public_connectivity_is_private(tmp_path, value):
+    body = f"  public_connectivity = {value}\n" if value else ""
+
+    graph = graph_source(tmp_path, body)
+
+    assert {node.id: node.type for node in graph.nodes} == {
+        f"datastore:{GRAPH}:x": NodeType.DATASTORE
+    }
+    assert edges(graph) == []
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    "value", ["var.public", "1", "0", '"true"', '"false"', "[true]"]
+)
+def test_public_connectivity_that_cannot_be_told_is_unknown(tmp_path, value):
+    """A number is no boolean, although Python takes 0 and False as equal."""
+    graph = graph_source(tmp_path, f"  public_connectivity = {value}\n")
+
+    assert exposure(graph) == ("unknown", "Terraform public_connectivity unresolved")
+    assert gaps(graph) == [(PUBLIC_UNRESOLVED, "x")]
+
+
+@pytest.mark.parametrize(
+    ("value", "state", "expected"),
+    [
+        (True, ("public", "Terraform public_connectivity true"), []),
+        (False, None, []),
+        (None, None, []),
+        *[
+            (
+                value,
+                ("unknown", "Terraform public_connectivity unresolved"),
+                [(UNMODELED, f"{GRAPH}.x")],
+            )
+            for value in (1, 0, 1.0, 0.0, "true", "false", [])
+        ],
+    ],
+)
+def test_plan_public_connectivity(tmp_path, value, state, expected):
+    graph = plan(tmp_path, [planned(GRAPH, {"public_connectivity": value})])
+
+    assert exposure(graph) == state
+    assert gaps(graph) == expected
+
+
+@pytest.mark.parametrize(
+    ("change", "written", "state"),
+    [
+        ({}, {}, None),
+        ({}, {"public_connectivity": VAR}, "unknown"),
+        ({}, ..., "unknown"),
+        ({"actions": ["update"]}, {}, "unknown"),
+    ],
+    ids=["unwritten", "written", "no configuration", "update"],
+)
+def test_plan_public_connectivity_that_is_not_known(tmp_path, change, written, state):
+    change = {"after_unknown": {"public_connectivity": True}, **change}
+
+    graph = plan(tmp_path, [planned(GRAPH, {})], change, written)
+
+    assert (exposure(graph) or [None])[0] == state
+    assert gaps(graph) == ([(UNAVAILABLE, f"{GRAPH}.x")] if state else [])
+
+
+# A shard group, whose default no scan can tell.
+
+
+def test_plan_new_shard_group_that_writes_no_public_access_is_unknown(tmp_path):
+    kind = "aws_rds_shard_group"
+    change = {"after_unknown": {"publicly_accessible": True}}
+
+    graph = plan(tmp_path, [planned(kind, {})], change, written={})
+
+    assert exposure(graph) == ("unknown", "Terraform publicly_accessible unresolved")
+    assert gaps(graph) == [(UNAVAILABLE, f"{kind}.x")]
+
+
+# What stands in front of a datastore.
+
+PROXY = """
+resource "aws_security_group" "app" {}
+resource "aws_security_group" "proxy" {
+%s}
+resource "aws_db_proxy" "ledger" {
+  name                   = "ledger"
+  engine_family          = "POSTGRESQL"
+  vpc_security_group_ids = [aws_security_group.proxy.id]
+}
+"""
+
+
+def test_rule_into_the_group_of_a_proxy_is_a_path_to_a_datastore(tmp_path):
+    base = source(tmp_path / "base", PROXY % "")
+    head = source(tmp_path / "head", PROXY % RULE)
+
+    (finding,) = assess_diff_risk(compute_diff(base, head), head)["findings"]
+
+    assert "sensitive_destination" in finding["signals"]
+    assert (finding["score"], finding["severity"]) == (8, "high")
+
+
+def test_public_lightsail_database_is_a_critical_finding(tmp_path):
+    """The reproduction of the issue."""
+    text = 'resource "aws_lightsail_database" "shop" {\n%s}\n'
+    base = source(tmp_path / "base", text % "")
+    head = source(tmp_path / "head", text % "  publicly_accessible = true\n")
+
+    assert base.coverage.status == "complete"
+    assert base.coverage.unmodeled_resources == 0
+    finding, _ = assess_diff_risk(compute_diff(base, head), head)["findings"]
+    assert (finding["score"], finding["severity"]) == (10, "critical")
+    assert "datastore:aws_lightsail_database:shop" in str(finding["id"])

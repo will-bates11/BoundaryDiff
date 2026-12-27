@@ -160,6 +160,7 @@ def test_access_relevant_unmodeled_type_is_a_coverage_gap(tmp_path, resource_typ
         "aws_docdb_global_cluster",
         "aws_neptune_global_cluster",
         "aws_memorydb_multi_region_cluster",
+        "aws_elasticache_global_replication_group",
         "aws_sns_topic",
         "random_id",
         "null_resource",

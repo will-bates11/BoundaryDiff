@@ -44,6 +44,16 @@ GROUPS = {
     "aws_timestreaminfluxdb_db_instance": "vpc_security_group_ids",
     "aws_timestreaminfluxdb_db_cluster": "vpc_security_group_ids",
     "aws_mq_broker": "security_groups",
+    "aws_rds_shard_group": None,
+    "aws_lightsail_database": None,
+    # What stands in front of a datastore is a way to its data.
+    "aws_db_proxy": "vpc_security_group_ids",
+    "aws_db_proxy_endpoint": "vpc_security_group_ids",
+    "aws_redshift_endpoint_access": "vpc_security_group_ids",
+    "aws_redshiftserverless_endpoint_access": "vpc_security_group_ids",
+    "aws_neptunegraph_private_graph_endpoint": "vpc_security_group_ids",
+    "aws_opensearchserverless_vpc_endpoint": "security_group_ids",
+    "aws_msk_vpc_connection": "security_groups",
 }
 WITH_GROUPS = sorted(kind for kind, argument in GROUPS.items() if argument)
 # Types whose default a plan does not show: an unset argument is null or
@@ -57,11 +67,17 @@ DEFAULT_NOT_PLANNED = [
 # Types whose public access is an argument that defaults to false.
 PRIVATE_BY_DEFAULT = [
     "aws_db_instance",
+    "aws_lightsail_database",
     "aws_mq_broker",
     "aws_neptune_cluster_instance",
     *DEFAULT_NOT_PLANNED,
 ]
-PUBLIC_ARGUMENT = [*PRIVATE_BY_DEFAULT, "aws_rds_cluster", "aws_redshift_cluster"]
+PUBLIC_ARGUMENT = [
+    *PRIVATE_BY_DEFAULT,
+    "aws_rds_cluster",
+    "aws_rds_shard_group",
+    "aws_redshift_cluster",
+]
 IN_GROUP = "Datastore is in security group"
 NO_GROUP = "terraform.datastore_security_group_default"
 LEDGER = "datastore:aws_db_instance:ledger"
@@ -463,6 +479,22 @@ def test_unset_public_access_of_a_redshift_cluster_is_unknown(tmp_path):
     assert gap.message == (
         "Datastore publicly_accessible argument is not set, and its default "
         "depends on the provider version"
+    )
+
+
+@pytest.mark.parametrize("body", ["", "  publicly_accessible = null\n"])
+def test_unset_public_access_of_a_shard_group_is_unknown(tmp_path, body):
+    """AWS decides by whether the VPC of the cluster has an internet gateway."""
+    graph = _datastore(tmp_path, "aws_rds_shard_group", body)
+
+    assert _public_access(graph, "datastore:aws_rds_shard_group:x") == (
+        ExposureState.UNKNOWN
+    )
+    assert _gaps(graph) == [("terraform.datastore_public_access_unresolved", "x")]
+    (gap,) = _listed(graph)
+    assert gap.message == (
+        "Datastore publicly_accessible argument is not set, and its default "
+        "depends on the VPC of the cluster"
     )
 
 

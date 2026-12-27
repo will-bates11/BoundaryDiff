@@ -5,7 +5,9 @@ types can be given a public address. Both are read here for source mode and
 plan mode. A datastore that is reached through IAM alone, such as a bucket or
 a table, has neither and is not typed.
 
-A message broker is typed here too: it holds the messages of its clients.
+A message broker is typed here too: it holds the messages of its clients. So
+is a proxy or a VPC endpoint in front of a datastore, because what reaches it
+reaches the data.
 
 A datastore that names no security group is in the default group of its VPC.
 That group is not part of a scan, so what reaches the datastore is not known
@@ -27,6 +29,11 @@ from boundarydiff.model.boundary import (
 )
 
 
+def _same(value: Any, expected: str | bool) -> bool:
+    # In Python 1 equals True, and a number is no boolean here.
+    return type(value) is type(expected) and value == expected
+
+
 @dataclass(frozen=True)
 class PublicSetting:
     """A setting other than publicly_accessible that makes a datastore public."""
@@ -35,8 +42,8 @@ class PublicSetting:
     path: tuple[str, ...]
     # What the argument is called in the basis of an exposure.
     label: str
-    public: str
-    private: str
+    public: str | bool
+    private: str | bool
     # Whether AWS refuses the public value for a resource that it creates, so
     # that a value which is unknown until then is not the public one.
     refused_when_new: bool = False
@@ -47,7 +54,14 @@ class PublicSetting:
 
     @property
     def basis(self) -> str:
-        return f"Terraform {self.label} {self.public}"
+        value = "true" if self.public is True else self.public
+        return f"Terraform {self.label} {value}"
+
+    def is_public(self, value: Any) -> bool:
+        return _same(value, self.public)
+
+    def is_private(self, value: Any) -> bool:
+        return _same(value, self.private)
 
     @property
     def unresolved(self) -> str:
@@ -139,6 +153,30 @@ DATASTORE_TYPES: Dict[str, DatastoreType] = {
     "aws_msk_serverless_cluster": DatastoreType(
         "security_group_ids", block="vpc_config"
     ),
+    # In the security groups of its cluster.
+    "aws_rds_shard_group": DatastoreType(None, True),
+    # Lightsail has no security groups.
+    "aws_lightsail_database": DatastoreType(None, True),
+    # Reached from a VPC through its private graph endpoints.
+    "aws_neptunegraph_graph": DatastoreType(
+        setting=PublicSetting(
+            ("public_connectivity",), "public_connectivity", True, False
+        ),
+    ),
+    # Proxies and VPC endpoints in front of a datastore.
+    "aws_db_proxy": DatastoreType("vpc_security_group_ids"),
+    "aws_db_proxy_endpoint": DatastoreType("vpc_security_group_ids"),
+    "aws_elasticsearch_vpc_endpoint": DatastoreType(
+        "security_group_ids", block="vpc_options"
+    ),
+    "aws_msk_vpc_connection": DatastoreType("security_groups"),
+    "aws_neptunegraph_private_graph_endpoint": DatastoreType("vpc_security_group_ids"),
+    "aws_opensearch_vpc_endpoint": DatastoreType(
+        "security_group_ids", block="vpc_options"
+    ),
+    "aws_opensearchserverless_vpc_endpoint": DatastoreType("security_group_ids"),
+    "aws_redshift_endpoint_access": DatastoreType("vpc_security_group_ids"),
+    "aws_redshiftserverless_endpoint_access": DatastoreType("vpc_security_group_ids"),
 }
 PUBLIC_ARGUMENT = "publicly_accessible"
 GROUP_NAMES_ARGUMENT = "security_group_names"
@@ -171,6 +209,11 @@ DEFAULT_UNRESOLVED = (
 VERSION_DEFAULT = (
     "Datastore publicly_accessible argument is not set, and its default "
     "depends on the provider version"
+)
+
+VPC_DEFAULT = (
+    "Datastore publicly_accessible argument is not set, and its default "
+    "depends on the VPC of the cluster"
 )
 
 
@@ -222,9 +265,9 @@ def declared_setting(
 ) -> tuple[ExposureState | None, str]:
     """Read a public setting from source: the state, and its basis or message."""
     values = _setting_values(resource, setting.path)
-    if setting.public in values:
+    if any(setting.is_public(value) for value in values):
         return ExposureState.PUBLIC, setting.basis
-    if all(value == setting.private for value in values):
+    if all(setting.is_private(value) for value in values):
         return None, ""
     return (
         ExposureState.UNKNOWN,
@@ -253,6 +296,9 @@ def declared_public_access(
     if resource_type == "aws_redshift_cluster":
         # True before provider version 6 and false from it.
         return ExposureState.UNKNOWN, VERSION_DEFAULT
+    if resource_type == "aws_rds_shard_group":
+        # AWS makes it public where the VPC has an internet gateway.
+        return ExposureState.UNKNOWN, VPC_DEFAULT
     if resource_type != "aws_rds_cluster":
         return None, ""
 
