@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.41.3 - 2026-12-26
+
 ### Fixed
 
 - A `.tf` or `.tofu` file that starts with a UTF-8 byte order mark is read.
