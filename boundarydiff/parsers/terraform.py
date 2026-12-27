@@ -115,7 +115,7 @@ def _resolve_ref(ref_value: Any, resource_map: Dict[str, str]) -> str:
     return resource_map.get(f"{reference.group(1)}.{reference.group(2)}", "")
 
 
-def _literal_name(value: Any, arn_pattern: re.Pattern) -> str:
+def literal_name(value: Any, arn_pattern: re.Pattern) -> str:
     """The role or policy name that a value states literally, or "".
 
     An ARN often interpolates the account or partition, which leaves the name
@@ -218,7 +218,7 @@ def _resolve_role_node_id(
     if resolved.startswith("identity:iam_role:"):
         return resolved
 
-    role_name = _literal_name(role_ref, ROLE_ARN_PATTERN)
+    role_name = literal_name(role_ref, ROLE_ARN_PATTERN)
     if not role_name:
         return ""
     role_node_id = f"identity:iam_role:{role_name}"
@@ -234,7 +234,7 @@ def _resolve_policy_node_id(
     if resolved.startswith("boundary:iam_policy:"):
         return resolved
 
-    policy_name = _literal_name(policy_ref, POLICY_ARN_PATTERN)
+    policy_name = literal_name(policy_ref, POLICY_ARN_PATTERN)
     if not policy_name:
         return ""
     policy_node_id = f"boundary:iam_policy:{policy_name}"

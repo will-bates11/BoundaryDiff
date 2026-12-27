@@ -7,6 +7,35 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `scan --terraform-plan` evaluates IAM: `aws_iam_role`, `aws_iam_policy`,
+  `aws_iam_role_policy`, `aws_iam_role_policy_attachment`,
+  `aws_iam_instance_profile`, and the roles of `aws_instance`,
+  `aws_lambda_function`, and `aws_ecs_task_definition`, with the
+  relationships, statements, and privilege flags of a source scan. A role or
+  policy that reaches a resource through a variable or a module output is a
+  name or an ARN in a plan and resolves there, which a source scan cannot
+  do. See [IAM in a plan](README.md#iam-in-a-plan).
+- A value that is unknown until apply, such as the ARN of a role that the
+  same plan creates, is the coverage gap `terraform.plan_value_unavailable`,
+  and nothing is related through it. The plan of a stack that exists has
+  those values.
+- With `--terraform-plan` and `--rendered-kubernetes` together, the role that
+  an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names is
+  the role of the plan that carries the name.
+
+### Changed
+
+- A plan with one of the resource types above no longer records
+  `terraform.plan_resource_unmodeled` for it or counts it in
+  `coverage.unmodeled_resources`, and its scan holds the new nodes and
+  relationships. A diff against a plan scan of an earlier version reports
+  them as added. Other `aws_iam_` types keep the gap, whose message is now
+  `This resource type is not evaluated in a plan`.
+- A plan scan with rendered manifests relates an annotated ServiceAccount to
+  the node of the planned role, where it was `identity:iam_role:<name>`.
+
 ## 0.41.3 - 2026-12-26
 
 ### Fixed

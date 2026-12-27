@@ -688,15 +688,17 @@ def scan(
             if terraform_plan is not None:
                 graphs.append(parse_terraform_plan(terraform_plan))
             if rendered_kubernetes is not None and rendered_by is not None:
+                rendered = parse_k8s_environments(
+                    str(rendered_kubernetes),
+                    environments,
+                    rendered_by=rendered_by.value,
+                    aggregation_label_keys=label_keys,
+                    provider=_provider(kubernetes_provider),
+                    complete_gateway_classes=complete_classes,
+                )
+                # A role that a service account names is a role of the plan.
                 graphs.append(
-                    parse_k8s_environments(
-                        str(rendered_kubernetes),
-                        environments,
-                        rendered_by=rendered_by.value,
-                        aggregation_label_keys=label_keys,
-                        provider=_provider(kubernetes_provider),
-                        complete_gateway_classes=complete_classes,
-                    )
+                    match_declared_roles(rendered, graphs[0]) if graphs else rendered
                 )
             if not graphs:
                 raise ValueError("Supply --path or at least one resolved input")

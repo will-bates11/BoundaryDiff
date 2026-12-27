@@ -249,7 +249,8 @@ so read an ID from its prefix and do not split it on colons.
 The `<name>` of a Terraform resource is its label in the scan path itself and
 the directory in front of the label elsewhere, as in `boundary:envs/prod/web`.
 In a plan it is the label for a resource of the root module and the full
-address for a resource of a child module. [Node identity](../README.md#node-identity)
+address for a resource of a child module and for one instance of a resource
+with `count` or `for_each`. [Node identity](../README.md#node-identity)
 says what follows from this, and what happens when two resources produce one
 ID.
 
@@ -289,11 +290,11 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `cluster_network_deny` | Kubernetes workload | An object with `ingress` and `egress`, each `all_pods`, `some`, `unknown`, or `none`: what a `Deny` of a cluster-wide network policy covers on the workload. Absent where no `Deny` applies or may apply. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
 | `policy_sha256` | IAM role, IAM policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. |
-| `policy_statements` | IAM role, IAM policy | The statements of that document as written, when the scan can read them. |
+| `policy_statements` | IAM role, IAM policy | The statements of that document as written, or as a plan holds them, when the scan can read them. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
 | `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
-| `role_name` | IAM role | The `name` argument of a declared role, when it is a literal. An annotation of a ServiceAccount is matched to the role by it. |
-| `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. |
+| `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
+| `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
 
 [Risk scoring](../README.md#risk-scoring) describes the privilege flags and
@@ -329,12 +330,12 @@ Terraform input, `scan` for the two together.
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, or the `vpc_options` block of a domain is generated. |
 | `terraform.datastore_security_group_default` | A datastore names no security group, so it is in the default security group of its VPC, whose rules are outside the scan. |
-| `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source. |
+| `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source, or is not in the plan. |
 | `terraform.file_format_unsupported` | A `.tf.json` or `.tofu.json` file is JSON and not a configuration in the JSON syntax, or gives one property twice. It is not read. |
 | `terraform.file_shadowed` | A `.tf` or `.tf.json` file stands beside the `.tofu` or `.tofu.json` file of the same name, which OpenTofu loads in its place. It is not read. |
 | `terraform.iam_attachment_unresolved` | The role or the policy of an IAM attachment does not resolve. |
 | `terraform.iam_inline_role_unresolved` | The role of an inline policy does not resolve. |
-| `terraform.iam_policy_unresolved` | An IAM policy document cannot be evaluated from the source. |
+| `terraform.iam_policy_unresolved` | An IAM policy document cannot be evaluated from the source or from the plan. |
 | `terraform.load_balancer_scheme_unresolved` | The `internal` argument of a load balancer is not a literal boolean. |
 | `terraform.module_unresolved` | A module call is present. What a child module declares is outside a source scan. |
 | `terraform.node_id_collision` | Two Terraform declarations produce one node ID and are merged. |

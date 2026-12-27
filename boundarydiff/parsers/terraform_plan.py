@@ -6,14 +6,23 @@ from boundarydiff.model.artifacts import load_object
 from boundarydiff.model.boundary import (
     BoundaryGraph,
     Edge,
+    EdgeType,
     Evidence,
     ExposureState,
     Node,
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.iam_policy import (
+    managed_policy_privileges,
+    policy_metadata,
+    unread_policies_hash,
+)
 from boundarydiff.parsers.terraform import (
     LOAD_BALANCER_TYPES,
+    POLICY_ARN_PATTERN,
+    ROLE_ARN_PATTERN,
+    literal_name,
     load_balancer_edge,
     load_balancer_scheme,
     security_group_edges,
@@ -65,16 +74,84 @@ def _records(value: object, name: str) -> list[dict]:
     return value
 
 
-def _resources(root: dict) -> list[dict]:
+# The address of a module below its parent: the name of its call, and the
+# key of the instance where the call has several.
+MODULE_CALL = re.compile(r"module\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[.*\])?", re.S)
+
+
+def _called(written: object, parent: str, address: object) -> dict | None:
+    """The configuration of a child module, or None where it is not found."""
+    if not isinstance(written, dict) or not isinstance(address, str):
+        return None
+    prefix = f"{parent}." if parent else ""
+    call = MODULE_CALL.fullmatch(address.removeprefix(prefix))
+    calls = written.get("module_calls")
+    if not address.startswith(prefix) or call is None or not isinstance(calls, dict):
+        return None
+    found = calls.get(call.group(1))
+    module = found.get("module") if isinstance(found, dict) else None
+    return module if isinstance(module, dict) else None
+
+
+def _resources(root: dict, configuration: object = None) -> list[tuple[dict, object]]:
+    """Each planned resource, with the configuration of its module or None."""
+    written = (
+        configuration.get("root_module") if isinstance(configuration, dict) else None
+    )
     result = []
-    modules = [root]
+    modules = [(root, "", written if isinstance(written, dict) else None)]
     while modules:
-        module = modules.pop()
-        result.extend(_records(module.get("resources", []), "module resources"))
+        module, address, written = modules.pop()
+        result.extend(
+            (resource, written)
+            for resource in _records(module.get("resources", []), "module resources")
+        )
         modules.extend(
-            reversed(_records(module.get("child_modules", []), "child_modules"))
+            (
+                child,
+                child.get("address") or "",
+                _called(written, address, child.get("address")),
+            )
+            for child in reversed(
+                _records(module.get("child_modules", []), "child_modules")
+            )
         )
     return result
+
+
+def _expressions(written: object, resource_type: str, name: str) -> dict | None:
+    """The arguments that the configuration writes for a resource.
+
+    None where the plan does not say: it has no configuration, or not the
+    module or the resource, or holds something else in its place.
+    """
+    resources = written.get("resources") if isinstance(written, dict) else None
+    for item in resources if isinstance(resources, list) else []:
+        if isinstance(item, dict) and item.get("address") == f"{resource_type}.{name}":
+            expressions = item.get("expressions", {})
+            return expressions if isinstance(expressions, dict) else None
+    return None
+
+
+def _unwritten(expressions: dict | None, field: str) -> bool:
+    """Whether the configuration leaves an argument to the provider.
+
+    The provider fills in an argument that is optional and computed when the
+    configuration does not write it or writes it empty. In the plan of a new
+    resource such an argument is unknown, and that says nothing about what
+    the configuration grants. Where the plan does not hold the configuration
+    of the resource, the argument counts as written.
+    """
+    if expressions is None:
+        return False
+    if field not in expressions:
+        return True
+    expression = expressions[field]
+    return (
+        isinstance(expression, dict)
+        and "constant_value" in expression
+        and not expression["constant_value"]
+    )
 
 
 def _marked(mask: object) -> bool:
@@ -85,8 +162,12 @@ def _marked(mask: object) -> bool:
     return mask is not False and mask is not None
 
 
+def _mark(mask: object, field: str) -> object:
+    return mask.get(field) if isinstance(mask, dict) else mask
+
+
 def _field_marked(mask: object, field: str) -> bool:
-    return _marked(mask.get(field)) if isinstance(mask, dict) else _marked(mask)
+    return _marked(_mark(mask, field))
 
 
 def _string_list(value: object) -> bool:
@@ -113,8 +194,456 @@ def _valid_rule_field(field: str, value: object) -> bool:
     return isinstance(value, str)
 
 
+IAM_TYPES = frozenset(
+    {
+        "aws_ecs_task_definition",
+        "aws_iam_instance_profile",
+        "aws_iam_policy",
+        "aws_iam_role",
+        "aws_iam_role_policy",
+        "aws_iam_role_policy_attachment",
+        "aws_instance",
+        "aws_lambda_function",
+    }
+)
+UNAVAILABLE = "terraform.plan_value_unavailable"
+# In place of a value that the plan leaves unknown or marks sensitive. The
+# coverage gap is recorded where the field is read.
+WITHHELD = object()
+# The account of an ARN of a policy that AWS manages.
+AWS_MANAGED_POLICY = ":iam::aws:policy/"
+NAMED = {
+    "role": ("roles", "identity:iam_role:", NodeType.IDENTITY, ROLE_ARN_PATTERN),
+    "policy": (
+        "policies",
+        "boundary:iam_policy:",
+        NodeType.BOUNDARY,
+        POLICY_ARN_PATTERN,
+    ),
+}
+
+
+class _PlannedIam:
+    """The IAM resources of a plan and the relationships between them.
+
+    A plan gives a role, a policy or an instance profile by the name or the
+    ARN that Terraform resolved, and not by a reference. So every resource
+    is read first, and the relationships are made once the names of the
+    whole plan are known. A value that is unknown until apply relates
+    nothing, and no node stands in for it.
+    """
+
+    def __init__(self, nodes: dict[str, Node], record_gap) -> None:
+        self.nodes = nodes
+        self.record_gap = record_gap
+        # The nodes of planned resources, which a name alone must not reach.
+        self.declared: set[str] = set()
+        # Per kind, (node ID, name, ARN) of each planned role or policy.
+        self.named: dict[str, list[tuple[str, object, object]]] = {
+            "role": [],
+            "policy": [],
+        }
+        # (name, role) of each planned instance profile.
+        self.profiles: list[tuple[object, object]] = []
+        # (node ID, address, evidence, reason, value, whether it is a profile)
+        self.workloads: list[tuple] = []
+        # (address, evidence, role, policy ARN)
+        self.attachments: list[tuple] = []
+        # (address, evidence, node ID, name, planned name, metadata, role)
+        self.inline: list[tuple] = []
+        # (node ID, label, address, evidence, policy ARNs, inline blocks)
+        self.roles: list[tuple] = []
+        self.edges: dict[tuple, Edge] = {}
+
+    def read(
+        self,
+        resource_type: str,
+        label: str,
+        address: str,
+        evidence: list[Evidence],
+        values: dict,
+        masks: tuple,
+        expressions: dict | None,
+    ) -> None:
+        """Record one planned resource and the fields that relate it."""
+
+        def field(name: str, report: bool = True):
+            if any(_field_marked(mask, name) for mask in masks):
+                if report:
+                    self.record_gap(
+                        address,
+                        UNAVAILABLE,
+                        f"Planned field {name} is unknown or sensitive",
+                    )
+                return WITHHELD
+            return values.get(name)
+
+        def computed(name: str) -> bool:
+            """Whether a field is unknown only because the provider fills it."""
+            unknown, *sensitive = masks
+            return (
+                _mark(unknown, name) is True
+                and not any(_field_marked(mask, name) for mask in sensitive)
+                and _unwritten(expressions, name)
+            )
+
+        def declare(prefix: str, node_type: NodeType, metadata: dict | None = None):
+            node_id = f"{prefix}{label}"
+            self.nodes[node_id] = Node(
+                node_id, node_type, label, metadata or {}, evidence
+            )
+            self.declared.add(node_id)
+            return node_id
+
+        def workload(node_id: str, reason: str, value: object, profile=False):
+            self.workloads.append((node_id, address, evidence, reason, value, profile))
+
+        if resource_type == "aws_iam_role":
+            metadata = self.document(address, field("assume_role_policy"))
+            boundary = field("permissions_boundary")
+            if boundary is not WITHHELD and boundary is not None:
+                metadata["permissions_boundary"] = boundary
+            name = field("name", report=False)
+            if isinstance(name, str) and name:
+                # What a Kubernetes service account knows the role by.
+                metadata["role_name"] = name
+            node_id = declare("identity:iam_role:", NodeType.IDENTITY, metadata)
+            self.named["role"].append((node_id, name, field("arn", report=False)))
+            managed = None
+            if not computed("managed_policy_arns"):
+                managed = field("managed_policy_arns")
+            blocks = self.blocks(address, values, masks, computed("inline_policy"))
+            self.roles.append((node_id, label, address, evidence, managed, blocks))
+        elif resource_type == "aws_iam_policy":
+            node_id = declare(
+                "boundary:iam_policy:",
+                NodeType.BOUNDARY,
+                self.document(address, field("policy")),
+            )
+            self.named["policy"].append(
+                (node_id, field("name", report=False), field("arn", report=False))
+            )
+        elif resource_type == "aws_iam_instance_profile":
+            declare("identity:iam_profile:", NodeType.IDENTITY)
+            self.profiles.append((field("name", report=False), field("role")))
+        elif resource_type == "aws_instance":
+            profile = None
+            if not computed("iam_instance_profile"):
+                profile = field("iam_instance_profile")
+            workload(
+                declare("workload:ec2:", NodeType.WORKLOAD),
+                "EC2 instance uses IAM instance profile",
+                profile,
+                True,
+            )
+        elif resource_type == "aws_lambda_function":
+            workload(
+                declare("workload:lambda:", NodeType.WORKLOAD),
+                "Lambda function assumes IAM role",
+                field("role"),
+            )
+        elif resource_type == "aws_ecs_task_definition":
+            node_id = declare("workload:ecs_task:", NodeType.WORKLOAD)
+            workload(node_id, "ECS task assumes IAM task role", field("task_role_arn"))
+            workload(
+                node_id,
+                "ECS task assumes IAM execution role",
+                field("execution_role_arn"),
+            )
+        elif resource_type == "aws_iam_role_policy_attachment":
+            self.attachments.append(
+                (address, evidence, field("role"), field("policy_arn"))
+            )
+        else:
+            name = field("name", report=False)
+            known = name if isinstance(name, str) and name else None
+            self.inline.append(
+                (
+                    address,
+                    evidence,
+                    # The resource identifies the node. The name is unique
+                    # per role only.
+                    f"boundary:iam_policy_inline:{label}",
+                    known or label,
+                    known,
+                    self.document(address, field("policy")),
+                    field("role"),
+                )
+            )
+
+    def document(self, address: str, value: object) -> dict:
+        """Node metadata for a planned policy document."""
+        if value is WITHHELD or value is None or value == "":
+            return {}
+        # A planned document is JSON. Nothing in a plan is left to evaluate,
+        # so a value that reads as an expression is not a document.
+        metadata, evaluated = policy_metadata(value, {}, lambda text: None)
+        if not evaluated:
+            self.record_gap(
+                address,
+                "terraform.iam_policy_unresolved",
+                "IAM policy document cannot be evaluated from the plan",
+            )
+        return metadata
+
+    def blocks(
+        self, address: str, values: dict, masks: tuple, computed: bool
+    ) -> list[tuple[str, dict]]:
+        """The inline policies in the blocks of a role: (name, metadata)."""
+        field = "inline_policy"
+        marks = [_mark(mask, field) for mask in masks]
+        if any(_marked(mark) and not isinstance(mark, list) for mark in marks):
+            if not computed:
+                self.record_gap(
+                    address,
+                    UNAVAILABLE,
+                    f"Planned field {field} is unknown or sensitive",
+                )
+            return []
+        listed = values.get(field)
+        if listed is None:
+            return []
+        result = []
+        for index, block in enumerate(_records(listed, f"role {field}")):
+            block_masks = [
+                mark[index]
+                for mark in marks
+                if isinstance(mark, list) and index < len(mark)
+            ]
+            withheld = {
+                part: any(_field_marked(mask, part) for mask in block_masks)
+                for part in ("name", "policy")
+            }
+            name, policy = block.get("name"), block.get("policy")
+            if withheld["name"]:
+                self.record_gap(
+                    address,
+                    UNAVAILABLE,
+                    f"Planned field {field}.name is unknown or sensitive",
+                )
+            elif not withheld["policy"] and (policy is None or policy == ""):
+                # An empty block declares that the role has no inline policy.
+                continue
+            elif not isinstance(name, str) or not name:
+                self.record_gap(
+                    address,
+                    "terraform.plan_value_unmodeled",
+                    f"Planned {field} block has a policy and no name",
+                )
+            elif withheld["policy"]:
+                self.record_gap(
+                    address,
+                    UNAVAILABLE,
+                    f"Planned field {field}.policy is unknown or sensitive",
+                )
+                result.append((name, {}))
+            else:
+                result.append((name, self.document(address, policy)))
+        return result
+
+    def find(self, kind: str, value: object) -> tuple[str, Node | None, str]:
+        """The node that a planned name or ARN stands for.
+
+        Returns the node ID, the node to add where the plan only names the
+        role or policy, and what is wrong where the value does not resolve.
+        A resource of the plan is found by its ARN, or by its name while its
+        ARN is not known yet. The account of such an ARN is not checked.
+        """
+        plural, prefix, node_type, pattern = NAMED[kind]
+        name = literal_name(value, pattern) if value else ""
+        if not name:
+            return "", None, f"the value names no {kind}"
+        planned = self.named[kind]
+        matches = [node_id for node_id, _, arn in planned if arn == value]
+        if not matches and AWS_MANAGED_POLICY not in value:
+            # A bare name says nothing about an ARN, so it cannot differ.
+            bare = pattern.search(value) is None
+            matches = [
+                node_id
+                for node_id, known, arn in planned
+                if known == name and (bare or not isinstance(arn, str))
+            ]
+        if len(matches) > 1:
+            return "", None, f"{len(matches)} {plural} of the plan are named {name}"
+        if matches:
+            return matches[0], None, ""
+        node_id = f"{prefix}{name}"
+        if node_id in self.declared:
+            # The resource of that label is another role or policy.
+            return (
+                "",
+                None,
+                f"the {kind} {name} is not in the plan and shares its node ID "
+                "with a planned resource",
+            )
+        privileges = managed_policy_privileges(value) if kind == "policy" else []
+        metadata = {"privileges": privileges} if privileges else {}
+        return node_id, Node(node_id, node_type, name, metadata), ""
+
+    def relate(self) -> list[Edge]:
+        """The relationships of the plan, once every resource is read."""
+        for address, evidence, role, policy in self.attachments:
+            self.attach(address, evidence, policy, role=role)
+
+        # (role node, name) of each inline policy that has its own resource
+        separate: set[tuple[str, str]] = set()
+        for address, evidence, node_id, name, known, metadata, role in self.inline:
+            if role is WITHHELD:
+                continue
+            role_id, named, problem = self.find("role", role)
+            if problem:
+                self.record_gap(
+                    address,
+                    "terraform.iam_inline_role_unresolved",
+                    f"Inline policy role is unresolved: {problem}",
+                )
+                continue
+            self.name(named)
+            if known:
+                separate.add((role_id, known))
+            self.inline_policy(role_id, node_id, name, metadata, evidence)
+
+        for role_id, label, address, evidence, managed, blocks in self.roles:
+            unread = []
+            if managed is WITHHELD or managed is None:
+                pass
+            elif not _string_list(managed):
+                self.record_gap(
+                    address,
+                    "terraform.plan_value_unmodeled",
+                    "Planned field managed_policy_arns is not a list of ARNs",
+                )
+            else:
+                unread = [
+                    arn
+                    for arn in managed
+                    if not self.attach(address, evidence, arn, role_id=role_id)
+                ]
+            if unread:
+                self.nodes[role_id].metadata["unmodeled_policies_sha256"] = (
+                    unread_policies_hash({"managed_policy_arns": unread})
+                )
+            for name, metadata in blocks:
+                # For a role that exists, the provider lists every inline
+                # policy that the role has, those of separate resources too.
+                if (role_id, name) not in separate:
+                    self.inline_policy(
+                        role_id,
+                        f"boundary:iam_policy_inline:{label}:{name}",
+                        name,
+                        metadata,
+                        evidence,
+                    )
+
+        for node_id, address, evidence, reason, value, profile in self.workloads:
+            if value is WITHHELD or not value:
+                continue
+            problem = ""
+            if profile:
+                roles = [role for name, role in self.profiles if name == value]
+                if not isinstance(value, str):
+                    problem = "the value names no instance profile"
+                elif not roles:
+                    problem = f"the instance profile {value} is not in the plan"
+                elif len(roles) > 1:
+                    problem = (
+                        f"{len(roles)} instance profiles of the plan are named {value}"
+                    )
+                elif roles[0] is WITHHELD:
+                    problem = (
+                        f"the role of the instance profile {value} is unknown "
+                        "or sensitive"
+                    )
+                elif not roles[0]:
+                    continue
+                else:
+                    value = roles[0]
+            named = None
+            if not problem:
+                role_id, named, problem = self.find("role", value)
+            if problem:
+                self.record_gap(
+                    address,
+                    "terraform.workload_role_unresolved",
+                    f"Workload IAM role is unresolved: {problem}",
+                )
+                continue
+            self.name(named)
+            self.edge(node_id, role_id, EdgeType.ASSUMES_IDENTITY, evidence, reason)
+        return list(self.edges.values())
+
+    def name(self, node: Node | None) -> None:
+        """Add the node of a role or policy that the plan only names."""
+        if node is not None:
+            self.nodes.setdefault(node.id, node)
+
+    def edge(self, source, target, edge_type, evidence, reason) -> None:
+        edge = Edge(
+            from_node=source,
+            to_node=target,
+            type=edge_type,
+            evidence=evidence,
+            reason=reason,
+        )
+        # The first resource that declares a relationship is its evidence.
+        self.edges.setdefault(edge_key(edge), edge)
+
+    def inline_policy(self, role_id, node_id, name, metadata, evidence) -> None:
+        self.nodes[node_id] = Node(node_id, NodeType.BOUNDARY, name, metadata, evidence)
+        self.edge(
+            role_id,
+            node_id,
+            EdgeType.CROSSES_BOUNDARY,
+            evidence,
+            "IAM inline role policy",
+        )
+
+    def attach(
+        self,
+        address: str,
+        evidence: list[Evidence],
+        policy: object,
+        role: object = None,
+        role_id: str = "",
+    ) -> bool:
+        """Relate a role to a managed policy. False when an end is unresolved.
+
+        role_id is the node of the role when the role itself lists the
+        policy, and the role is otherwise the role argument of an attachment.
+        """
+        ends = {"role": role_id} if role_id else {}
+        # A role or policy that the plan only names becomes a node when both
+        # ends resolve, so half of an unresolved grant leaves no trace.
+        named = []
+        for kind, value in (("role", role), ("policy", policy)):
+            if kind in ends or value is WITHHELD:
+                continue
+            node_id, node, problem = self.find(kind, value)
+            if problem:
+                self.record_gap(
+                    address,
+                    "terraform.iam_attachment_unresolved",
+                    f"IAM policy attachment {kind} is unresolved: {problem}",
+                )
+                continue
+            ends[kind] = node_id
+            named.append(node)
+        if len(ends) < 2:
+            return False
+        for node in named:
+            self.name(node)
+        self.edge(
+            ends["role"],
+            ends["policy"],
+            EdgeType.CROSSES_BOUNDARY,
+            evidence,
+            "IAM role policy attachment",
+        )
+        return True
+
+
 def parse_terraform_plan(path: Path) -> BoundaryGraph:
-    """Read the selected AWS network fields of a Terraform show -json plan."""
+    """Read the AWS network and IAM fields of a Terraform show -json plan."""
     if path.is_symlink() or not path.is_file():
         raise ValueError("Terraform plan must be a regular JSON file")
     data = load_object(path)
@@ -165,7 +694,8 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
     def record_gap(address: str, code: str, message: str) -> None:
         gaps.append(CoverageGap(code, path.name, address, message))
 
-    for resource in _resources(root):
+    iam = _PlannedIam(nodes, record_gap)
+    for resource, written in _resources(root, data.get("configuration")):
         if resource.get("mode") == "data":
             continue
         address = resource.get("address")
@@ -182,14 +712,11 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         addresses.add(address)
         if resource_type not in PLAN_TYPES:
             unmodeled += 1
-            if resource_type.startswith(("aws_iam_", "aws_vpc_security_group_")) or (
-                resource_type
-                in {"aws_instance", "aws_lambda_function", "aws_ecs_task_definition"}
-            ):
+            if resource_type.startswith(("aws_iam_", "aws_vpc_security_group_")):
                 record_gap(
                     address,
                     "terraform.plan_resource_unmodeled",
-                    "This resource type is outside the resolved network analysis scope",
+                    "This resource type is not evaluated in a plan",
                 )
             elif access_relevant(resource_type):
                 record_gap(
@@ -264,7 +791,17 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
 
         label = name if address == f"{resource_type}.{name}" else address
         evidence = [Evidence(file=path.name, resource_name=address)]
-        if resource_type == "aws_security_group":
+        if resource_type in IAM_TYPES:
+            iam.read(
+                resource_type,
+                label,
+                address,
+                evidence,
+                values,
+                masks,
+                _expressions(written, resource_type, name),
+            )
+        elif resource_type == "aws_security_group":
             node_id = f"boundary:{label}"
             nodes[node_id] = Node(node_id, NodeType.BOUNDARY, label, {}, evidence)
             provider_id = available("id", diagnostic=False)
@@ -429,6 +966,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         return next(iter(matches)) if len(matches) == 1 else ""
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
+    edges.extend(iam.relate())
     for node_id, address, evidence, group_ids in memberships:
         groups = [resolve_group(group_id) for group_id in dict.fromkeys(group_ids)]
         edges.extend(

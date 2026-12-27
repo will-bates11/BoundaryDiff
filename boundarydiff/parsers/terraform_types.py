@@ -25,13 +25,11 @@ SOURCE_TYPES = frozenset(
         "aws_security_group_rule",
     }
 )
+# A plan scan reads every type of a source scan, and the rule resources that
+# a source scan cannot relate to a security group.
 PLAN_TYPES = frozenset(
     {
-        *DATASTORE_TYPES,
-        "aws_alb",
-        "aws_lb",
-        "aws_security_group",
-        "aws_security_group_rule",
+        *SOURCE_TYPES,
         "aws_vpc_security_group_egress_rule",
         "aws_vpc_security_group_ingress_rule",
     }

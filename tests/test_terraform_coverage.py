@@ -11,6 +11,7 @@ from boundarydiff.model.artifacts import read_coverage
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
+from boundarydiff.parsers.terraform_types import PLAN_TYPES, SOURCE_TYPES
 from boundarydiff.render.json import coverage_to_dict
 from boundarydiff.render.review import coverage_summary
 
@@ -514,13 +515,32 @@ def test_plan_reports_unevaluated_access_resources(tmp_path):
     assert graph.coverage.status == "incomplete"
 
 
-def test_plan_keeps_its_own_gap_for_types_that_source_mode_evaluates(tmp_path):
+def test_plan_evaluates_every_type_that_source_mode_evaluates(tmp_path):
+    assert SOURCE_TYPES <= PLAN_TYPES
+
     graph = _plan(tmp_path, [_planned("aws_iam_role"), _planned("aws_instance")])
 
-    assert sorted(gap.code for gap in graph.coverage.gaps) == [
-        "terraform.plan_resource_unmodeled",
-        "terraform.plan_resource_unmodeled",
+    assert graph.coverage.gaps == ()
+    assert graph.coverage.unmodeled_resources == 0
+    assert sorted(node.id for node in graph.nodes) == [
+        "identity:iam_role:x",
+        "workload:ec2:x",
     ]
+
+
+def test_plan_keeps_its_own_gap_for_the_iam_types_that_it_does_not_evaluate(tmp_path):
+    graph = _plan(tmp_path, [_planned("aws_iam_user"), _planned("aws_iam_group")])
+
+    assert (
+        sorted((gap.code, gap.message) for gap in graph.coverage.gaps)
+        == [
+            (
+                "terraform.plan_resource_unmodeled",
+                "This resource type is not evaluated in a plan",
+            ),
+        ]
+        * 2
+    )
     assert graph.coverage.unmodeled_resources == 2
 
 

@@ -446,9 +446,11 @@ established:
 - A node from an artifact that does not record statements, which every
   version through 0.8.1 wrote.
 
-The statements are copied from the Terraform source. Account IDs and ARNs that
-are written there appear in `boundaries.json` and, for a modified node, in
-`diff.json` and `diff.md`. Terraform plan mode does not model IAM.
+The statements are copied from the Terraform source, or with
+`--terraform-plan` from the planned documents, in which Terraform has filled
+in every value. Account IDs and ARNs that are written there appear in
+`boundaries.json` and, for a modified node, in `diff.json` and `diff.md`. A
+document that a plan marks sensitive is not read.
 
 Privilege flags describe what a role or policy grants:
 
@@ -747,12 +749,14 @@ boundarydiff scan --rendered-kubernetes rendered.yaml --rendered-by helm --out m
 
 The Terraform input must be a `terraform show -json` plan of format 1.x with
 `planned_values.root_module` and `resource_changes`. It uses post-change values.
-The resolved network scope covers AWS security groups, inline rules, standalone
-ingress and egress rules, world CIDRs, load-balancer scheme, and the
-[datastore types](#datastores) with their security groups and public access. Provider security
-group IDs can establish relationships within the supplied plan, including child
-modules. IAM and other unsupported workload contexts, unknown or sensitive modeled
-values, and references outside the supplied plan produce coverage diagnostics.
+The resolved scope covers AWS security groups, inline rules, standalone
+ingress and egress rules, world CIDRs, load-balancer scheme, the
+[datastore types](#datastores) with their security groups and public access,
+and IAM roles, policies, attachments, and workload roles (see
+[IAM in a plan](#iam-in-a-plan)). Provider security group IDs can establish
+relationships within the supplied plan, including child modules. Unknown or
+sensitive modeled values and security groups outside the supplied plan produce
+coverage diagnostics.
 Sensitive values are omitted from graph evidence. **Keep plan JSON private**, as
 Terraform plan files can contain secrets and unrelated resource data.
 
@@ -764,6 +768,107 @@ directory of rendered manifests can hold one directory for each environment;
 see [Kubernetes environments](#kubernetes-environments). Use
 `--path` independently for source-mode scans. `--require-complete` writes
 diagnostics and exits nonzero if analysis has known gaps.
+
+### IAM in a plan
+
+A plan scan evaluates the IAM resource types of a source scan:
+`aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
+`aws_iam_role_policy_attachment`, `aws_iam_instance_profile`, and the roles
+of `aws_instance`, `aws_lambda_function`, and `aws_ecs_task_definition`. It
+makes the same relationships, with the same reasons, statements, and
+privilege flags. Terraform has resolved every reference in a plan, so a role
+that reaches a function through a variable or the output of a module is a
+plain name or ARN there, and resolves. In this example the first function
+resolves in a plan of the stack once the role exists, and the second in any
+plan:
+
+```hcl
+variable "deploy_role_arn" {
+  type    = string
+  default = "arn:aws:iam::123456789012:role/deploy"
+}
+
+module "iam" {
+  source = "./iam"
+}
+
+resource "aws_lambda_function" "fn" {
+  function_name = "fn"
+  role          = module.iam.role_arn # identity:iam_role:module.iam.aws_iam_role.app
+  filename      = "fn.zip"
+  handler       = "index.handler"
+  runtime       = "python3.12"
+}
+
+resource "aws_lambda_function" "deploy" {
+  function_name = "deploy"
+  role          = var.deploy_role_arn # identity:iam_role:deploy
+  filename      = "fn.zip"
+  handler       = "index.handler"
+  runtime       = "python3.12"
+}
+```
+
+- **Node IDs.** A resource of the root module has the ID of a source scan of
+  the root directory, as in `identity:iam_role:app`. A resource of a child
+  module, and each instance of a resource with `count` or `for_each`,
+  carries its address: `identity:iam_role:module.iam.aws_iam_role.app`,
+  `identity:iam_role:aws_iam_role.app[0]`. This holds for every node of a
+  plan scan.
+- **Names and ARNs.** A value names a role or a policy of the plan when it is
+  the ARN that the plan holds for that resource, or its name while the plan
+  does not know its ARN yet. The account in such an ARN is not compared. An
+  instance profile is found by its name. A name that several roles,
+  policies, or instance profiles of the plan carry does not resolve.
+- **Outside the plan.** A role or policy that the plan names and does not
+  hold is a node by its name, as in source mode: `identity:iam_role:deploy`,
+  or `boundary:iam_policy:AdministratorAccess` with its flag for an AWS
+  managed policy. When a resource of the plan already has that ID, because
+  its label is the name of another role or policy, the value does not
+  resolve. An instance profile that is not in the plan does not resolve,
+  because the plan does not say which role it holds.
+- **Unknown until apply.** A value that Terraform cannot know before apply is
+  a coverage gap, `terraform.plan_value_unavailable`, and no node or
+  relationship is made for it. The ARN of a role that the same plan creates
+  is such a value, and its name is not. So the plan of a stack that does not
+  exist yet is incomplete wherever a resource takes the ARN of another, and
+  the plan of a stack that exists is not
+  ([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)). A sensitive
+  value is a gap as well, and is not written to the artifact.
+- **Policies in the arguments of a role.** `managed_policy_arns` and the
+  `inline_policy` blocks of a role are read as the plan holds them, and are
+  modeled as in [Terraform references](#terraform-references). The provider
+  fills both in when the configuration does not write them:
+  - For a role that the plan creates they are then unknown. That is no gap,
+    because the `configuration` section of the plan shows that nothing
+    writes them. The same holds for the `iam_instance_profile` of an
+    instance. In a plan without that section, such a value is a gap.
+  - For a role that exists, the provider lists what the role had when it was
+    last read, including policies that were attached outside the
+    configuration. An inline policy that has its own `aws_iam_role_policy`
+    in the plan is one node, that of the resource. A policy whose resource
+    the plan destroys stays listed until the next plan
+    ([#78](https://github.com/will-bates11/BoundaryDiff/issues/78)).
+  - A `dynamic "inline_policy"` block whose `for_each` is unknown until
+    apply is not seen, and is no gap
+    ([#77](https://github.com/will-bates11/BoundaryDiff/issues/77)). With a known
+    `for_each` each block is read.
+- **Policy documents.** A planned document is JSON. `policy_sha256` is the
+  hash of the document in a plan scan and of the argument as it is written
+  in a source scan, so compare plan scans with plan scans.
+- **Service accounts.** With `--rendered-kubernetes`, the role that an
+  `eks.amazonaws.com/role-arn` annotation names is the role of the plan that
+  carries the name, as described under
+  [Kubernetes workloads](#kubernetes-workloads).
+
+| Code | Reported for IAM in a plan when |
+| --- | --- |
+| `terraform.plan_value_unavailable` | A role, policy ARN, instance profile, policy document, or permissions boundary is unknown until apply or sensitive. |
+| `terraform.workload_role_unresolved` | The role or instance profile of a workload names nothing, names several resources of the plan, or names an instance profile that is not in the plan or whose role is unknown. |
+| `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment`, or an entry of `managed_policy_arns`, names nothing or names several resources of the plan. Each unresolved end is one gap. |
+| `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` names nothing or names several roles of the plan. |
+| `terraform.iam_policy_unresolved` | A planned policy document is not a JSON document that the scan can evaluate. |
+| `terraform.plan_value_unmodeled` | `managed_policy_arns` is not a list of ARNs, or an `inline_policy` block has a document and no name. |
 
 ## Scan and diff behavior
 
@@ -1374,9 +1479,9 @@ of a CronJob, or the Pod itself.
     is not checked
     ([#71](https://github.com/will-bates11/BoundaryDiff/issues/71)), so the
     relationship says what the manifests ask for.
-  - With `--terraform-plan` no IAM role is read
-    ([#67](https://github.com/will-bates11/BoundaryDiff/issues/67)), so the
-    role is known by name alone.
+  - With `--terraform-plan` and `--rendered-kubernetes` the role is matched
+    in the same way, against the roles of the plan by the name that the plan
+    holds for each.
 - **Calls.** An `env` value that names a Service is a call to it, in
   `containers`, `initContainers`, and `ephemeralContainers`.
 - **Host network.** Pods with `hostNetwork` share the network of their node.
@@ -2325,10 +2430,9 @@ Security-group references that do not resolve are reported with the
 
 Source mode evaluates exactly the resource types listed under
 [Current Scope](#current-scope), and reads `aws_iam_policy_document` data
-sources. With `--terraform-plan` the evaluated types are `aws_security_group`,
-`aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`,
-`aws_vpc_security_group_egress_rule`, `aws_lb`, `aws_alb`, and the
-[datastore types](#datastores). A managed
+sources. With `--terraform-plan` the same types are evaluated, and
+`aws_vpc_security_group_ingress_rule` and
+`aws_vpc_security_group_egress_rule` as well. A managed
 resource of any other type adds nothing to the graph. What it does to coverage
 depends on the type:
 
@@ -2509,10 +2613,16 @@ Detection:
 Coverage and identity:
 
 - A Terraform role or policy reference through a variable or a module output
-  is not resolved, and Terraform plan mode does not evaluate IAM. Such a
-  reference is a coverage gap, so code that wires IAM through modules cannot
-  reach complete coverage
-  ([#67](https://github.com/will-bates11/BoundaryDiff/issues/67)).
+  is not resolved in source mode, where it is a coverage gap. A plan scan
+  resolves it (see [IAM in a plan](#iam-in-a-plan)), except for a value that
+  is unknown until apply, such as the ARN of a role that the same plan
+  creates ([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)).
+- In a plan scan, a `dynamic "inline_policy"` block of a role whose
+  `for_each` is unknown until apply is read as no inline policy, without a
+  coverage gap
+  ([#77](https://github.com/will-bates11/BoundaryDiff/issues/77)), and a role
+  that exists keeps a policy that the same plan detaches
+  ([#78](https://github.com/will-bates11/BoundaryDiff/issues/78)).
 - Several Kubernetes environments in one scan have to be named with
   `--kubernetes-environment`, each as a directory of complete manifests. The
   scan does not find them itself and does not apply overlays to a base. See
