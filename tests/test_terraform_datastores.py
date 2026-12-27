@@ -49,6 +49,7 @@ WITH_GROUPS = sorted(kind for kind, argument in GROUPS.items() if argument)
 # Types whose default a plan does not show: an unset argument is null or
 # unknown in it.
 DEFAULT_NOT_PLANNED = [
+    "aws_rds_cluster_instance",
     "aws_redshiftserverless_workgroup",
     "aws_timestreaminfluxdb_db_cluster",
     "aws_timestreaminfluxdb_db_instance",
@@ -58,7 +59,6 @@ PRIVATE_BY_DEFAULT = [
     "aws_db_instance",
     "aws_mq_broker",
     "aws_neptune_cluster_instance",
-    "aws_rds_cluster_instance",
     *DEFAULT_NOT_PLANNED,
 ]
 PUBLIC_ARGUMENT = [*PRIVATE_BY_DEFAULT, "aws_rds_cluster", "aws_redshift_cluster"]

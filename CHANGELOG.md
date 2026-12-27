@@ -33,6 +33,16 @@ and such changes are called out below.
   `terraform.resource_type_unmodeled` coverage gaps. They were counted as not
   modeled without one.
 
+### Fixed
+
+- With a plan, an `aws_rds_cluster_instance` or `aws_db_instance` whose
+  `engine` starts with `aurora` and whose `publicly_accessible` is unknown,
+  sensitive, or absent was read as private without a coverage gap. It is now
+  unknown exposure with a `terraform.plan_value_unavailable` gap, which
+  `no_new_public_ingress` blocks by default. An instance that the plan
+  creates and whose configuration does not write the argument is private,
+  whatever its engine.
+
 ## 0.44.0 - 2026-12-27
 
 ### Added

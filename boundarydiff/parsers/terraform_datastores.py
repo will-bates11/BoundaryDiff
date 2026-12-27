@@ -82,7 +82,7 @@ DATASTORE_TYPES: Dict[str, DatastoreType] = {
     "aws_db_instance": DatastoreType("vpc_security_group_ids", True),
     "aws_rds_cluster": DatastoreType("vpc_security_group_ids", True),
     # An instance of a cluster is in the security groups of its cluster.
-    "aws_rds_cluster_instance": DatastoreType(None, True),
+    "aws_rds_cluster_instance": DatastoreType(None, True, unplanned_default=True),
     "aws_redshift_cluster": DatastoreType("vpc_security_group_ids", True),
     "aws_elasticache_cluster": DatastoreType(
         "security_group_ids", member_of="replication_group_id"

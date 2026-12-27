@@ -833,3 +833,88 @@ def test_plan_public_access_that_is_not_known_is_unknown(
 
     assert exposure(graph) == ("unknown", "Terraform publicly_accessible unresolved")
     assert (UNAVAILABLE, f"{kind}.x") in gaps(graph)
+
+
+# Plan mode: an instance decides the public access of its Aurora cluster.
+
+INSTANCE = "aws_rds_cluster_instance"
+ENGINES = ["aurora-postgresql", "aurora-mysql", "aurora", "postgres"]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("kind", [INSTANCE, "aws_db_instance"])
+@pytest.mark.parametrize(
+    ("change", "written"),
+    [
+        (
+            {"after_unknown": {"publicly_accessible": True}},
+            {"publicly_accessible": VAR},
+        ),
+        ({"after_unknown": {"publicly_accessible": True}}, ...),
+        ({"actions": ["update"], "after_unknown": {"publicly_accessible": True}}, {}),
+        ({"after_sensitive": {"publicly_accessible": True}}, {}),
+    ],
+    ids=["written", "no configuration", "update", "sensitive"],
+)
+def test_plan_public_access_of_an_instance_that_is_not_known_is_unknown(
+    tmp_path, engine, kind, change, written
+):
+    graph = plan(tmp_path, [planned(kind, {"engine": engine})], change, written)
+
+    assert exposure(graph) == ("unknown", "Terraform publicly_accessible unresolved")
+    assert (UNAVAILABLE, f"{kind}.x") in gaps(graph)
+    assert "Planned field publicly_accessible is unknown or sensitive" in messages(
+        graph
+    )
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("values", "change"),
+    [
+        ({}, {"after_unknown": {"publicly_accessible": True}}),
+        ({"publicly_accessible": None}, {}),
+        ({"publicly_accessible": False}, {}),
+    ],
+    ids=["unknown", "null", "false"],
+)
+def test_plan_instance_that_writes_no_public_access_has_none(
+    tmp_path, engine, values, change
+):
+    values = {"engine": engine, **values}
+
+    graph = plan(tmp_path, [planned(INSTANCE, values)], change, written={})
+
+    assert edges(graph) == []
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize("value", [..., "true", 1])
+def test_plan_public_access_of_an_aurora_instance_that_cannot_be_read(tmp_path, value):
+    values = {"engine": "aurora-mysql"}
+    if value is not ...:
+        values["publicly_accessible"] = value
+
+    graph = plan(tmp_path, [planned(INSTANCE, values)])
+
+    assert exposure(graph)[0] == "unknown"
+    assert gaps(graph) == [
+        (UNAVAILABLE if value is ... else UNMODELED, f"{INSTANCE}.x")
+    ]
+
+
+def test_policy_blocks_an_aurora_instance_whose_public_access_is_unknown(tmp_path):
+    resource = planned(INSTANCE, {"engine": "aurora-postgresql"})
+    for side in ("base", "head"):
+        (tmp_path / side).mkdir()
+    base = plan(tmp_path / "base", [])
+    head = plan(
+        tmp_path / "head",
+        [resource],
+        {"after_unknown": {"publicly_accessible": True}},
+        {"publicly_accessible": VAR},
+    )
+    policy = tmp_path / "policy.yaml"
+    policy.write_text("rules:\n  - type: no_new_public_ingress\n", encoding="utf-8")
+
+    assert len(check_policy(compute_diff(base, head), str(policy))) == 1

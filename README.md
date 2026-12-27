@@ -641,10 +641,10 @@ clients. An SQS queue is not: IAM alone reaches it.
   and is false from it. With a plan, the planned value decides, and one that
   is unknown, absent, or not boolean is unknown exposure with a
   `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
-  A plan does not show the default of an `aws_redshiftserverless_workgroup`
-  and of the two `aws_timestreaminfluxdb` types. For these, a planned `null`
-  is false, and so is a value that is unknown because the configuration of a
-  new resource does not write it.
+  A plan does not show the default of an `aws_rds_cluster_instance`, of an
+  `aws_redshiftserverless_workgroup`, and of the two `aws_timestreaminfluxdb`
+  types. For these, a planned `null` is false, and so is a value that is
+  unknown because the configuration of a new resource does not write it.
 - **`aws_elasticache_serverless_cache` and `aws_msk_cluster`.** These have no
   `publicly_accessible`. A cache with `connection_type = "public"` and an MSK
   cluster whose `broker_node_group_info`, `connectivity_info`, and
@@ -2883,9 +2883,6 @@ Detection:
 - A message broker is a datastore in Terraform and not in Kubernetes, unless
   it is annotated as one
   ([#86](https://github.com/will-bates11/BoundaryDiff/issues/86)).
-- With a plan, an instance of an Aurora cluster whose `publicly_accessible`
-  is unknown until apply is read as private
-  ([#83](https://github.com/will-bates11/BoundaryDiff/issues/83)).
 - A relationship from an IAM policy to a bucket or a table says what the
   document allows. A `Deny`, a `Condition`, a permissions boundary, and a
   service control policy are not evaluated and remove no relationship, and

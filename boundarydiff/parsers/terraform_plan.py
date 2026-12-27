@@ -1176,8 +1176,11 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             ):
                 continue
             # An Aurora cluster has no public access of its own, and a plan
-            # leaves the field unknown or unset for one.
-            aurora = is_aurora(available("engine", diagnostic=False))
+            # leaves the field unknown or unset for one. Its instances decide,
+            # and they name the same engine.
+            aurora = resource_type == "aws_rds_cluster" and is_aurora(
+                available("engine", diagnostic=False)
+            )
             public = available(PUBLIC_ARGUMENT, diagnostic=not aurora)
             if public is False or (aurora and public is None):
                 continue
