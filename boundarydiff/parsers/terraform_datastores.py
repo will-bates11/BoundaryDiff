@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from boundarydiff.model.boundary import (
+    Admits,
     Edge,
     EdgeType,
     Evidence,
@@ -59,8 +60,8 @@ DATASTORE_TYPES: Dict[str, DatastoreType] = {
     "aws_neptune_cluster": DatastoreType("vpc_security_group_ids"),
     "aws_neptune_cluster_instance": DatastoreType(None, True),
     "aws_memorydb_cluster": DatastoreType("security_group_ids"),
-    # The access policy of a domain is not evaluated, so a domain outside a
-    # VPC counts as public whatever its policy allows.
+    # A domain outside a VPC is public, and domain_access reads from its
+    # access policy who is let in.
     "aws_elasticsearch_domain": DatastoreType(
         "security_group_ids", block="vpc_options"
     ),
@@ -76,6 +77,14 @@ DEFAULT_PUBLIC_BASIS = "Terraform publicly_accessible default without a DB subne
 UNRESOLVED_BASIS = "Terraform publicly_accessible unresolved"
 OUTSIDE_VPC_BASIS = "Terraform domain without vpc_options"
 BLOCK_UNRESOLVED_BASIS = "Terraform vpc_options unresolved"
+POLICY_UNRESOLVED_BASIS = "Terraform domain access policy unresolved"
+PUBLIC_REASON = "Datastore is publicly accessible"
+# The reason of a relationship is part of what identifies it, so a policy
+# that starts to let everyone in gives a new relationship.
+ADMITS_REASONS = {
+    Admits.ADDRESSES: "Datastore endpoint is public and admits listed addresses alone",
+    Admits.PRINCIPALS: "Datastore endpoint is public and admits IAM principals alone",
+}
 DEFAULT_GROUP = "terraform.datastore_security_group_default"
 DEFAULT_GROUP_MESSAGE = (
     "This datastore names no security group, so it is in the default "
@@ -166,8 +175,13 @@ def public_access_edge(
     evidence: List[Evidence],
     nodes_by_id: Dict[str, Node],
     unresolved: str = UNRESOLVED_BASIS,
+    admits: Admits | None = None,
 ) -> Edge:
-    """Relate the internet to a datastore whose public access is on or unknown."""
+    """Relate the internet to a datastore whose public access is on or unknown.
+
+    admits is who the access policy of a public datastore lets in, where it
+    has one that was evaluated.
+    """
     nodes_by_id.setdefault(
         "endpoint:public", Node("endpoint:public", NodeType.ENDPOINT, "public", {})
     )
@@ -178,9 +192,10 @@ def public_access_edge(
         type=EdgeType.CROSSES_BOUNDARY,
         evidence=evidence,
         reason=(
-            "Datastore is publicly accessible"
+            ADMITS_REASONS.get(admits, PUBLIC_REASON)
             if public
             else "Datastore public access is unresolved"
         ),
         exposure=Exposure(state, basis if public else unresolved),
+        admits=admits if public else None,
     )

@@ -157,7 +157,8 @@ def test_reproduction_scores_the_rule_as_a_path_to_a_datastore(tmp_path):
     assert (score, severity) == (8, "high")
     assert "sensitive_destination" in signals
     public = "endpoint:public->datastore:aws_opensearch_domain:search:crosses_boundary"
-    assert found[public][:2] == (10, "critical")
+    # Without an access policy the domain takes signed requests alone.
+    assert found[public][:2] == (7, "high")
 
 
 def test_reproduction_is_complete_for_the_command(tmp_path):
@@ -195,7 +196,7 @@ def test_domain_without_vpc_options_is_reached_from_the_internet(tmp_path, kind)
     }
     assert edges(graph) == [("endpoint:public", f"datastore:{kind}:x", "public")]
     (edge,) = graph.edges
-    assert edge.reason == "Datastore is publicly accessible"
+    assert edge.reason == "Datastore endpoint is public and admits IAM principals alone"
     assert edge.exposure.basis == "Terraform domain without vpc_options"
     assert [(item.file, item.resource_name) for item in edge.evidence] == [
         ("main.tf", "x")
@@ -205,7 +206,7 @@ def test_domain_without_vpc_options_is_reached_from_the_internet(tmp_path, kind)
 
 
 @pytest.mark.parametrize("kind", DOMAINS)
-def test_access_policy_of_a_domain_is_not_read(tmp_path, kind):
+def test_deny_in_the_access_policy_of_a_domain_does_not_close_it(tmp_path, kind):
     policy = """  access_policies = jsonencode({
     Version = "2012-10-17"
     Statement = [{

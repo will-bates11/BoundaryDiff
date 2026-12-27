@@ -438,6 +438,19 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "domain-policy-opened": {
+    "added_nodes": ["datastore:aws_opensearch_domain:search"],
+    "removed_nodes": ["datastore:aws_opensearch_domain:search"],
+    "added_edges": [
+      ["endpoint:public", "datastore:aws_opensearch_domain:search", "crosses_boundary"]
+    ],
+    "removed_edges": [
+      ["endpoint:public", "datastore:aws_opensearch_domain:search", "crosses_boundary"]
+    ],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
   "bucket-grant": {
     "added_nodes": ["boundary:iam_policy:reports"],
     "removed_nodes": ["boundary:iam_policy:reports"],

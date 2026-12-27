@@ -219,6 +219,14 @@
             "ingress",
             "egress"
           ]
+        },
+        "admits": {
+          "description": "Present on a relationship with public exposure whose target has an access policy that the scan evaluated: who the policy lets in.",
+          "enum": [
+            "anyone",
+            "addresses",
+            "principals"
+          ]
         }
       }
     },

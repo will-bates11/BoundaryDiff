@@ -6,6 +6,7 @@ every repository incomplete, so a gap is recorded only for types that can
 grant access or expose an endpoint. The rest are counted.
 """
 
+from boundarydiff.parsers.domain_access import POLICY_TYPES
 from boundarydiff.parsers.iam_datastores import GRANTED_TYPES
 from boundarydiff.parsers.terraform_datastores import DATASTORE_TYPES
 
@@ -13,6 +14,7 @@ SOURCE_TYPES = frozenset(
     {
         *DATASTORE_TYPES,
         *GRANTED_TYPES,
+        *POLICY_TYPES,
         "aws_alb",
         "aws_ecs_task_definition",
         "aws_iam_instance_profile",

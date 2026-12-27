@@ -17,26 +17,36 @@ from boundarydiff.diff.risk import (
     isolation_state,
     matches_marker,
 )
-from boundarydiff.model.boundary import EdgeType, ExposureState
+from boundarydiff.model.boundary import Admits, EdgeType, ExposureState
 from boundarydiff.model.coverage import listed, new_excluded_inputs
 from boundarydiff.model.generator import mismatches
 
 EDGE_TYPES = {edge_type.value for edge_type in EdgeType}
 
 DEFAULT_INGRESS_EDGE_TYPES = ["calls", "crosses_boundary"]
+RESTRICTED = (Admits.ADDRESSES, Admits.PRINCIPALS)
 
 
 RULE_FIELDS = {
     "require_complete_coverage": set(),
     "require_same_version": set(),
     "no_new_excluded_inputs": set(),
-    "no_new_public_ingress": {"public_markers", "edge_types", "unknown_exposure"},
+    "no_new_public_ingress": {
+        "public_markers",
+        "edge_types",
+        "unknown_exposure",
+        "restricted_access",
+    },
     "require_network_isolation": {"directions", "namespaces"},
     "max_total_risk_score": {"threshold", "severity"},
     "block_severity_at_or_above": {"severity"},
     "max_findings_at_or_above": {"count", "severity"},
 }
 
+
+# What a rule does with a relationship that a setting of it names. A YAML
+# value that is no string, such as a list, is none of them.
+HANDLINGS = ("block", "warn", "allow")
 
 RELATIONSHIP_FIELDS = ("from_node", "to_node", "type")
 EXCEPTION_FIELDS = {"node", *RELATIONSHIP_FIELDS, "reason", "expires"}
@@ -195,14 +205,9 @@ def _read_policy(
             number = rule.get(key)
             if type(number) is not int or number < 0:
                 raise ValueError(f"Rule {index} {key} must be a non-negative integer")
-        if "unknown_exposure" in rule and rule["unknown_exposure"] not in (
-            "block",
-            "warn",
-            "allow",
-        ):
-            raise ValueError(
-                f"Rule {index} unknown_exposure must be block, warn, or allow"
-            )
+        for key in ("unknown_exposure", "restricted_access"):
+            if key in rule and rule[key] not in HANDLINGS:
+                raise ValueError(f"Rule {index} {key} must be block, warn, or allow")
         for key in ("edge_types", "public_markers", "directions", "namespaces"):
             if key not in rule:
                 continue
@@ -363,6 +368,21 @@ def check_policy(
                     edge.from_node, markers
                 ):
                     continue
+                message = f"New public ingress: {edge.from_node} -> {edge.to_node}"
+                if edge.admits in RESTRICTED:
+                    # The endpoint is public and its access policy does not
+                    # let everyone in.
+                    handling = rule.get("restricted_access", "block")
+                    message += f" (admits {edge.admits.value} alone)"
+                    if handling == "warn":
+                        message = "Restricted" + message.removeprefix("New")
+                        if notices is not None:
+                            notices.append(
+                                _violation(rule_type, message, "medium", 0, context)
+                            )
+                        warnings.warn(message, stacklevel=2)
+                    if handling != "block":
+                        continue
                 finding = risk_by_edge.get(
                     (edge.from_node, edge.to_node, edge.type.value, edge.reason), {}
                 )
@@ -371,7 +391,7 @@ def check_policy(
                 violations.append(
                     _violation(
                         rule="no_new_public_ingress",
-                        message=f"New public ingress: {edge.from_node} -> {edge.to_node}",
+                        message=message,
                         severity=severity,
                         score=score,
                         context=context,

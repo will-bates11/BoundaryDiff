@@ -7,6 +7,40 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The access policy of an `aws_opensearch_domain` or
+  `aws_elasticsearch_domain` outside a VPC is evaluated, in a source scan
+  and with `--terraform-plan`. The relationship from `endpoint:public` keeps
+  its public exposure and records who the policy lets in as `admits`:
+  `anyone`, `addresses`, or `principals`. The `access_policies` argument and
+  the `aws_opensearch_domain_policy` and `aws_elasticsearch_domain_policy`
+  resources are read. See [Datastores](README.md#datastores).
+- `restricted_access` on the `no_new_public_ingress` rule: `block` (the
+  default), `warn`, or `allow` for a public relationship that admits
+  addresses or principals alone.
+- The risk signal `admits=<state>`, the node metadata key
+  `access_policy_sha256` on a domain, and the coverage gap
+  `terraform.domain_policy_unresolved` for a policy resource whose domain
+  the scan does not find.
+
+### Changed
+
+- A new domain outside a VPC whose access policy does not let everyone in
+  is a high finding (7) where it was critical (10), and its relationship has
+  a reason of its own. A domain without an access policy counts as
+  admitting IAM principals alone. A snapshot of an older version shows such
+  a relationship as replaced in the first diff against a new one. Scan both
+  sides with one version; `require_same_version` enforces it.
+- An access policy that cannot be decided gives unknown exposure with a
+  `terraform.datastore_public_access_unresolved` gap, so a scan that was
+  complete can now be incomplete.
+- `aws_opensearch_domain_policy` and `aws_elasticsearch_domain_policy` are
+  no longer counted in `unmodeled_resources`.
+- Not evaluated: `Deny` statements, conditions other than source addresses,
+  and fine-grained access control
+  ([#82](https://github.com/will-bates11/BoundaryDiff/issues/82)).
+
 ## 0.43.0 - 2026-12-26
 
 ### Added

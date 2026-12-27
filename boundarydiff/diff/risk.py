@@ -8,6 +8,7 @@ from boundarydiff.diff.iam_grants import grant_changes as policy_changes
 from boundarydiff.diff.privilege_reach import aggregated_flags, identity_flags
 from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
+    Admits,
     BoundaryGraph,
     Edge,
     EdgeType,
@@ -322,6 +323,11 @@ def score_edge(
         public_source = edge.exposure.state == ExposureState.PUBLIC
     else:
         public_source = edge.from_node in PUBLIC_NODES
+    if edge.admits is not None:
+        signals.append(f"admits={edge.admits.value}")
+        # The endpoint is on the internet, and its access policy turns away
+        # every request but those of its principals or addresses.
+        public_source = public_source and edge.admits == Admits.ANYONE
     if public_source:
         score += 4
         signals.append("public_source")

@@ -25,6 +25,7 @@ from boundarydiff.diff.risk import (
     severity_from_score,
 )
 from boundarydiff.model.boundary import (
+    Admits,
     BoundaryGraph,
     Edge,
     EdgeType,
@@ -87,6 +88,7 @@ WHOLE_EDGE = Edge(
     reason="Service type LoadBalancer exposes ports 80/TCP",
     exposure=Exposure(ExposureState.PUBLIC, "Service load balancer"),
     network_rule=NetworkRule.INGRESS,
+    admits=Admits.ANYONE,
 )
 BARE_EDGE = Edge(PUBLIC.id, WEB.id, EdgeType.CALLS, [])
 
@@ -195,6 +197,7 @@ def test_schema_values_are_those_of_the_code():
     assert node["type"]["enum"] == [item.value for item in NodeType]
     assert edge["type"]["enum"] == [item.value for item in EdgeType]
     assert edge["network_rule"]["enum"] == [item.value for item in NetworkRule]
+    assert edge["admits"]["enum"] == [item.value for item in Admits]
     assert definition("boundaries", "exposure")["properties"]["state"]["enum"] == [
         item.value for item in ExposureState
     ]

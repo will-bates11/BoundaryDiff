@@ -53,6 +53,9 @@ rules may change before 1.0.
     `aws_opensearch_domain`, `aws_elasticsearch_domain`, typed as datastores,
     with the security groups they are in and whether they are reached from
     the internet
+  - `aws_opensearch_domain_policy` and `aws_elasticsearch_domain_policy`, and
+    the `access_policies` argument of a domain: who the access policy of a
+    domain outside a VPC lets in
   - `aws_s3_bucket` and `aws_dynamodb_table`, typed as datastores, with the
     IAM policies whose statements allow reading or writing them (see
     [Buckets and tables](#buckets-and-tables))
@@ -162,6 +165,7 @@ rules:
   - type: no_new_public_ingress
     description: Block public or unresolved ingress
     unknown_exposure: block
+    restricted_access: block
     edge_types: ["calls", "crosses_boundary"]
   - type: max_total_risk_score
     threshold: 20
@@ -178,7 +182,7 @@ unknown settings are rejected, and the file is limited to 1 MiB.
 
 | Rule type | Settings | Blocks when |
 | --- | --- | --- |
-| `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default none; see [Name matching](#name-matching)) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. |
+| `no_new_public_ingress` | `edge_types` (default `calls`, `crosses_boundary`), `unknown_exposure` (`block`, `warn`, or `allow`; default `block`), `restricted_access` (`block`, `warn`, or `allow`; default `block`), `public_markers` (default none; see [Name matching](#name-matching)) | An added relationship of a listed type has public exposure, or unknown exposure under `block`. `restricted_access` decides for a public relationship whose `admits` is `addresses` or `principals`. |
 | `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
 | `require_same_version` | none | The two scans do not record the same BoundaryDiff version, or either records none. See [Artifact versions](#artifact-versions). |
 | `no_new_excluded_inputs` | none | The head lists a file under an excluded path that the base does not, or either scan does not record such files. See [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path). |
@@ -276,7 +280,9 @@ zero, except for NetworkPolicy isolation as described below.
 - An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
   4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
   source, 2 for an identity assumption, 3 for a sensitive destination, and 1
-  when a network rule declares it (`network_exposure_rule`).
+  when a network rule declares it (`network_exposure_rule`). A relationship
+  with public exposure whose `admits` is `addresses` or `principals` does not
+  gain the 4 for a public source (see [Datastores](#datastores)).
 - A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy
   rule, or a security group rule. The scan records which relationships come
   from one, as `network_rule` with the direction `ingress` or `egress` in
@@ -578,8 +584,8 @@ These Terraform resource types are `datastore` nodes, in source mode and with
 | `aws_neptune_cluster` | `vpc_security_group_ids` | none |
 | `aws_neptune_cluster_instance` | those of its cluster, which is its own node | `publicly_accessible`, false when unset |
 | `aws_memorydb_cluster` | `security_group_ids` | none |
-| `aws_opensearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options` |
-| `aws_elasticsearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options` |
+| `aws_opensearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options`, for whom its access policy lets in |
+| `aws_elasticsearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options`, for whom its access policy lets in |
 
 - **Security groups.** A datastore is related to each security group it is
   in, from the group to the datastore, as `crosses_boundary` with the reason
@@ -626,15 +632,67 @@ These Terraform resource types are `datastore` nodes, in source mode and with
   `vpc_options` block is inside a VPC and is related to the security groups
   that the block lists. A domain without the block has an endpoint on the
   internet: it gets a relationship from `endpoint:public` with public
-  exposure, like a database with `publicly_accessible = true`. Its access
-  policy is not evaluated, so this is reported whatever `access_policies`
-  allows ([#69](https://github.com/will-bates11/BoundaryDiff/issues/69)). A
+  exposure, like a database with `publicly_accessible = true`, and its
+  access policy decides who is let in (see the next entry). A
   `vpc_options` block that a `dynamic` block generates may or may not exist,
   so the domain gets unknown exposure and a
   `terraform.datastore_public_access_unresolved` gap. With a plan, the
   planned blocks decide, and a `vpc_options` value that is unknown, absent,
   or not a list of blocks is unknown exposure with a
   `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
+- **The access policy of a domain outside a VPC.** The relationship from
+  `endpoint:public` records who the policy lets in, as `admits`:
+
+  | `admits` | The policy | Reason of the relationship | New domain |
+  | --- | --- | --- | --- |
+  | `anyone` | An `Allow` statement for every principal (`"*"`, or `AWS = "*"`) without a `Condition`, or with source addresses that are the whole internet, in one block or in several together | `Datastore is publicly accessible` | critical (10) |
+  | `addresses` | An `Allow` statement for every principal whose one `Condition` is `IpAddress` on `aws:SourceIp` | `Datastore endpoint is public and admits listed addresses alone` | high (7) |
+  | `principals` | Every other policy, and no policy at all | `Datastore endpoint is public and admits IAM principals alone` | high (7) |
+
+  The widest statement decides. A domain that admits principals takes
+  requests that an IAM principal signed, so a domain without an access
+  policy, which only an identity policy of its account opens, counts as
+  `principals` too. The endpoint is on the internet in all three cases, so
+  the exposure stays public: `admits` says what stands between the internet
+  and the data. A change from one state to another is a new relationship
+  with its own finding, and any other edit of the policy is a low finding
+  for the domain, whose node records `access_policy_sha256`.
+  - **What is read.** The `access_policies` argument of the domain and every
+    `aws_opensearch_domain_policy` or `aws_elasticsearch_domain_policy` of
+    the same directory that refers to the domain or writes the same
+    `domain_name` as the domain does. With a plan, the planned documents,
+    and a policy resource is matched by its planned `domain_name`. A policy
+    resource whose domain is not found is a
+    `terraform.domain_policy_unresolved` gap and decides nothing.
+  - **What counts as everyone.** A statement is read on the safe side: one
+    with `NotPrincipal`, with `NotAction`, with an action or an `Effect`
+    that is not a literal, or with a wildcard for the service counts like
+    one for `es:*`. Only a statement with the effect `Deny`, or with actions
+    of other services alone, is left out.
+  - **What is not decided.** A document that is not written out (a
+    variable, a module output, `file()`) or has no `Statement`, a statement
+    without a principal or an action, a principal that is a variable, a
+    local, or a module output, and any `Condition` on a statement for every
+    principal other than the one above give unknown exposure with a
+    `terraform.datastore_public_access_unresolved` gap, unless another
+    statement admits anyone. With a plan, a policy that is unknown until
+    apply is unknown exposure with a `terraform.plan_value_unavailable` gap.
+    A policy resource that names the ARN of a domain which the same plan
+    creates is one of these, and a source scan reads it.
+    A new domain whose configuration writes no `access_policies` has none.
+  - **What is not evaluated.** What a `Deny` statement takes away, the
+    `Resource` of a statement, conditions on a statement that names
+    principals, and fine-grained access control
+    ([#82](https://github.com/will-bates11/BoundaryDiff/issues/82)). A
+    domain can therefore admit fewer than is reported, and not more than
+    its statements say.
+  - **The policy rule.** `no_new_public_ingress` blocks a new domain in
+    every state. Set `restricted_access: allow` on the rule to pass a public
+    relationship that admits `addresses` or `principals`, or
+    `restricted_access: warn` to report it without blocking. A relationship
+    that admits anyone is blocked whatever the setting.
+  - A domain inside a VPC is reached through its security groups, and its
+    access policy changes no relationship.
 
 An S3 bucket and a DynamoDB table are datastores that no security group is
 around. IAM alone reaches them, and
@@ -1500,7 +1558,9 @@ Unlike an annotation, a class is not taken at its word without the provider.
 
 The `no_new_public_ingress` rule
 blocks unknown exposure by default. Set `unknown_exposure: warn` to report it without
-blocking or `unknown_exposure: allow` to permit it. A relationship without
+blocking or `unknown_exposure: allow` to permit it. `restricted_access` does the
+same for a public relationship whose access policy does not let everyone in
+(see [Datastores](#datastores)). A relationship without
 structured exposure evidence is public ingress only when it starts at
 `endpoint:public`, `endpoint:cidr:0.0.0.0/0`, or `endpoint:cidr:::/0`, or when
 its source name matches one of the rule's `public_markers`, which are empty
@@ -2781,9 +2841,12 @@ Detection:
   name unless the scan path itself declares it under that name, and a bucket
   or table that a data source looks up is a coverage gap
   ([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
-- An OpenSearch or Elasticsearch domain outside a VPC is reported as public
-  whatever its access policy allows
-  ([#69](https://github.com/will-bates11/BoundaryDiff/issues/69)).
+- The access policy of an OpenSearch or Elasticsearch domain outside a VPC
+  is read for whom it lets in, and not further: a `Deny`, a condition other
+  than source addresses, and fine-grained access control are not evaluated
+  ([#82](https://github.com/will-bates11/BoundaryDiff/issues/82)). A domain
+  with an open access policy and fine-grained access control is reported as
+  admitting anyone.
 
 Coverage and identity:
 

@@ -151,6 +151,7 @@ A relationship is an entry of `edges`.
 | `reason` | string or null | always | What declares the relationship, as text for a report. |
 | `exposure` | object | on network relationships | Where the source is reached from. `state` is `public`, `private`, or `unknown`, and `basis` is the declaration that decides it, as text. `unknown` means the input does not establish it, which is not the same as private. A Service exposure, a route, a network policy rule, a security group rule, and a load balancer carry it. A grant and an identity assumption do not. |
 | `network_rule` | string | when a network rule declares the relationship | `ingress` or `egress`. A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy rule, or a security group rule. |
+| `admits` | string | on a relationship with public exposure whose target has an access policy that the scan evaluated | Who that policy lets in: `anyone`, `addresses` (requests from the source addresses that the policy lists), or `principals` (requests that an IAM principal signed). Set for an OpenSearch or Elasticsearch domain outside a VPC. The `restricted_access` setting of `no_new_public_ingress` decides what the rule does with `addresses` and `principals`. |
 | `from_boundary` | null | always | Reserved. No version has written a value. |
 | `to_boundary` | null | always | Reserved. No version has written a value. |
 
@@ -298,6 +299,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
+| `access_policy_sha256` | OpenSearch or Elasticsearch domain | SHA-256 of the access policy documents that apply to the domain, so that any edit is a change. Absent without a policy. |
 
 [Risk scoring](../README.md#risk-scoring) describes the privilege flags and
 how a change of each key is scored.
@@ -331,9 +333,10 @@ Terraform input, `scan` for the two together.
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.datastore_grant_unresolved` | A `Resource` or `NotResource` of an IAM statement with S3 or DynamoDB actions cannot be matched against the buckets and tables of the scan: it is not written out, refers to one that is not declared, is a wildcard that is not an ARN, or is a wildcard beside a bucket or table whose name is not written out. Also recorded when the wildcards of a directory or a plan cost more to match than the scan allows, 20 million characters. |
-| `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, or the `vpc_options` block of a domain is generated. |
+| `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, the `vpc_options` block of a domain is generated, or the access policy of a domain outside a VPC cannot be decided: it is not written out, has no `Statement`, has a principal that is not written out, has a `Condition` that is not evaluated, or has a statement that cannot be read. |
 | `terraform.datastore_security_group_default` | A datastore names no security group, so it is in the default security group of its VPC, whose rules are outside the scan. |
 | `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source, or is not in the plan. |
+| `terraform.domain_policy_unresolved` | The domain of an `aws_opensearch_domain_policy` or `aws_elasticsearch_domain_policy` is not declared in its directory, or with a plan is not in the plan. |
 | `terraform.file_format_unsupported` | A `.tf.json` or `.tofu.json` file is JSON and not a configuration in the JSON syntax, or gives one property twice. It is not read. |
 | `terraform.file_shadowed` | A `.tf` or `.tf.json` file stands beside the `.tofu` or `.tofu.json` file of the same name, which OpenTofu loads in its place. It is not read. |
 | `terraform.iam_attachment_unresolved` | The role or the policy of an IAM attachment does not resolve. |
@@ -582,7 +585,8 @@ compares it with the score that was written.
 | --- | --- | --- | --- |
 | `edge_type` | relationship | base | Carries the relationship type, which decides the base score. |
 | `exposure` | relationship | 0 | Carries the exposure state, when the relationship has exposure. |
-| `public_source` | relationship | 4 | The exposure state is `public`, or without exposure the source is `endpoint:public` or a CIDR block of the whole internet. |
+| `admits` | relationship | 0 | Carries `admits` of the relationship, when it has the field, as `admits=<state>`. |
+| `public_source` | relationship | 4 | The exposure state is `public`, or without exposure the source is `endpoint:public` or a CIDR block of the whole internet. Not given where `admits` is `addresses` or `principals`. |
 | `identity_assumption` | relationship | 2 | The type is `assumes_identity`. |
 | `privileged_identity` | relationship | 3 | The identity that is assumed holds a privilege flag. |
 | `identity_privilege` | relationship | 0 | Carries one privilege flag of that identity. |
@@ -668,6 +672,11 @@ deny contains msg if {
     msg := sprintf("Datastore '%s' is reachable from '%s' (%s)", [node.id, edge.from_node, edge.exposure.state])
 }
 ```
+
+A relationship with public exposure can carry `admits`. To pass a domain
+whose access policy admits IAM principals alone, add
+`not edge.admits == "principals"` to the rule: a relationship without the
+field does not satisfy the comparison, so it stays denied.
 
 A relationship without `exposure` does not match, because the comparison
 has nothing to read. `added_nodes` holds the nodes that are new or differ,

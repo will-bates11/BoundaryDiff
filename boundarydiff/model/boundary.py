@@ -35,6 +35,17 @@ class NetworkRule(str, Enum):
     EGRESS = "egress"
 
 
+class Admits(str, Enum):
+    """Who the access policy of an endpoint on the internet lets in."""
+
+    # Every request, signed or not.
+    ANYONE = "anyone"
+    # Every request from the addresses that the policy lists.
+    ADDRESSES = "addresses"
+    # Requests that an IAM principal signs.
+    PRINCIPALS = "principals"
+
+
 @dataclass(frozen=True)
 class Exposure:
     state: ExposureState
@@ -73,6 +84,10 @@ class Edge:
     # input. It follows from what the reason describes, so it is not part of
     # what identifies a relationship in a comparison.
     network_rule: Optional[NetworkRule] = None
+    # Set for a relationship with public exposure whose target has an access
+    # policy that the scan evaluated. The reason says the same in words, so
+    # this is not part of what identifies a relationship either.
+    admits: Optional[Admits] = None
 
 
 @dataclass

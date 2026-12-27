@@ -70,6 +70,8 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
         file.write(
             f"{indent}- Exposure: {item.exposure.state.value} ({markdown_text(item.exposure.basis)})\n"
         )
+    if isinstance(item, Edge) and item.admits:
+        file.write(f"{indent}- Admits: {item.admits.value}\n")
     if isinstance(item, Node) and item.metadata:
         if isinstance(rules := item.metadata.get("rules"), list):
             for rule in rules:

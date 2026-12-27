@@ -18,6 +18,17 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.domain_access import (
+    HASH,
+    NAME_ARGUMENT,
+    POLICY_ARGUMENT,
+    POLICY_TYPES,
+    UNDECIDED,
+    UNMATCHED,
+    admitted,
+    decide,
+    policies_hash,
+)
 from boundarydiff.parsers.iam_datastores import (
     GRANTED_TYPES,
     UNRESOLVED,
@@ -31,6 +42,7 @@ from boundarydiff.parsers.iam_policy import (
     data_policy_document,
     managed_policy_privileges,
     policy_metadata,
+    read_policy_document,
     unread_policies_hash,
 )
 from boundarydiff.parsers.plain import plain
@@ -46,6 +58,7 @@ from boundarydiff.parsers.terraform_datastores import (
     DEFAULT_GROUP_MESSAGE,
     GROUP_NAMES_ARGUMENT,
     OUTSIDE_VPC_BASIS,
+    POLICY_UNRESOLVED_BASIS,
     declared_public_access,
     in_default_group,
     membership_edge,
@@ -514,6 +527,7 @@ def _parse_module(
     # Secondary processing structures
     sg_rules: List[Dict[str, Any]] = []
     datastores: List[Dict[str, Any]] = []
+    domain_policies: List[Dict[str, Any]] = []
     workload_role_refs: List[Dict[str, Any]] = []
     iam_role_policy_attachments: List[Dict[str, Any]] = []
     iam_inline_policies: List[Dict[str, Any]] = []
@@ -739,6 +753,16 @@ def _parse_module(
                                 }
                             )
 
+                        elif resource_type in POLICY_TYPES:
+                            domain_policies.append(
+                                {
+                                    "type": resource_type,
+                                    "resource": resource,
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                }
+                            )
+
                         elif resource_type in GRANTED_TYPES:
                             node_id = (
                                 f"datastore:{resource_type}:{qualified(resource_name)}"
@@ -948,6 +972,53 @@ def _parse_module(
             return ""
         return resource_map.get(f"{resource_type}.{reference.group(2)}", "")
 
+    # The policy resources of each domain. One refers to its domain, or
+    # writes the name of the domain as the domain itself does.
+    policies_of: Dict[str, List[Dict[str, Any]]] = {}
+    for item in domain_policies:
+        domain_type = POLICY_TYPES[item["type"]]
+        name = follow(item["resource"].get(NAME_ARGUMENT))
+        target = declared(name, domain_type)
+        targets = (
+            [target]
+            if target
+            else [
+                datastore["node_id"]
+                for datastore in datastores
+                if datastore["type"] == domain_type
+                and name is not None
+                and follow(datastore["resource"].get(NAME_ARGUMENT)) == name
+            ]
+        )
+        if not targets:
+            record_gap(
+                item,
+                UNMATCHED,
+                "The domain of this access policy is not declared in its directory",
+            )
+        for node_id in targets:
+            policies_of.setdefault(node_id, []).append(item)
+
+    def access_policies(datastore: Dict[str, Any]) -> list:
+        """Each policy document of a domain: where it is written, and what
+        it lets in or why that is not known."""
+        written = [
+            (item, item["resource"].get(POLICY_ARGUMENT))
+            for item in policies_of.get(datastore["node_id"], [])
+        ]
+        if datastore["resource"].get(POLICY_ARGUMENT) is not None:
+            written.insert(0, (datastore, datastore["resource"][POLICY_ARGUMENT]))
+        results, hashed = [], []
+        for owner, value in written:
+            value = follow(value)
+            document = read_policy_document(value, policy_documents, _parse_hcl_object)
+            hashed.append(value if document is None else document)
+            state, cause = admitted(document)
+            results.append((owner, state, UNDECIDED, cause))
+        if hashed:
+            nodes_by_id[datastore["node_id"]].metadata[HASH] = policies_hash(hashed)
+        return results
+
     for datastore in datastores:
         kind = DATASTORE_TYPES[datastore["type"]]
         resource = datastore["resource"]
@@ -956,6 +1027,7 @@ def _parse_module(
         ]
         holders = [resource]
         if kind.block:
+            policies = access_policies(datastore)
             holders = _as_list(resource.get(kind.block))
             problem = ""
             if not all(isinstance(holder, dict) for holder in holders):
@@ -973,15 +1045,32 @@ def _parse_module(
                 record_gap(
                     datastore, "terraform.datastore_public_access_unresolved", problem
                 )
-            if problem or not holders:
+            if problem:
                 edges.append(
                     public_access_edge(
                         datastore["node_id"],
-                        ExposureState.UNKNOWN if problem else ExposureState.PUBLIC,
+                        ExposureState.UNKNOWN,
                         OUTSIDE_VPC_BASIS,
                         evidence,
                         nodes_by_id,
                         BLOCK_UNRESOLVED_BASIS,
+                    )
+                )
+                continue
+            if not holders:
+                # Outside a VPC the access policy alone decides who is let in.
+                admits, undecided = decide(policies)
+                for owner, code, message in undecided:
+                    record_gap(owner, code, message)
+                edges.append(
+                    public_access_edge(
+                        datastore["node_id"],
+                        ExposureState.UNKNOWN if undecided else ExposureState.PUBLIC,
+                        OUTSIDE_VPC_BASIS,
+                        evidence,
+                        nodes_by_id,
+                        POLICY_UNRESOLVED_BASIS,
+                        admits,
                     )
                 )
                 continue

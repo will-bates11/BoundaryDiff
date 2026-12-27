@@ -13,6 +13,18 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.domain_access import (
+    HASH,
+    NAME_ARGUMENT,
+    POLICY_ARGUMENT,
+    POLICY_TYPES,
+    UNDECIDED,
+    UNMATCHED,
+    admitted,
+    decide,
+    planned_document,
+    policies_hash,
+)
 from boundarydiff.parsers.iam_datastores import (
     GRANTED_TYPES,
     UNRESOLVED,
@@ -43,6 +55,7 @@ from boundarydiff.parsers.terraform_datastores import (
     DEFAULT_GROUP_MESSAGE,
     GROUP_NAMES_ARGUMENT,
     OUTSIDE_VPC_BASIS,
+    POLICY_UNRESOLVED_BASIS,
     PUBLIC_ARGUMENT,
     PUBLIC_BASIS,
     in_default_group,
@@ -730,6 +743,10 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
     iam = _PlannedIam(nodes, record_gap)
     # The buckets and tables of the plan, which IAM alone reaches.
     granted: list[Declared] = []
+    # The domains of the plan, and the access policies that are resources of
+    # their own. A policy can come before its domain.
+    domains: list[dict] = []
+    domain_policies: list[dict] = []
     for resource, written in _resources(root, data.get("configuration")):
         if resource.get("mode") == "data":
             continue
@@ -824,6 +841,41 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             result.update(file=path.name, resource_name=address)
             return result
 
+        def access_policy(optional: bool) -> tuple[list, list]:
+            """The access policy that this resource plans: what it lets in,
+            for decide, and what to hash. Both are empty without a policy."""
+            unknown, *withheld = (
+                _field_marked(mask, POLICY_ARGUMENT) for mask in masks
+            )
+            if (
+                optional
+                and unknown
+                and not any(withheld)
+                and _unwritten(
+                    _expressions(written, resource_type, name), POLICY_ARGUMENT
+                )
+            ):
+                # The configuration writes no policy, and the provider reads
+                # back what the new domain has, which is none.
+                return [], []
+            if unknown or any(withheld):
+                return [
+                    (
+                        address,
+                        None,
+                        "terraform.plan_value_unavailable",
+                        f"Planned field {POLICY_ARGUMENT} is unknown or sensitive",
+                    )
+                ], []
+            value = values.get(POLICY_ARGUMENT)
+            if optional and value in (None, ""):
+                return [], []
+            document = planned_document(value)
+            state, cause = admitted(document)
+            return [(address, state, UNDECIDED, cause)], [
+                value if document is None else document
+            ]
+
         label = name if address == f"{resource_type}.{name}" else address
         evidence = [Evidence(file=path.name, resource_name=address)]
         if resource_type in IAM_TYPES:
@@ -888,6 +940,20 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                     stated if isinstance(stated, str) and stated else None,
                 )
             )
+        elif resource_type in POLICY_TYPES:
+            named = not any(_field_marked(mask, NAME_ARGUMENT) for mask in masks)
+            results, hashed = access_policy(optional=False)
+            domain_policies.append(
+                {
+                    "type": POLICY_TYPES[resource_type],
+                    # A masked name is reported here, and matches no domain.
+                    "named": named,
+                    "name": available(NAME_ARGUMENT),
+                    "address": address,
+                    "results": results,
+                    "hashed": hashed,
+                }
+            )
         elif resource_type in DATASTORE_TYPES:
             kind = DATASTORE_TYPES[resource_type]
             node_id = f"datastore:{resource_type}:{label}"
@@ -896,6 +962,17 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             # the name of the field in a message.
             holders = [(values, masks, kind.groups)]
             if kind.block:
+                results, hashed = access_policy(optional=True)
+                domain = {
+                    "type": resource_type,
+                    "name": available(NAME_ARGUMENT, diagnostic=False),
+                    "node_id": node_id,
+                    "evidence": evidence,
+                    "results": results,
+                    "hashed": hashed,
+                    "outside": False,
+                }
+                domains.append(domain)
                 marks = [
                     mask.get(kind.block) if isinstance(mask, dict) else mask
                     for mask in masks
@@ -924,17 +1001,21 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                     )
                 if problem:
                     record_gap(address, *problem)
-                if problem or not blocks:
                     lb_edges.append(
                         public_access_edge(
                             node_id,
-                            ExposureState.UNKNOWN if problem else ExposureState.PUBLIC,
+                            ExposureState.UNKNOWN,
                             OUTSIDE_VPC_BASIS,
                             evidence,
                             nodes,
                             BLOCK_UNRESOLVED_BASIS,
                         )
                     )
+                    continue
+                if not blocks:
+                    # Outside a VPC the access policy decides who is let in,
+                    # once every policy resource of the plan is read.
+                    domain["outside"] = True
                     continue
                 holders = [
                     (
@@ -1012,6 +1093,45 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
     def resolve_group(provider_id: object) -> str:
         matches = ids.get(provider_id, set()) if isinstance(provider_id, str) else set()
         return next(iter(matches)) if len(matches) == 1 else ""
+
+    for policy in domain_policies:
+        if not policy["named"]:
+            continue
+        matched = [
+            domain
+            for domain in domains
+            if domain["type"] == policy["type"]
+            and domain["name"] is not None
+            and domain["name"] == policy["name"]
+        ]
+        if not matched:
+            record_gap(
+                policy["address"],
+                UNMATCHED,
+                "The domain of this access policy is not in the plan",
+            )
+        for domain in matched:
+            domain["results"].extend(policy["results"])
+            domain["hashed"].extend(policy["hashed"])
+    for domain in domains:
+        if domain["hashed"]:
+            nodes[domain["node_id"]].metadata[HASH] = policies_hash(domain["hashed"])
+        if not domain["outside"]:
+            continue
+        admits, undecided = decide(domain["results"])
+        for owner, code, message in undecided:
+            record_gap(owner, code, message)
+        lb_edges.append(
+            public_access_edge(
+                domain["node_id"],
+                ExposureState.UNKNOWN if undecided else ExposureState.PUBLIC,
+                OUTSIDE_VPC_BASIS,
+                domain["evidence"],
+                nodes,
+                POLICY_UNRESOLVED_BASIS,
+                admits,
+            )
+        )
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
     edges.extend(iam.relate())

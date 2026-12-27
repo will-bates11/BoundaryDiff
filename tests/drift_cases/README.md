@@ -132,6 +132,10 @@ public ingress and any added medium-or-higher risk finding.
 - `workload-renamed` renames an isolated Deployment and drops the
   NetworkPolicy that selected it. No node keeps its ID, and the new workload
   is still reported as replacing an isolated one.
+- `domain-policy-opened` replaces the one role in the access policy of an
+  OpenSearch domain outside a VPC with every principal. The endpoint was
+  public before, and now lets everyone in: a critical finding, and the
+  change blocks.
 - `bucket-grant` adds `s3:PutObject` to a policy that could only read a
   bucket of the scan. The policy is newly related to the bucket as one that
   writes it, a high finding, and the change blocks.

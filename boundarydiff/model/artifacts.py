@@ -4,6 +4,7 @@ from typing import Any, Dict, List
 
 from boundarydiff.diff.diff import Diff, edge_key
 from boundarydiff.model.boundary import (
+    Admits,
     BoundaryGraph,
     Edge,
     EdgeType,
@@ -19,6 +20,7 @@ from boundarydiff.model.generator import read_generator
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 RULE_DIRECTIONS = frozenset(rule.value for rule in NetworkRule)
+ADMITTED = frozenset(item.value for item in Admits)
 
 
 def load_object(path: Path) -> Dict[str, Any]:
@@ -129,6 +131,12 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             if not isinstance(value, str) or value not in RULE_DIRECTIONS:
                 raise ValueError("network_rule must be ingress or egress")
             network_rule = NetworkRule(value)
+        admits = None
+        if "admits" in record:
+            value = record["admits"]
+            if not isinstance(value, str) or value not in ADMITTED:
+                raise ValueError("admits must be anyone, addresses, or principals")
+            admits = Admits(value)
         edge = Edge(
             _string(record, "from_node"),
             _string(record, "to_node"),
@@ -139,6 +147,7 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             _optional_string(record, "reason"),
             exposure,
             network_rule,
+            admits,
         )
         key = edge_key(edge)
         if key in seen:
