@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.43.0 - 2026-12-26
+
 ### Added
 
 - `aws_s3_bucket` and `aws_dynamodb_table` are `datastore` nodes, in a
