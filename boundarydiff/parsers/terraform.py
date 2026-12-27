@@ -59,8 +59,11 @@ from boundarydiff.parsers.terraform_datastores import (
     GROUP_NAMES_ARGUMENT,
     OUTSIDE_VPC_BASIS,
     POLICY_UNRESOLVED_BASIS,
+    UNRESOLVED_BASIS,
     declared_public_access,
+    declared_setting,
     in_default_group,
+    is_generated,
     membership_edge,
     public_access_edge,
 )
@@ -1026,16 +1029,19 @@ def _parse_module(
             Evidence(file=datastore["file"], resource_name=datastore["resource_name"])
         ]
         holders = [resource]
-        if kind.block:
+        # Whether the block that holds the security groups cannot be read.
+        unread = False
+        if kind.block and not kind.outside:
+            blocks = _as_list(resource.get(kind.block))
+            holders = [block for block in blocks if isinstance(block, dict)]
+            unread = len(holders) < len(blocks) or is_generated(resource, kind.block)
+        elif kind.block:
             policies = access_policies(datastore)
             holders = _as_list(resource.get(kind.block))
             problem = ""
             if not all(isinstance(holder, dict) for holder in holders):
                 problem = f"Domain {kind.block} argument is not a block"
-            elif not holders and any(
-                isinstance(entry, dict) and kind.block in entry
-                for entry in _as_list(resource.get("dynamic"))
-            ):
+            elif not holders and is_generated(resource, kind.block):
                 # Whether the block exists depends on what generates it.
                 problem = (
                     f"Domain {kind.block} block is generated, so its endpoint "
@@ -1074,6 +1080,20 @@ def _parse_module(
                     )
                 )
                 continue
+        state, detail = None, ""
+        if kind.setting:
+            state, detail = declared_setting(kind.setting, resource)
+        elif kind.public:
+            subnet_group = resource.get("db_subnet_group_name")
+            state, detail = declared_public_access(
+                datastore["type"],
+                resource,
+                # A reference to a subnet group resource is taken as one of the
+                # stack's own, whether or not it is declared in this directory.
+                isinstance(subnet_group, str)
+                and (match := REFERENCE.fullmatch(subnet_group.strip())) is not None
+                and match.group(1) == "aws_db_subnet_group",
+            )
         refs = [ref for holder in holders for ref in _as_list(holder.get(kind.groups))]
         groups = [declared(ref, "aws_security_group") for ref in refs]
         edges.extend(
@@ -1090,20 +1110,19 @@ def _parse_module(
                 "scanned source, so rules into it are not related to the "
                 "datastore",
             )
-        elif not refs and in_default_group(kind, resource):
+        elif unread:
+            record_gap(
+                datastore,
+                "terraform.datastore_security_group_unresolved",
+                f"Datastore {kind.block} block is generated or is not a block, "
+                "so its security groups are not known",
+            )
+        elif (
+            not refs
+            and in_default_group(kind, resource)
+            and not (kind.setting and state == ExposureState.PUBLIC)
+        ):
             record_gap(datastore, DEFAULT_GROUP, DEFAULT_GROUP_MESSAGE)
-        if not kind.public:
-            continue
-        subnet_group = resource.get("db_subnet_group_name")
-        state, detail = declared_public_access(
-            datastore["type"],
-            resource,
-            # A reference to a subnet group resource is taken as one of the
-            # stack's own, whether or not it is declared in this directory.
-            isinstance(subnet_group, str)
-            and (match := REFERENCE.fullmatch(subnet_group.strip())) is not None
-            and match.group(1) == "aws_db_subnet_group",
-        )
         if state is None:
             continue
         if state == ExposureState.UNKNOWN:
@@ -1112,7 +1131,12 @@ def _parse_module(
             )
         edges.append(
             public_access_edge(
-                datastore["node_id"], state, detail, evidence, nodes_by_id
+                datastore["node_id"],
+                state,
+                detail,
+                evidence,
+                nodes_by_id,
+                kind.setting.unresolved if kind.setting else UNRESOLVED_BASIS,
             )
         )
 

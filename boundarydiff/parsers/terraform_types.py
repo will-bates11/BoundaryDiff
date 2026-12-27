@@ -49,6 +49,8 @@ AWS_ACCESS_TYPES = frozenset(
         "aws_eks_cluster",
         "aws_elb",
         "aws_lambda_function_url",
+        # Its network policy decides whether it is on the internet.
+        "aws_opensearchserverless_collection",
         # Grants on a resource.
         "aws_ecr_repository_policy",
         "aws_eks_access_entry",
@@ -57,6 +59,8 @@ AWS_ACCESS_TYPES = frozenset(
         "aws_kms_grant",
         "aws_kms_key_policy",
         "aws_lambda_permission",
+        "aws_opensearchserverless_access_policy",
+        "aws_opensearchserverless_security_policy",
         "aws_s3_account_public_access_block",
         "aws_s3_bucket_acl",
         "aws_s3_bucket_policy",

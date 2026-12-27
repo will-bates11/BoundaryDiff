@@ -1,4 +1,5 @@
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from boundarydiff.diff.diff import edge_key
@@ -58,6 +59,7 @@ from boundarydiff.parsers.terraform_datastores import (
     POLICY_UNRESOLVED_BASIS,
     PUBLIC_ARGUMENT,
     PUBLIC_BASIS,
+    PublicSetting,
     in_default_group,
     is_aurora,
     membership_edge,
@@ -190,6 +192,46 @@ def _mark(mask: object, field: str) -> object:
 
 def _field_marked(mask: object, field: str) -> bool:
     return _marked(_mark(mask, field))
+
+
+# Stands for a planned value that is unknown or sensitive.
+WITHHELD = object()
+
+
+def _planned_at(values: dict, masks: Sequence[object], path: tuple[str, ...]) -> list:
+    """Every value planned at a path of nested blocks.
+
+    WITHHELD stands for one that is unknown or sensitive, and None for one
+    that has another shape. An argument that is not set gives no value.
+    """
+    name, *inner = path
+    marks = [_mark(mask, name) for mask in masks]
+    if any(_marked(mark) and not (inner and isinstance(mark, list)) for mark in marks):
+        return [WITHHELD]
+    value = values.get(name)
+    if not inner:
+        return [] if value is None else [value]
+    if value is None:
+        value = []
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        return [None]
+    # The values leave out a block that is unknown, and its mark stays.
+    left_out = any(
+        isinstance(mark, list) and _marked(mark[len(value) :]) for mark in marks
+    )
+    return [WITHHELD] * left_out + [
+        found
+        for index, block in enumerate(value)
+        for found in _planned_at(
+            block,
+            [
+                mark[index]
+                for mark in marks
+                if isinstance(mark, list) and index < len(mark)
+            ],
+            tuple(inner),
+        )
+    ]
 
 
 def _string_list(value: object) -> bool:
@@ -792,6 +834,8 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             change.get("after_sensitive", {}),
             resource.get("sensitive_values", {}),
         )
+        actions = change.get("actions")
+        created = isinstance(actions, list) and "create" in actions
 
         def available(field: str, *, diagnostic: bool = True):
             if any(_field_marked(mask, field) for mask in masks):
@@ -840,6 +884,44 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                 result["peer_security_groups"] = result["security_groups"]
             result.update(file=path.name, resource_name=address)
             return result
+
+        def filled_in(field: str) -> bool:
+            """Whether an unknown argument is one that the configuration of a
+            new resource does not write, so that it gets its default."""
+            unknown, *withheld = (_field_marked(mask, field) for mask in masks)
+            return (
+                created
+                and unknown
+                and not any(withheld)
+                and _unwritten(_expressions(written, resource_type, name), field)
+            )
+
+        def planned_setting(setting: PublicSetting) -> ExposureState | None:
+            """Whether a setting puts this datastore on the internet."""
+            found = _planned_at(values, masks, setting.path)
+            if setting.public in found:
+                return ExposureState.PUBLIC
+            if WITHHELD in found:
+                sensitive = WITHHELD in _planned_at(values, masks[1:], setting.path)
+                if sensitive or not (
+                    (created and setting.refused_when_new)
+                    or (len(setting.path) == 1 and filled_in(setting.field))
+                ):
+                    record_gap(
+                        address,
+                        "terraform.plan_value_unavailable",
+                        f"Planned field {setting.field} is unknown or sensitive",
+                    )
+                    return ExposureState.UNKNOWN
+            if all(value in (WITHHELD, setting.private) for value in found):
+                return None
+            record_gap(
+                address,
+                "terraform.plan_value_unmodeled",
+                f"Planned field {setting.field} does not say whether the "
+                "datastore is public",
+            )
+            return ExposureState.UNKNOWN
 
         def access_policy(optional: bool) -> tuple[list, list]:
             """The access policy that this resource plans: what it lets in,
@@ -961,7 +1043,9 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
             # What holds the groups argument: its values, their masks, and
             # the name of the field in a message.
             holders = [(values, masks, kind.groups)]
-            if kind.block:
+            # Whether the security groups that the datastore lists are known.
+            known = True
+            if kind.outside:
                 results, hashed = access_policy(optional=True)
                 domain = {
                     "type": resource_type,
@@ -973,6 +1057,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                     "outside": False,
                 }
                 domains.append(domain)
+            if kind.block:
                 marks = [
                     mask.get(kind.block) if isinstance(mask, dict) else mask
                     for mask in masks
@@ -1001,6 +1086,9 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                     )
                 if problem:
                     record_gap(address, *problem)
+                    known = False
+                    blocks = []
+                if problem and kind.outside:
                     lb_edges.append(
                         public_access_edge(
                             node_id,
@@ -1012,7 +1100,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                         )
                     )
                     continue
-                if not blocks:
+                if not blocks and kind.outside:
                     # Outside a VPC the access policy decides who is let in,
                     # once every policy resource of the plan is read.
                     domain["outside"] = True
@@ -1029,9 +1117,13 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                     )
                     for index, block in enumerate(blocks)
                 ]
+            setting = kind.setting
+            state = planned_setting(setting) if setting else None
             group_ids: list = []
-            known = True
             for holder, holder_masks, field in holders:
+                if state == ExposureState.PUBLIC and filled_in(field):
+                    # Nothing fills in the groups of a cache outside a VPC.
+                    continue
                 if any(_field_marked(mask, kind.groups) for mask in holder_masks):
                     record_gap(
                         address,
@@ -1055,9 +1147,33 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                 group_ids.append("")
             if group_ids:
                 memberships.append((node_id, address, evidence, group_ids))
-            elif known and in_default_group(kind, values):
+            elif (
+                known
+                and in_default_group(kind, values)
+                and state != ExposureState.PUBLIC
+            ):
                 record_gap(address, DEFAULT_GROUP, DEFAULT_GROUP_MESSAGE)
+            if setting and state:
+                lb_edges.append(
+                    public_access_edge(
+                        node_id,
+                        state,
+                        setting.basis,
+                        evidence,
+                        nodes,
+                        setting.unresolved,
+                    )
+                )
             if not kind.public:
+                continue
+            if kind.unplanned_default and (
+                filled_in(PUBLIC_ARGUMENT)
+                or (
+                    PUBLIC_ARGUMENT in values
+                    and values[PUBLIC_ARGUMENT] is None
+                    and not any(_field_marked(mask, PUBLIC_ARGUMENT) for mask in masks)
+                )
+            ):
                 continue
             # An Aurora cluster has no public access of its own, and a plan
             # leaves the field unknown or unset for one.

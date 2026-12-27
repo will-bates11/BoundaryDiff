@@ -104,7 +104,10 @@ def test_require_complete_refuses_unevaluated_access_resources(tmp_path):
         "aws_lambda_function_url",
         "aws_cloudfront_distribution",
         "aws_eks_cluster",
+        "aws_opensearchserverless_collection",
         # Grants.
+        "aws_opensearchserverless_access_policy",
+        "aws_opensearchserverless_security_policy",
         "aws_iam_user_policy",
         "aws_iam_policy_attachment",
         "aws_iam_group_policy_attachment",
@@ -152,6 +155,11 @@ def test_access_relevant_unmodeled_type_is_a_coverage_gap(tmp_path, resource_typ
         "aws_lb_target_group",
         "aws_autoscaling_policy",
         "aws_route53_record",
+        # Containers of clusters that are typed themselves.
+        "aws_rds_global_cluster",
+        "aws_docdb_global_cluster",
+        "aws_neptune_global_cluster",
+        "aws_memorydb_multi_region_cluster",
         "aws_sns_topic",
         "random_id",
         "null_resource",

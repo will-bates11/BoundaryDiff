@@ -37,13 +37,29 @@ GROUPS = {
     "aws_neptune_cluster": "vpc_security_group_ids",
     "aws_neptune_cluster_instance": None,
     "aws_memorydb_cluster": "security_group_ids",
+    "aws_elasticache_serverless_cache": "security_group_ids",
+    "aws_docdbelastic_cluster": "vpc_security_group_ids",
+    "aws_dax_cluster": "security_group_ids",
+    "aws_redshiftserverless_workgroup": "security_group_ids",
+    "aws_timestreaminfluxdb_db_instance": "vpc_security_group_ids",
+    "aws_timestreaminfluxdb_db_cluster": "vpc_security_group_ids",
+    "aws_mq_broker": "security_groups",
 }
 WITH_GROUPS = sorted(kind for kind, argument in GROUPS.items() if argument)
+# Types whose default a plan does not show: an unset argument is null or
+# unknown in it.
+DEFAULT_NOT_PLANNED = [
+    "aws_redshiftserverless_workgroup",
+    "aws_timestreaminfluxdb_db_cluster",
+    "aws_timestreaminfluxdb_db_instance",
+]
 # Types whose public access is an argument that defaults to false.
 PRIVATE_BY_DEFAULT = [
     "aws_db_instance",
+    "aws_mq_broker",
     "aws_neptune_cluster_instance",
     "aws_rds_cluster_instance",
+    *DEFAULT_NOT_PLANNED,
 ]
 PUBLIC_ARGUMENT = [*PRIVATE_BY_DEFAULT, "aws_rds_cluster", "aws_redshift_cluster"]
 IN_GROUP = "Datastore is in security group"
@@ -242,6 +258,10 @@ def test_datastore_is_related_to_each_of_its_security_groups(tmp_path, kind):
         ("aws_neptune_cluster_instance", "vpc_security_group_ids"),
         ("aws_docdb_cluster", "security_group_ids"),
         ("aws_memorydb_cluster", "vpc_security_group_ids"),
+        ("aws_elasticache_serverless_cache", "vpc_security_group_ids"),
+        ("aws_docdbelastic_cluster", "security_group_ids"),
+        ("aws_mq_broker", "security_group_ids"),
+        ("aws_timestreaminfluxdb_db_instance", "security_group_ids"),
     ],
 )
 def test_argument_of_another_type_is_not_read(tmp_path, kind, argument):
@@ -505,9 +525,7 @@ def test_public_access_that_is_set_decides_for_an_aurora_cluster_too(tmp_path):
     assert _public_access(graph, "datastore:aws_rds_cluster:x") == ExposureState.PUBLIC
 
 
-@pytest.mark.parametrize(
-    "kind", ["aws_elasticache_cluster", "aws_elasticache_replication_group"]
-)
+@pytest.mark.parametrize("kind", sorted(set(GROUPS) - set(PUBLIC_ARGUMENT)))
 def test_type_without_a_public_access_argument_has_no_exposure(tmp_path, kind):
     graph = _datastore(tmp_path, kind, "  publicly_accessible = true\n")
 
@@ -796,11 +814,6 @@ def test_plan_public_access_that_is_unknown_is_unknown_exposure(tmp_path, kind):
             "Planned field publicly_accessible is absent",
         ),
         (
-            {"publicly_accessible": None},
-            "terraform.plan_value_unavailable",
-            "Planned field publicly_accessible is absent",
-        ),
-        (
             {"publicly_accessible": "true"},
             "terraform.plan_value_unmodeled",
             "Datastore publicly_accessible field is not boolean",
@@ -819,6 +832,21 @@ def test_plan_public_access_that_is_absent_or_not_boolean_is_unknown(
 
     assert _public_access(graph, f"datastore:{kind}:x") == ExposureState.UNKNOWN
     assert [(gap.code, gap.message) for gap in _listed(graph)] == [(code, message)]
+
+
+@pytest.mark.parametrize(
+    "kind", sorted(set(PUBLIC_ARGUMENT) - set(DEFAULT_NOT_PLANNED))
+)
+def test_plan_public_access_that_is_null_is_unknown(tmp_path, kind):
+    graph = _plan(tmp_path, [_planned(kind, {"publicly_accessible": None})])
+
+    assert _public_access(graph, f"datastore:{kind}:x") == ExposureState.UNKNOWN
+    assert [(gap.code, gap.message) for gap in _listed(graph)] == [
+        (
+            "terraform.plan_value_unavailable",
+            "Planned field publicly_accessible is absent",
+        )
+    ]
 
 
 @pytest.mark.parametrize("engine", ["aurora-postgresql", "aurora-mysql", "aurora"])
@@ -848,9 +876,7 @@ def test_plan_aurora_cluster_that_plans_public_access_is_public(tmp_path):
     assert _public_access(graph, "datastore:aws_rds_cluster:x") == ExposureState.PUBLIC
 
 
-@pytest.mark.parametrize(
-    "kind", ["aws_elasticache_cluster", "aws_elasticache_replication_group"]
-)
+@pytest.mark.parametrize("kind", sorted(set(GROUPS) - set(PUBLIC_ARGUMENT)))
 def test_plan_type_without_a_public_access_argument_has_no_exposure(tmp_path, kind):
     graph = _plan(tmp_path, [_planned(kind, {"publicly_accessible": True})])
 

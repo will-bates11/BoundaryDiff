@@ -50,7 +50,12 @@ rules may change before 1.0.
     `aws_elasticache_replication_group`, `aws_docdb_cluster`,
     `aws_docdb_cluster_instance`, `aws_neptune_cluster`,
     `aws_neptune_cluster_instance`, `aws_memorydb_cluster`,
-    `aws_opensearch_domain`, `aws_elasticsearch_domain`, typed as datastores,
+    `aws_opensearch_domain`, `aws_elasticsearch_domain`,
+    `aws_elasticache_serverless_cache`, `aws_docdbelastic_cluster`,
+    `aws_dax_cluster`, `aws_redshiftserverless_workgroup`,
+    `aws_timestreaminfluxdb_db_instance`,
+    `aws_timestreaminfluxdb_db_cluster`, `aws_msk_cluster`,
+    `aws_msk_serverless_cluster`, `aws_mq_broker`, typed as datastores,
     with the security groups they are in and whether they are reached from
     the internet
   - `aws_opensearch_domain_policy` and `aws_elasticsearch_domain_policy`, and
@@ -586,6 +591,18 @@ These Terraform resource types are `datastore` nodes, in source mode and with
 | `aws_memorydb_cluster` | `security_group_ids` | none |
 | `aws_opensearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options`, for whom its access policy lets in |
 | `aws_elasticsearch_domain` | `security_group_ids` in `vpc_options` | public without `vpc_options`, for whom its access policy lets in |
+| `aws_elasticache_serverless_cache` | `security_group_ids` | `connection_type = "public"`, see below |
+| `aws_docdbelastic_cluster` | `vpc_security_group_ids` | none |
+| `aws_dax_cluster` | `security_group_ids` | none |
+| `aws_redshiftserverless_workgroup` | `security_group_ids` | `publicly_accessible`, false when unset |
+| `aws_timestreaminfluxdb_db_instance` | `vpc_security_group_ids` | `publicly_accessible`, false when unset |
+| `aws_timestreaminfluxdb_db_cluster` | `vpc_security_group_ids` | `publicly_accessible`, false when unset |
+| `aws_msk_cluster` | `security_groups` in `broker_node_group_info` | `public_access` in `connectivity_info`, see below |
+| `aws_msk_serverless_cluster` | `security_group_ids` in each `vpc_config` | none |
+| `aws_mq_broker` | `security_groups` | `publicly_accessible`, false when unset |
+
+A message broker is in the table because it holds the messages of its
+clients. An SQS queue is not: IAM alone reaches it.
 
 - **Security groups.** A datastore is related to each security group it is
   in, from the group to the datastore, as `crosses_boundary` with the reason
@@ -600,14 +617,18 @@ These Terraform resource types are `datastore` nodes, in source mode and with
   is a reference to an `aws_security_group` of the same directory, and with a
   plan when its ID is that of a group in the plan. Any other entry, and
   `security_group_names` on a replication group, is a
-  `terraform.datastore_security_group_unresolved` coverage gap.
+  `terraform.datastore_security_group_unresolved` coverage gap. So is a
+  `broker_node_group_info` or `vpc_config` block of an MSK cluster that a
+  `dynamic` block generates.
 - **A datastore that names no group.** It is in the default security group
   of its VPC, whose rules are outside the scan, so what reaches it is not
   known: it gets no relationship and a
   `terraform.datastore_security_group_default` coverage gap. This holds for
   an argument that is unset, `null`, or an empty list, in source mode and
-  with a plan, and for a domain whose `vpc_options` block lists no group. It
-  does not hold for an instance of a cluster, and not for an
+  with a plan, for a domain whose `vpc_options` block lists no group, and for
+  an MSK cluster whose block lists none. It does not hold for a serverless
+  cache with a public connection type, which is in no VPC. It also does not
+  hold for an instance of a cluster, and not for an
   `aws_elasticache_cluster` with a `replication_group_id`, which are in the
   groups of the cluster or the replication group. Name the groups of the
   datastore to close the gap.
@@ -620,6 +641,23 @@ These Terraform resource types are `datastore` nodes, in source mode and with
   and is false from it. With a plan, the planned value decides, and one that
   is unknown, absent, or not boolean is unknown exposure with a
   `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
+  A plan does not show the default of an `aws_redshiftserverless_workgroup`
+  and of the two `aws_timestreaminfluxdb` types. For these, a planned `null`
+  is false, and so is a value that is unknown because the configuration of a
+  new resource does not write it.
+- **`aws_elasticache_serverless_cache` and `aws_msk_cluster`.** These have no
+  `publicly_accessible`. A cache with `connection_type = "public"` and an MSK
+  cluster whose `broker_node_group_info`, `connectivity_info`, and
+  `public_access` blocks give the `type` `SERVICE_PROVIDED_EIPS` get the same
+  relationship from `endpoint:public`. An unset value, `vpc`, and `DISABLED`
+  are private. Any other value, and a block on that path that a `dynamic`
+  block generates, is unknown exposure with a
+  `terraform.datastore_public_access_unresolved` gap, or with a plan a
+  `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
+  A plan that creates an MSK cluster leaves an unset `connectivity_info`
+  unknown. That is private, because MSK turns on public access only for a
+  cluster that exists. The security groups of a public MSK cluster still have
+  to admit the client.
 - **`aws_rds_cluster`.** An Aurora cluster (an `engine` that starts with
   `aurora`) has no public access of its own, and its instances decide. Any
   other cluster is a Multi-AZ DB cluster, which the provider makes public by
@@ -697,8 +735,25 @@ These Terraform resource types are `datastore` nodes, in source mode and with
 An S3 bucket and a DynamoDB table are datastores that no security group is
 around. IAM alone reaches them, and
 [Buckets and tables](#buckets-and-tables) describes how a policy is related
-to them. The other AWS datastores listed in
-[#70](https://github.com/will-bates11/BoundaryDiff/issues/70) are not typed.
+to them.
+
+These AWS types are not datastore nodes:
+
+- `aws_rds_global_cluster`, `aws_docdb_global_cluster`,
+  `aws_neptune_global_cluster`, and `aws_memorydb_multi_region_cluster` are
+  containers. They have no security group and no public setting, and the
+  clusters in them are typed themselves. They are counted as resources that
+  are not modeled.
+- `aws_opensearchserverless_collection` is reached through a network policy
+  and a data access policy, not through a security group. The collection,
+  `aws_opensearchserverless_security_policy`, and
+  `aws_opensearchserverless_access_policy` are
+  `terraform.resource_type_unmodeled` coverage gaps
+  ([#84](https://github.com/will-bates11/BoundaryDiff/issues/84)).
+- Database proxies, managed VPC endpoints of Redshift, `aws_rds_shard_group`,
+  `aws_lightsail_database`, and `aws_neptunegraph_graph` are counted as
+  resources that are not modeled
+  ([#85](https://github.com/will-bates11/BoundaryDiff/issues/85)).
 
 The image list cannot know every datastore, so a workload of any kind or a
 Service can declare what it is with an annotation in its own `metadata`:
@@ -2820,9 +2875,17 @@ Detection:
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
-  ElastiCache Serverless, DocumentDB Elastic, DAX, Redshift Serverless, MSK,
-  and OpenSearch Serverless are not typed
-  ([#70](https://github.com/will-bates11/BoundaryDiff/issues/70)).
+  OpenSearch Serverless is a coverage gap
+  ([#84](https://github.com/will-bates11/BoundaryDiff/issues/84)). Database
+  proxies, Lightsail databases, and the other types listed there are counted
+  as not modeled, also when they are public
+  ([#85](https://github.com/will-bates11/BoundaryDiff/issues/85)).
+- A message broker is a datastore in Terraform and not in Kubernetes, unless
+  it is annotated as one
+  ([#86](https://github.com/will-bates11/BoundaryDiff/issues/86)).
+- With a plan, an instance of an Aurora cluster whose `publicly_accessible`
+  is unknown until apply is read as private
+  ([#83](https://github.com/will-bates11/BoundaryDiff/issues/83)).
 - A relationship from an IAM policy to a bucket or a table says what the
   document allows. A `Deny`, a `Condition`, a permissions boundary, and a
   service control policy are not evaluated and remove no relationship, and

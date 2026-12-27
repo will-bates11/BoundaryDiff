@@ -5,6 +5,8 @@ types can be given a public address. Both are read here for source mode and
 plan mode. A datastore that is reached through IAM alone, such as a bucket or
 a table, has neither and is not typed.
 
+A message broker is typed here too: it holds the messages of its clients.
+
 A datastore that names no security group is in the default group of its VPC.
 That group is not part of a scan, so what reaches the datastore is not known
 and the datastore is a coverage gap.
@@ -26,6 +28,33 @@ from boundarydiff.model.boundary import (
 
 
 @dataclass(frozen=True)
+class PublicSetting:
+    """A setting other than publicly_accessible that makes a datastore public."""
+
+    # The nested blocks around the argument, and the argument itself.
+    path: tuple[str, ...]
+    # What the argument is called in the basis of an exposure.
+    label: str
+    public: str
+    private: str
+    # Whether AWS refuses the public value for a resource that it creates, so
+    # that a value which is unknown until then is not the public one.
+    refused_when_new: bool = False
+
+    @property
+    def field(self) -> str:
+        return ".".join(self.path)
+
+    @property
+    def basis(self) -> str:
+        return f"Terraform {self.label} {self.public}"
+
+    @property
+    def unresolved(self) -> str:
+        return f"Terraform {self.label} unresolved"
+
+
+@dataclass(frozen=True)
 class DatastoreType:
     # The argument that lists the security groups, if the type has one.
     groups: str | None = None
@@ -35,12 +64,18 @@ class DatastoreType:
     # can match to a declared group.
     group_names: bool = False
     # The nested block that holds the security groups, where they are not an
-    # argument of the resource itself. A resource without the block is
-    # outside a VPC, and its endpoint is on the internet.
+    # argument of the resource itself.
     block: str | None = None
+    # Whether a resource without that block is outside a VPC, with its
+    # endpoint on the internet.
+    outside: bool = False
     # The argument that makes the resource a member of another datastore,
     # whose security groups it is then in.
     member_of: str | None = None
+    # Whether a plan leaves an unset publicly_accessible null or unknown,
+    # although its default is false.
+    unplanned_default: bool = False
+    setting: PublicSetting | None = None
 
 
 DATASTORE_TYPES: Dict[str, DatastoreType] = {
@@ -63,9 +98,47 @@ DATASTORE_TYPES: Dict[str, DatastoreType] = {
     # A domain outside a VPC is public, and domain_access reads from its
     # access policy who is let in.
     "aws_elasticsearch_domain": DatastoreType(
-        "security_group_ids", block="vpc_options"
+        "security_group_ids", block="vpc_options", outside=True
     ),
-    "aws_opensearch_domain": DatastoreType("security_group_ids", block="vpc_options"),
+    "aws_opensearch_domain": DatastoreType(
+        "security_group_ids", block="vpc_options", outside=True
+    ),
+    # A cache with a public connection type is in no VPC and no group.
+    "aws_elasticache_serverless_cache": DatastoreType(
+        "security_group_ids",
+        setting=PublicSetting(("connection_type",), "connection_type", "public", "vpc"),
+    ),
+    "aws_docdbelastic_cluster": DatastoreType("vpc_security_group_ids"),
+    "aws_dax_cluster": DatastoreType("security_group_ids"),
+    "aws_redshiftserverless_workgroup": DatastoreType(
+        "security_group_ids", True, unplanned_default=True
+    ),
+    "aws_timestreaminfluxdb_db_cluster": DatastoreType(
+        "vpc_security_group_ids", True, unplanned_default=True
+    ),
+    "aws_timestreaminfluxdb_db_instance": DatastoreType(
+        "vpc_security_group_ids", True, unplanned_default=True
+    ),
+    "aws_mq_broker": DatastoreType("security_groups", True),
+    "aws_msk_cluster": DatastoreType(
+        "security_groups",
+        block="broker_node_group_info",
+        setting=PublicSetting(
+            (
+                "broker_node_group_info",
+                "connectivity_info",
+                "public_access",
+                "type",
+            ),
+            "public_access type",
+            "SERVICE_PROVIDED_EIPS",
+            "DISABLED",
+            refused_when_new=True,
+        ),
+    ),
+    "aws_msk_serverless_cluster": DatastoreType(
+        "security_group_ids", block="vpc_config"
+    ),
 }
 PUBLIC_ARGUMENT = "publicly_accessible"
 GROUP_NAMES_ARGUMENT = "security_group_names"
@@ -108,6 +181,55 @@ def is_aurora(engine: Any) -> bool:
 
 def _literal(value: Any) -> bool:
     return isinstance(value, str) and "${" not in value
+
+
+def _listed(value: Any) -> List[Any]:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def is_generated(holder: Dict[str, Any], block: str) -> bool:
+    """Whether a dynamic block generates blocks of this name in a holder."""
+    return any(
+        isinstance(entry, dict) and block in entry
+        for entry in _listed(holder.get("dynamic"))
+    )
+
+
+def _setting_values(holder: Dict[str, Any], path: tuple[str, ...]) -> List[Any]:
+    """Every value written at a path of nested blocks.
+
+    None stands for a value that cannot be read, and an argument that is not
+    set gives no value.
+    """
+    name, *inner = path
+    written = _listed(holder.get(name))
+    if not inner:
+        # A list is no value of the argument, whatever it holds.
+        return [] if holder.get(name) is None else [holder[name]]
+    values: List[Any] = [None] if is_generated(holder, name) else []
+    for block in written:
+        if isinstance(block, dict):
+            values.extend(_setting_values(block, tuple(inner)))
+        else:
+            values.append(None)
+    return values
+
+
+def declared_setting(
+    setting: PublicSetting, resource: Dict[str, Any]
+) -> tuple[ExposureState | None, str]:
+    """Read a public setting from source: the state, and its basis or message."""
+    values = _setting_values(resource, setting.path)
+    if setting.public in values:
+        return ExposureState.PUBLIC, setting.basis
+    if all(value == setting.private for value in values):
+        return None, ""
+    return (
+        ExposureState.UNKNOWN,
+        f"Datastore {setting.field} is not a literal that says whether it is public",
+    )
 
 
 def declared_public_access(

@@ -7,6 +7,32 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- More Terraform types are datastore nodes, in a source scan and with
+  `--terraform-plan`: `aws_elasticache_serverless_cache`,
+  `aws_docdbelastic_cluster`, `aws_dax_cluster`,
+  `aws_redshiftserverless_workgroup`, `aws_timestreaminfluxdb_db_instance`,
+  `aws_timestreaminfluxdb_db_cluster`, `aws_msk_cluster`,
+  `aws_msk_serverless_cluster`, and `aws_mq_broker`. A rule into the security
+  group of one carries `sensitive_destination`. See
+  [Datastores](README.md#datastores).
+- Public access of an `aws_elasticache_serverless_cache` with
+  `connection_type = "public"` and of an `aws_msk_cluster` with the
+  `public_access` type `SERVICE_PROVIDED_EIPS`.
+
+### Changed
+
+- A resource of one of the new types that names no security group is a
+  `terraform.datastore_security_group_default` coverage gap, so a scan that
+  was complete can become incomplete. The first diff against a base that an
+  earlier version scanned lists the new nodes and relationships as added.
+- `aws_opensearchserverless_collection`,
+  `aws_opensearchserverless_security_policy`, and
+  `aws_opensearchserverless_access_policy` are
+  `terraform.resource_type_unmodeled` coverage gaps. They were counted as not
+  modeled without one.
+
 ## 0.44.0 - 2026-12-27
 
 ### Added

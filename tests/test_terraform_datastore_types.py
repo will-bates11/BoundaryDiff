@@ -31,14 +31,24 @@ DOMAINS = ["aws_elasticsearch_domain", "aws_opensearch_domain"]
 # Type -> the argument of the resource itself that lists its security groups.
 ARGUMENTS = {
     "aws_db_instance": "vpc_security_group_ids",
+    "aws_dax_cluster": "security_group_ids",
     "aws_docdb_cluster": "vpc_security_group_ids",
+    "aws_docdbelastic_cluster": "vpc_security_group_ids",
     "aws_elasticache_cluster": "security_group_ids",
     "aws_elasticache_replication_group": "security_group_ids",
+    "aws_elasticache_serverless_cache": "security_group_ids",
     "aws_memorydb_cluster": "security_group_ids",
+    "aws_mq_broker": "security_groups",
     "aws_neptune_cluster": "vpc_security_group_ids",
     "aws_rds_cluster": "vpc_security_group_ids",
     "aws_redshift_cluster": "vpc_security_group_ids",
+    "aws_redshiftserverless_workgroup": "security_group_ids",
+    "aws_timestreaminfluxdb_db_cluster": "vpc_security_group_ids",
+    "aws_timestreaminfluxdb_db_instance": "vpc_security_group_ids",
 }
+# Types whose security groups are in a nested block, and that are inside a
+# VPC whatever the block says. tests/test_terraform_datastore_settings.py.
+BLOCKS = ["aws_msk_cluster", "aws_msk_serverless_cluster"]
 # An instance is in the security groups of its cluster.
 INSTANCES = [
     "aws_docdb_cluster_instance",
@@ -909,7 +919,9 @@ def test_plan_groups_by_name_are_unresolved_and_not_the_default_group(tmp_path):
 
 
 def test_datastore_types_are_the_documented_ones():
-    assert sorted(DATASTORE_TYPES) == sorted([*ARGUMENTS, *INSTANCES, *DOMAINS])
+    assert sorted(DATASTORE_TYPES) == sorted(
+        [*ARGUMENTS, *INSTANCES, *DOMAINS, *BLOCKS]
+    )
     assert set(DATASTORE_TYPES) <= SOURCE_TYPES
     assert set(DATASTORE_TYPES) <= PLAN_TYPES
 
@@ -930,5 +942,15 @@ def test_documentation_names_every_type_and_the_new_gap():
     assert table.count("\n") == len(DATASTORE_TYPES) + 1
     assert DEFAULT in readme
     assert "BoundaryDiff/issues/40)" not in readme
+    assert "BoundaryDiff/issues/70)" not in readme
+    for kind in (
+        "aws_rds_global_cluster",
+        "aws_docdb_global_cluster",
+        "aws_neptune_global_cluster",
+        "aws_memorydb_multi_region_cluster",
+        "aws_opensearchserverless_collection",
+    ):
+        assert kind not in DATASTORE_TYPES
+        assert f"`{kind}`" in readme, kind
     formats = (ROOT / "docs" / "formats.md").read_text(encoding="utf-8")
     assert f"| `{DEFAULT}` |" in formats
