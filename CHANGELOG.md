@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.42.0 - 2026-12-26
+
 ### Added
 
 - `scan --terraform-plan` evaluates IAM: `aws_iam_role`, `aws_iam_policy`,

@@ -9,7 +9,7 @@ boundary_scan:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
-    - python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.41.3"
+    - python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.42.0"
     - |
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
         base_sha="${CI_MERGE_REQUEST_DIFF_BASE_SHA:?Missing merge request diff base}"
