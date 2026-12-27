@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.44.0 - 2026-12-27
+
 ### Added
 
 - The access policy of an `aws_opensearch_domain` or
