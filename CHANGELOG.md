@@ -7,6 +7,42 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `aws_s3_bucket` and `aws_dynamodb_table` are `datastore` nodes, in a
+  source scan and with `--terraform-plan`. An IAM policy whose `Allow`
+  statement names one is related to it as `reads`, `writes`, or both, by the
+  actions of the statement. The statement can name it by a reference, by a
+  literal ARN, or by a wildcard, which is matched against the declared
+  buckets and tables. A literal ARN of a bucket or table outside the scan
+  gives a node by its name. See
+  [Buckets and tables](README.md#buckets-and-tables).
+- The coverage gap `terraform.datastore_grant_unresolved` for a `Resource`
+  of such a statement that the scan cannot match.
+- `examples/policies/no_new_datastore_grant.rego`, a Rego rule that refuses a
+  policy that is newly allowed to write a datastore.
+
+### Changed
+
+- An existing configuration with a bucket, a table, or a policy that names
+  one by ARN gains nodes and relationships, so the first diff between a
+  snapshot of an older version and a new one shows them as added. Scan both
+  sides with one version; `require_same_version` enforces it.
+- A new `reads` or `writes` relationship is a high finding (6). An
+  attachment of a policy that has one carries `sensitive_destination` and
+  scores 7 where it scored 4.
+- A new relationship from a policy whose change is known to add no grant
+  scores 1 and carries `access_not_widened`, unless the change itself
+  declares the datastore.
+- `aws_s3_bucket` and `aws_dynamodb_table` are no longer counted in
+  `unmodeled_resources`.
+- Not related yet: bucket policies, public access blocks, and ACLs
+  ([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)), AWS
+  managed policies
+  ([#80](https://github.com/will-bates11/BoundaryDiff/issues/80)), and
+  datastores of another directory or of a data source
+  ([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
+
 ## 0.42.0 - 2026-12-26
 
 ### Added

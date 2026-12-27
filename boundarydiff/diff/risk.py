@@ -251,10 +251,19 @@ def matches_marker(identifier: str, markers: Iterable[str]) -> bool:
     return False
 
 
+# How a boundary is related to a datastore that it decides the access to: a
+# security group that the datastore is in, and a policy that allows reading
+# or writing it.
+AROUND_DATASTORE = frozenset(
+    {EdgeType.CROSSES_BOUNDARY, EdgeType.READS, EdgeType.WRITES}
+)
+
+
 def datastore_boundaries(
     node_lookup: Dict[str, Node], edges: Iterable[Edge]
 ) -> frozenset[str]:
-    """Boundaries that a datastore is in, such as its security groups.
+    """Boundaries that a datastore is behind: its security groups, and the
+    IAM policies that allow reading or writing it.
 
     A boundary decides what reaches its members, so a relationship into one
     is a path to the datastore inside it. Only a boundary counts: a workload
@@ -268,7 +277,7 @@ def datastore_boundaries(
     return frozenset(
         edge.from_node
         for edge in edges
-        if edge.type == EdgeType.CROSSES_BOUNDARY
+        if edge.type in AROUND_DATASTORE
         and edge.exposure is None
         and typed(edge.from_node, NodeType.BOUNDARY)
         and typed(edge.to_node, NodeType.DATASTORE)
@@ -772,10 +781,52 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     removed_pairs = Counter(map(pair, diff.removed_edges))
     added_pairs = Counter(map(pair, diff.added_edges))
 
+    # The score of each node of the change, with the grants that it gains
+    # and loses. A relationship is scored with what is known of its policy.
+    scored_nodes: Dict[str, Tuple[Tuple[int, int] | None, int, List[str]]] = {}
+    for node in diff.added_nodes:
+        previous = previous_nodes.get(node.id)
+        grants, grant_parts = node_grant_changes(previous, node, merged, iam_merged)
+        scored_nodes[node.id] = grants, *score_node(
+            node,
+            exposure_by_node.get(node.id),
+            previous,
+            removed_only,
+            grants,
+            grant_parts,
+            reach,
+            previous_reach,
+        )
+
+    def already_granted(edge: Edge) -> bool:
+        """Whether the base document allowed what a new grant relationship
+        shows.
+
+        A policy that names a bucket where it named every bucket is related
+        to a node that the base had nothing to relate to. The comparison of
+        the statements says that no grant was added, so the relationship is
+        new to the graph and the access is not. A datastore that the change
+        declares is new to the reach of the policy either way, and keeps its
+        score, so that editing a policy cannot lower the score of a bucket
+        that the same change adds.
+        """
+        if edge.type not in (EdgeType.READS, EdgeType.WRITES):
+            return False
+        signals = scored_nodes.get(edge.from_node, (None, 0, []))[2]
+        if "access_not_widened" not in signals:
+            return False
+        target = node_lookup.get(edge.to_node)
+        declared_by_change = edge.to_node in added_ids and bool(
+            target and target.evidence
+        )
+        return not declared_by_change
+
     for edge in diff.added_edges:
         score, signals = score_edge(
             edge, node_lookup, reach, previous_nodes, boundaries
         )
+        if already_granted(edge):
+            score, signals = NOT_WIDENED_SCORE, [signals[0], "access_not_widened"]
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
         findings.append(
             {
@@ -796,17 +847,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
 
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
-        grants, grant_parts = node_grant_changes(previous, node, merged, iam_merged)
-        score, signals = score_node(
-            node,
-            exposure_by_node.get(node.id),
-            previous,
-            removed_only,
-            grants,
-            grant_parts,
-            reach,
-            previous_reach,
-        )
+        grants, score, signals = scored_nodes[node.id]
         lost = lost_isolation(previous, node)
         unreplaced, isolated = (
             unreplaced_isolation(node, removed_only) if previous is None else ([], [])

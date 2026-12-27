@@ -283,8 +283,10 @@ def test_cli_scan_writes_the_statements(tmp_path):
     artifact = json.loads(
         (tmp_path / "out" / "boundaries.json").read_text(encoding="utf-8")
     )
-    (node,) = artifact["nodes"]
-    assert node["metadata"]["policy_statements"] == [
+    nodes = {node["id"]: node for node in artifact["nodes"]}
+    # The policy, and the bucket that its statement names.
+    assert sorted(nodes) == ["boundary:iam_policy:app", "datastore:aws_s3_bucket:app"]
+    assert nodes["boundary:iam_policy:app"]["metadata"]["policy_statements"] == [
         {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": BUCKET}
     ]
 
@@ -464,7 +466,12 @@ def _review(tmp_path, base, head):
 def test_review_shows_the_statements_before_and_after(tmp_path):
     review = _review(tmp_path, READ_WRITE, READ_ONLY)
 
-    before, after = review.split("  - After: ")
+    changed, relationships = review.split("## Relationship Changes")
+    before, after = changed.split("  - After: ")
+    assert (
+        "  - Before: boundary:iam\\_policy:app -> datastore:aws\\_s3\\_bucket:app "
+        "(writes): IAM policy allows writing\n" in relationships
+    )
     assert (
         '    - Statement: {"Action": \\["s3:GetObject", "s3:PutObject"\\], '
         '"Effect": "Allow", "Resource": "arn:aws:s3:::app/\\*"}\n' in before

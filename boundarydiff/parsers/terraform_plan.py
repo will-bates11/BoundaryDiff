@@ -13,6 +13,15 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.iam_datastores import (
+    GRANTED_TYPES,
+    UNRESOLVED,
+    Declarations,
+    Declared,
+    datastore_grants,
+    gap_messages,
+    grant_edges,
+)
 from boundarydiff.parsers.iam_policy import (
     managed_policy_privileges,
     policy_metadata,
@@ -253,6 +262,9 @@ class _PlannedIam:
         self.inline: list[tuple] = []
         # (node ID, label, address, evidence, policy ARNs, inline blocks)
         self.roles: list[tuple] = []
+        # Node ID of each policy whose document can name a bucket or a
+        # table -> the evidence of the resource that declares it.
+        self.documents: dict[str, list[Evidence]] = {}
         self.edges: dict[tuple, Edge] = {}
 
     def read(
@@ -320,6 +332,7 @@ class _PlannedIam:
                 NodeType.BOUNDARY,
                 self.document(address, field("policy")),
             )
+            self.documents[node_id] = evidence
             self.named["policy"].append(
                 (node_id, field("name", report=False), field("arn", report=False))
             )
@@ -590,6 +603,7 @@ class _PlannedIam:
 
     def inline_policy(self, role_id, node_id, name, metadata, evidence) -> None:
         self.nodes[node_id] = Node(node_id, NodeType.BOUNDARY, name, metadata, evidence)
+        self.documents[node_id] = evidence
         self.edge(
             role_id,
             node_id,
@@ -597,6 +611,25 @@ class _PlannedIam:
             evidence,
             "IAM inline role policy",
         )
+
+    def grant(self, declared: list[Declared]) -> list[Edge]:
+        """What the policy documents allow on the buckets and tables.
+
+        A trust policy says who may use a role and grants nothing on a
+        datastore, so the documents of the roles themselves are not read.
+        """
+        edges = []
+        declarations = Declarations(declared)
+        for node_id, evidence in self.documents.items():
+            found = datastore_grants(
+                self.nodes[node_id].metadata.get("policy_statements"), declarations
+            )
+            for named in found.named.values():
+                self.name(named)
+            edges.extend(grant_edges(node_id, evidence, found))
+            for message in gap_messages(found):
+                self.record_gap(evidence[0].resource_name, UNRESOLVED, message)
+        return edges
 
     def attach(
         self,
@@ -695,6 +728,8 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         gaps.append(CoverageGap(code, path.name, address, message))
 
     iam = _PlannedIam(nodes, record_gap)
+    # The buckets and tables of the plan, which IAM alone reaches.
+    granted: list[Declared] = []
     for resource, written in _resources(root, data.get("configuration")):
         if resource.get("mode") == "data":
             continue
@@ -840,6 +875,19 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                 node_id, NodeType.ENDPOINT, label, {"declared_scheme": scheme}, evidence
             )
             lb_edges.append(load_balancer_edge(node_id, scheme, evidence, nodes))
+        elif resource_type in GRANTED_TYPES:
+            node_id = f"datastore:{resource_type}:{label}"
+            nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
+            stated = available(
+                GRANTED_TYPES[resource_type].name_argument, diagnostic=False
+            )
+            granted.append(
+                Declared(
+                    node_id,
+                    resource_type,
+                    stated if isinstance(stated, str) and stated else None,
+                )
+            )
         elif resource_type in DATASTORE_TYPES:
             kind = DATASTORE_TYPES[resource_type]
             node_id = f"datastore:{resource_type}:{label}"
@@ -967,6 +1015,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
     edges.extend(iam.relate())
+    edges.extend(iam.grant(granted))
     for node_id, address, evidence, group_ids in memberships:
         groups = [resolve_group(group_id) for group_id in dict.fromkeys(group_ids)]
         edges.extend(

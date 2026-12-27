@@ -1,0 +1,532 @@
+"""Buckets and tables, and the IAM statements that grant access to them.
+
+An S3 bucket and a DynamoDB table are in no security group: IAM alone decides
+what reaches them. Each is a datastore node, and a policy document is related
+to the ones that its Allow statements name, as reads, as writes, or as both.
+
+A relationship says what the document allows. What a Deny, a Condition, a
+permissions boundary, or a policy on the bucket itself takes away is not
+evaluated, so AWS can grant less than a relationship shows and never more
+than the statements that were read.
+"""
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List
+
+from boundarydiff.model.boundary import Edge, EdgeType, Evidence, Node, NodeType
+
+
+@dataclass(frozen=True)
+class GrantedType:
+    # The service of the actions and of the ARN.
+    service: str
+    # The argument that holds the name in AWS.
+    name_argument: str
+    # What a message calls one.
+    noun: str
+    # What stands before the name in the resource part of an ARN.
+    prefix: str = ""
+    # Whether the ARN carries a region and an account. An S3 ARN with either
+    # is an access point or a job, and not a bucket.
+    regional: bool = True
+
+
+GRANTED_TYPES: Dict[str, GrantedType] = {
+    "aws_s3_bucket": GrantedType("s3", "bucket", "bucket", regional=False),
+    "aws_dynamodb_table": GrantedType("dynamodb", "name", "table", "table/"),
+}
+# The attributes of a bucket or table that are an ARN of it or of a part
+# of it.
+ARN_ATTRIBUTES = ("arn", "stream_arn")
+# The types of the other resources of those services. The ARN of one, such
+# as an object or an access point, names a bucket or a table.
+SERVICE_TYPES = ("aws_s3", "aws_dynamodb")
+
+READING = "IAM policy allows reading"
+WRITING = "IAM policy allows writing"
+REASONS = {EdgeType.READS: READING, EdgeType.WRITES: WRITING}
+UNRESOLVED = "terraform.datastore_grant_unresolved"
+NOT_WRITTEN = "a Resource is not written out"
+NOT_DECLARED = "a Resource refers to a bucket or table that is not declared"
+NOT_AN_ARN = "a Resource with a wildcard is not an ARN"
+TOO_MANY = "the statements are too many to match against the buckets and tables"
+
+# Characters that matching the statements of one directory or one plan may
+# examine. Source files and plans are untrusted input, and a pattern of many
+# stars costs the product of its length and that of each name it is compared
+# with. A reference and a written name are looked up and not compared with
+# every bucket and table, so wildcards are what spends this.
+MAX_MATCH_STEPS = 20_000_000
+
+# The start of the name of an action that only reads. Any other action
+# counts as one that writes, so that an action this list does not know is
+# not shown as less than it is.
+READ_ACTIONS = (
+    "batchget",
+    "conditioncheck",
+    "describe",
+    "get",
+    "list",
+    "partiqlselect",
+    "query",
+    "scan",
+)
+
+# Stand-ins for the parts of a Resource that are not text. None of them is a
+# character of an ARN, and a Resource that holds one is not read.
+INTERPOLATED = "\x00"
+MARK = "\x01"
+OTHER_RESOURCE = "\x02"
+UNDECLARED = "\x03"
+STAND_INS = (INTERPOLATED, MARK, OTHER_RESOURCE, UNDECLARED)
+
+REFERENCE = re.compile(
+    r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?"
+    r"((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}"
+)
+BRACED = re.compile(r"\$?\{[^{}]*\}")
+MARKED = re.compile(f"{MARK}[^{MARK}]*{MARK}")
+# What a reference can start with that is not the type of a resource.
+NOT_A_RESOURCE = frozenset(
+    {"count", "data", "each", "local", "module", "path", "self", "terraform", "var"}
+)
+
+
+@dataclass(frozen=True)
+class Declared:
+    """A bucket or table of the scan."""
+
+    node_id: str
+    resource_type: str
+    # The name in AWS, where the scan knows it.
+    name: str | None = None
+    # The label that a reference of its directory names it by.
+    label: str = ""
+
+    @property
+    def token(self) -> str:
+        """What stands for it in a Resource that refers to it."""
+        return f"{MARK}{self.node_id}{MARK}"
+
+
+class _TooMany(Exception):
+    """Matching has examined as many characters as it may."""
+
+
+class Declarations:
+    """The buckets and tables that the statements of one directory or one
+    plan can name, and what is left of the cost of matching them."""
+
+    def __init__(
+        self, declared: Iterable[Declared], reserved: Iterable[str] = ()
+    ) -> None:
+        """reserved holds node IDs that a datastore outside this directory
+        has and that a bucket or table of that name must not be given."""
+        items = list(declared)
+        self.taken = {item.node_id for item in items} | set(reserved)
+        self.tokens = {(item.resource_type, item.label): item.token for item in items}
+        self.steps = MAX_MATCH_STEPS
+        # Each with the resource part of its ARN, in each form.
+        self.of_type: Dict[str, list[tuple[Declared, list[str]]]] = {}
+        self.by_token: Dict[str, tuple[Declared, list[str]]] = {}
+        self.by_name: Dict[tuple[str, str], list[tuple[Declared, list[str]]]] = {}
+        self.unnamed: Dict[str, list[Declared]] = {}
+        for item in items:
+            entry = item, _starts(item, GRANTED_TYPES[item.resource_type])
+            self.of_type.setdefault(item.resource_type, []).append(entry)
+            self.by_token[item.token] = entry
+            if item.name is None:
+                self.unnamed.setdefault(item.resource_type, []).append(item)
+            else:
+                stated = item.resource_type, item.name
+                self.by_name.setdefault(stated, []).append(entry)
+
+    def spend(self, count: int) -> None:
+        self.steps -= count
+        if self.steps < 0:
+            raise _TooMany
+
+    def compared(
+        self, pattern: str, resource_type: str
+    ) -> list[tuple[Declared, list[str]]]:
+        """The buckets or tables that a pattern has to be compared with.
+
+        A reference is to one of them, and a pattern that states a name is
+        about those that carry it. Neither can match another, so only a
+        wildcard in the place of the name is compared with every one.
+        """
+        marked = MARKED.search(pattern)
+        if marked:
+            entry = self.by_token.get(marked.group())
+            return [entry] if entry and entry[0].resource_type == resource_type else []
+        name = _stated_name(pattern, GRANTED_TYPES[resource_type])
+        if name:
+            return self.by_name.get((resource_type, name), [])
+        return self.of_type.get(resource_type, [])
+
+
+@dataclass
+class Grants:
+    """What the statements of one document allow on buckets and tables."""
+
+    # Node ID -> the kinds of access.
+    targets: Dict[str, set] = field(default_factory=dict)
+    # The nodes of buckets and tables that are named and not declared.
+    named: Dict[str, Node] = field(default_factory=dict)
+    # Why a statement could not be matched.
+    problems: List[str] = field(default_factory=list)
+
+    def problem(self, cause: str) -> None:
+        # A cause can stand more than once. The coverage of a scan keeps
+        # each gap once.
+        self.problems.append(cause)
+
+
+def _after(pattern: str, text: str, cost: Declarations | None = None) -> set[int]:
+    """The places in an IAM pattern that reading a text can end at.
+
+    A star stands for any characters and a question mark for one. A star is
+    taken to reach across the colons of an ARN as well, which shows no less
+    than IAM grants. cost is charged for the places that are examined. The
+    name of an action is matched without it, against a few short words.
+    """
+
+    def closed(places: Iterable[int]) -> set[int]:
+        result = set()
+        for place in places:
+            result.add(place)
+            while place < len(pattern) and pattern[place] == "*":
+                place += 1
+                result.add(place)
+        return result
+
+    places = closed({0})
+    for char in text:
+        if cost is not None:
+            cost.spend(len(places))
+        following = set()
+        for place in places:
+            if place == len(pattern):
+                continue
+            if pattern[place] == "*":
+                following.add(place)
+            elif pattern[place] in ("?", char):
+                following.add(place + 1)
+        places = closed(following)
+        if not places:
+            break
+    return places
+
+
+def _matches(pattern: str, text: str, cost: Declarations | None = None) -> bool:
+    return len(pattern) in _after(pattern, text, cost)
+
+
+def _may_match_under(
+    pattern: str, start: str, cost: Declarations | None = None
+) -> bool:
+    """Whether the pattern matches some text that begins with the start."""
+    return bool(_after(pattern, start, cost))
+
+
+def _may_match_inside(pattern: str, start: str, cost: Declarations) -> bool:
+    """Whether the pattern matches some text that is longer than the start.
+
+    The start is the ARN of a bucket or table with its slash, and what
+    follows is a key or an index, which is never empty.
+    """
+    return any(place < len(pattern) for place in _after(pattern, start, cost))
+
+
+def _covers_under(pattern: str, start: str, cost: Declarations) -> bool:
+    """Whether the pattern matches every text that begins with the start."""
+    return any(
+        pattern[place:] and set(pattern[place:]) == {"*"}
+        for place in _after(pattern, start, cost)
+    )
+
+
+def _strings(value: Any) -> list[str]:
+    values = value if isinstance(value, list) else [value]
+    return [item for item in values if isinstance(item, str)]
+
+
+def _action(action: str) -> tuple[str, str] | None:
+    """The service and the name of an action, in lower case."""
+    text = action.lower()
+    if "${" in text:
+        # Terraform fills it in. The document is reported as unevaluated.
+        return None
+    if text == "*":
+        return "*", "*"
+    service, colon, name = text.partition(":")
+    return (service, name) if colon else None
+
+
+def _access(statement: dict, service: str) -> set:
+    """Whether an Allow statement reads, writes, or both, on a service."""
+    if "NotAction" in statement:
+        # Everything but the listed actions. Only a listed entry that is the
+        # whole service takes the service out.
+        left_out = filter(None, map(_action, _strings(statement["NotAction"])))
+        if any(_matches(named, service) and name == "*" for named, name in left_out):
+            return set()
+        return {EdgeType.READS, EdgeType.WRITES}
+    kinds = set()
+    for action in filter(None, map(_action, _strings(statement.get("Action")))):
+        named, name = action
+        if not _matches(named, service):
+            continue
+        if name.startswith(READ_ACTIONS):
+            # A wildcard after such a start matches only names with it.
+            kinds.add(EdgeType.READS)
+            continue
+        kinds.add(EdgeType.WRITES)
+        if any(_may_match_under(name, start) for start in READ_ACTIONS):
+            kinds.add(EdgeType.READS)
+    return kinds
+
+
+def _written(value: str, tokens: Dict[tuple[str, str], str]) -> str:
+    """A Resource with a stand-in for each part that Terraform fills in."""
+
+    def replaced(match: re.Match) -> str:
+        resource_type, label = match.group(1), match.group(2)
+        attribute = match.group(3).lstrip(".")
+        kind = GRANTED_TYPES.get(resource_type)
+        if kind is None:
+            # Only the ARN of a resource of another service is known to name
+            # no bucket and no table. Any other value can hold one.
+            elsewhere = (
+                resource_type not in NOT_A_RESOURCE
+                and not resource_type.startswith(SERVICE_TYPES)
+                and (attribute == "arn" or attribute.endswith("_arn"))
+            )
+            return OTHER_RESOURCE if elsewhere else INTERPOLATED
+        token = tokens.get((resource_type, label), UNDECLARED)
+        if attribute in ARN_ATTRIBUTES:
+            return f"arn:aws:{kind.service}:::{kind.prefix}{token}"
+        if attribute in ("id", kind.name_argument):
+            return token
+        return INTERPOLATED
+
+    text = REFERENCE.sub(replaced, value)
+    previous = None
+    while previous != text:
+        previous = text
+        text = BRACED.sub(INTERPOLATED, text)
+    return text
+
+
+def _pattern(
+    text: str, kind: GrantedType, cost: Declarations
+) -> tuple[str | None, str]:
+    """What a Resource says about the buckets or the tables.
+
+    Returns the pattern for the resource part of their ARNs, or the cause
+    for which the Resource cannot be matched. Neither means that the
+    Resource is not about them.
+    """
+    if text == "*":
+        return "*", ""
+    if text.startswith(OTHER_RESOURCE):
+        # The ARN of another resource of the configuration.
+        return None, ""
+    parts = text.split(":", 5)
+    if len(parts) < 6:
+        if INTERPOLATED in text or OTHER_RESOURCE in text:
+            return None, NOT_WRITTEN
+        # IAM takes an ARN or a star, so anything else names nothing. With a
+        # wildcard it may still match across the parts of an ARN.
+        return None, NOT_AN_ARN if "*" in text or "?" in text else ""
+    service, region, account, resource = parts[2:]
+    if INTERPOLATED in service or OTHER_RESOURCE in service:
+        return None, NOT_WRITTEN
+    if not _matches(service, kind.service, cost):
+        return None, ""
+    if not kind.regional and not (
+        _matches(region, "", cost) and _matches(account, "", cost)
+    ):
+        return None, ""
+    # The name ends at the first slash after what stands before it.
+    cut = resource.find("/", len(kind.prefix))
+    name, rest = (resource, "") if cut < 0 else (resource[:cut], resource[cut:])
+    if UNDECLARED in name:
+        return None, NOT_DECLARED
+    if INTERPOLATED in name or OTHER_RESOURCE in name:
+        return None, NOT_WRITTEN
+    # What Terraform fills in after the name stays as it is. It matches no
+    # character, so the pattern still names the bucket or table and is not
+    # taken to cover everything in it.
+    return name + rest, ""
+
+
+def _starts(item: Declared, kind: GrantedType) -> list[str]:
+    """The resource part of the ARN of a bucket or table, in each form.
+
+    A reference stands for the one it names, and a name that is written
+    stands for every one that carries it.
+    """
+    names = [item.token] + ([item.name] if item.name else [])
+    return [kind.prefix + name for name in names]
+
+
+def _stated_name(pattern: str, kind: GrantedType) -> str:
+    """The name of the one bucket or table that a pattern is about, or "".
+
+    A reference stands for a name as well.
+    """
+    if not pattern.startswith(kind.prefix):
+        return ""
+    name = pattern[len(kind.prefix) :].split("/", 1)[0]
+    return "" if "*" in name or "?" in name else name
+
+
+def datastore_grants(
+    statements: Any,
+    declared: Declarations,
+    follow: Callable[[Any], Any] = lambda value: value,
+) -> Grants:
+    """Read the Allow statements of a policy document.
+
+    declared holds the buckets and tables that a Resource can name: those of
+    the directory in a source scan, and those of the plan. follow gives the
+    value in place of a local.
+    """
+    found = Grants()
+    try:
+        _read(statements, declared, follow, found)
+    except _TooMany:
+        # What was matched so far stands, and the rest is not known.
+        found.problem(TOO_MANY)
+    return found
+
+
+def _read(
+    statements: Any,
+    declared: Declarations,
+    follow: Callable[[Any], Any],
+    found: Grants,
+) -> None:
+    for statement in statements if isinstance(statements, list) else [statements]:
+        if not isinstance(statement, dict) or statement.get("Effect") == "Deny":
+            continue
+        excluding = "NotResource" in statement
+        written = [
+            _written(value, declared.tokens)
+            for value in _strings(
+                [
+                    follow(item)
+                    for item in _as_list(
+                        statement.get("NotResource" if excluding else "Resource")
+                    )
+                ]
+            )
+            if not any(stand_in in value for stand_in in STAND_INS)
+        ]
+        for resource_type, kind in GRANTED_TYPES.items():
+            kinds = _access(statement, kind.service)
+            if not kinds:
+                continue
+            patterns = []
+            resolved = True
+            for text in written:
+                pattern, cause = _pattern(text, kind, declared)
+                if cause:
+                    found.problem(cause)
+                    resolved = False
+                elif pattern is not None:
+                    patterns.append(pattern)
+            if excluding:
+                if not resolved:
+                    # What the statement leaves out is not known.
+                    continue
+                for item, starts in declared.of_type.get(resource_type, []):
+                    # Left out whole: the bucket or table itself, and all
+                    # that is in it.
+                    whole = any(
+                        _matches(pattern, start, declared)
+                        for pattern in patterns
+                        for start in starts
+                    ) and any(
+                        _covers_under(pattern, start + "/", declared)
+                        for pattern in patterns
+                        for start in starts
+                    )
+                    if not whole:
+                        found.targets.setdefault(item.node_id, set()).update(kinds)
+                continue
+            for pattern in patterns:
+                matched = [
+                    item
+                    for item, starts in declared.compared(pattern, resource_type)
+                    if any(
+                        _matches(pattern, start, declared)
+                        or _may_match_inside(pattern, start + "/", declared)
+                        for start in starts
+                    )
+                ]
+                for item in matched:
+                    found.targets.setdefault(item.node_id, set()).update(kinds)
+                if (
+                    any(
+                        item not in matched
+                        for item in declared.unnamed.get(resource_type, [])
+                    )
+                    and not _stated_name(pattern, kind)
+                    and _may_match_under(pattern, kind.prefix, declared)
+                ):
+                    # A wildcard in the place of the name matches some names
+                    # and not others, and the scan does not know this one.
+                    found.problem(
+                        f"a Resource with a wildcard may name a {kind.noun} "
+                        "whose name is not written out"
+                    )
+                if matched:
+                    continue
+                if MARK in pattern:
+                    # A reference inside a longer name.
+                    found.problem(NOT_WRITTEN)
+                    continue
+                name = _stated_name(pattern, kind)
+                if not name:
+                    continue
+                node_id = f"datastore:{resource_type}:{name}"
+                if node_id in declared.taken:
+                    found.problem(
+                        f"the {kind.noun} {name} is not declared and shares its "
+                        "node ID with a declared resource"
+                    )
+                    continue
+                found.named.setdefault(
+                    node_id, Node(node_id, NodeType.DATASTORE, name, {})
+                )
+                found.targets.setdefault(node_id, set()).update(kinds)
+
+
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def grant_edges(
+    policy_node_id: str, evidence: List[Evidence], found: Grants
+) -> List[Edge]:
+    """The relationships from a policy to what its statements allow."""
+    return [
+        Edge(
+            from_node=policy_node_id,
+            to_node=node_id,
+            type=kind,
+            evidence=evidence,
+            reason=REASONS[kind],
+        )
+        for node_id in sorted(found.targets)
+        for kind in sorted(found.targets[node_id], key=lambda item: item.value)
+    ]
+
+
+def gap_messages(found: Grants) -> List[str]:
+    return [f"IAM policy grant is unresolved: {cause}" for cause in found.problems]

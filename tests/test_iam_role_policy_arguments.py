@@ -82,6 +82,16 @@ def _inline_edge(policy_id):
     return (ROLE_ID, policy_id, EdgeType.CROSSES_BOUNDARY, "IAM inline role policy")
 
 
+def _reads(policy_id):
+    """What the document of _allow grants on the bucket that it names."""
+    return (
+        policy_id,
+        "datastore:aws_s3_bucket:app",
+        EdgeType.READS,
+        "IAM policy allows reading",
+    )
+
+
 # managed_policy_arns
 
 
@@ -231,6 +241,7 @@ def test_each_inline_policy_block_is_a_node(tmp_path):
     graph = _graph(tmp_path, _role(arguments))
 
     assert _edges(graph) == [
+        _reads("boundary:iam_policy_inline:app:read"),
         _inline_edge("boundary:iam_policy_inline:app:everything"),
         _inline_edge("boundary:iam_policy_inline:app:read"),
     ]
@@ -276,6 +287,7 @@ def test_inline_policy_block_without_a_literal_name_is_known_by_its_position(
     graph = _graph(tmp_path, _role(arguments))
 
     assert _edges(graph) == [
+        _reads("boundary:iam_policy_inline:app:first"),
         _inline_edge("boundary:iam_policy_inline:app:#2"),
         _inline_edge("boundary:iam_policy_inline:app:first"),
     ]
@@ -295,6 +307,7 @@ def test_inline_policy_block_and_role_policy_resource_are_separate_nodes(tmp_pat
     graph = _graph(tmp_path, _role(_inline('"extra"')) + resource)
 
     assert _edges(graph) == [
+        _reads("boundary:iam_policy_inline:extra"),
         _inline_edge("boundary:iam_policy_inline:app:extra"),
         _inline_edge("boundary:iam_policy_inline:extra"),
     ]

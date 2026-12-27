@@ -146,13 +146,13 @@ def test_access_relevant_unmodeled_type_is_a_coverage_gap(tmp_path, resource_typ
     "resource_type",
     [
         "aws_cloudwatch_log_group",
-        "aws_s3_bucket",
+        "aws_sqs_queue",
         "aws_s3_bucket_versioning",
         "aws_lb_listener",
         "aws_lb_target_group",
         "aws_autoscaling_policy",
         "aws_route53_record",
-        "aws_dynamodb_table",
+        "aws_sns_topic",
         "random_id",
         "null_resource",
         "datadog_monitor",
@@ -252,8 +252,8 @@ def test_unmodeled_resources_are_counted_across_files_and_directories(tmp_path):
             _write(
                 tmp_path,
                 {
-                    "main.tf": _resource("aws_s3_bucket")
-                    + 'resource "aws_s3_bucket" "y" {\n}\n',
+                    "main.tf": _resource("aws_sqs_queue")
+                    + 'resource "aws_sqs_queue" "y" {\n}\n',
                     "prod/main.tf": _resource("aws_cloudfront_distribution"),
                 },
             )
@@ -314,10 +314,10 @@ def test_artifact_with_an_invalid_count_is_rejected(value):
 
 def test_snapshot_and_diff_carry_the_count_through_the_policy_gate(tmp_path):
     runner = CliRunner()
-    _write(tmp_path / "base", {"main.tf": _resource("aws_s3_bucket")})
+    _write(tmp_path / "base", {"main.tf": _resource("aws_sqs_queue")})
     _write(
         tmp_path / "head",
-        {"main.tf": _resource("aws_s3_bucket") + _resource("aws_dynamodb_table")},
+        {"main.tf": _resource("aws_sqs_queue") + _resource("aws_sns_topic")},
     )
     policy = tmp_path / "policy.yaml"
     policy.write_text("rules:\n  - type: require_complete_coverage\n", "utf-8")
@@ -369,7 +369,7 @@ def test_snapshot_and_diff_carry_the_count_through_the_policy_gate(tmp_path):
 def test_diff_with_a_tampered_count_does_not_match_its_snapshots(tmp_path):
     runner = CliRunner()
     for side in ("base", "head"):
-        _write(tmp_path / side, {"main.tf": _resource("aws_s3_bucket")})
+        _write(tmp_path / side, {"main.tf": _resource("aws_sqs_queue")})
         runner.invoke(
             app,
             ["scan", "--path", str(tmp_path / side), "--out", str(tmp_path / side[0])],
@@ -416,7 +416,7 @@ def test_kubernetes_and_terraform_coverage_are_merged_with_the_count(tmp_path):
     _write(
         tmp_path / "src",
         {
-            "main.tf": _resource("aws_s3_bucket"),
+            "main.tf": _resource("aws_sqs_queue"),
             "sa.yaml": """
             apiVersion: v1
             kind: ServiceAccount
@@ -502,7 +502,7 @@ def test_plan_reports_unevaluated_access_resources(tmp_path):
         [
             _planned("aws_cloudfront_distribution"),
             _planned("google_compute_firewall"),
-            _planned("aws_s3_bucket"),
+            _planned("aws_sqs_queue"),
             _planned("aws_caller_identity", mode="data"),
         ],
     )

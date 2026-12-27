@@ -53,6 +53,9 @@ rules may change before 1.0.
     `aws_opensearch_domain`, `aws_elasticsearch_domain`, typed as datastores,
     with the security groups they are in and whether they are reached from
     the internet
+  - `aws_s3_bucket` and `aws_dynamodb_table`, typed as datastores, with the
+    IAM policies whose statements allow reading or writing them (see
+    [Buckets and tables](#buckets-and-tables))
   - IAM policy documents written as JSON, `jsonencode`, or an
     `aws_iam_policy_document` data source, classified for broad grants and
     recorded statement by statement
@@ -533,7 +536,8 @@ IDs only.
 
 A destination is sensitive when its node type is `datastore`, in the head or
 in the base side of a node that the change modifies, when it is a security
-group that a datastore is in, or when its name
+group that a datastore is in or an IAM policy that allows reading or writing
+one, or when its name
 matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
 `mysql`, `mongo`, `mongodb`, `sql`, `s3`, `bucket`, `secret`, `secrets`, or
 `kms`.
@@ -632,11 +636,11 @@ These Terraform resource types are `datastore` nodes, in source mode and with
   or not a list of blocks is unknown exposure with a
   `terraform.plan_value_unavailable` or `terraform.plan_value_unmodeled` gap.
 
-Datastores that are reached through IAM alone, such as S3 buckets and
-DynamoDB tables, are not typed
-([#68](https://github.com/will-bates11/BoundaryDiff/issues/68)), and neither
-are the other AWS datastores listed in
-[#70](https://github.com/will-bates11/BoundaryDiff/issues/70).
+An S3 bucket and a DynamoDB table are datastores that no security group is
+around. IAM alone reaches them, and
+[Buckets and tables](#buckets-and-tables) describes how a policy is related
+to them. The other AWS datastores listed in
+[#70](https://github.com/will-bates11/BoundaryDiff/issues/70) are not typed.
 
 The image list cannot know every datastore, so a workload of any kind or a
 Service can declare what it is with an annotation in its own `metadata`:
@@ -683,6 +687,159 @@ calls to it are ordinary calls, so the retyping is the finding to gate.
 A rule `block_severity_at_or_above` with `severity: medium`, or
 `max_findings_at_or_above` with `severity: medium` and `count: 0`, blocks it;
 `examples/policy.yaml` blocks from high and lets it pass. Declaring a workload a datastore with `"true"` gains nothing.
+
+#### Buckets and tables
+
+`aws_s3_bucket` and `aws_dynamodb_table` are `datastore` nodes, in source
+mode and with `--terraform-plan`: `datastore:aws_s3_bucket:<label>` and
+`datastore:aws_dynamodb_table:<label>`. They are in no security group, so the
+scan reads what reaches them from IAM. A policy whose document has an `Allow`
+statement that names a bucket or a table is related to it, from the policy to
+the datastore:
+
+```hcl
+resource "aws_s3_bucket" "ledger" {
+  bucket = "ledger"
+}
+
+resource "aws_iam_role_policy" "read" {
+  name = "read"
+  role = aws_iam_role.app.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["s3:GetObject"]
+      Resource = "${aws_s3_bucket.ledger.arn}/*"
+    }]
+  })
+}
+```
+
+```text
+identity:iam_role:app -> boundary:iam_policy_inline:read   crosses_boundary  IAM inline role policy
+boundary:iam_policy_inline:read -> datastore:aws_s3_bucket:ledger   reads   IAM policy allows reading
+```
+
+The documents are those of `aws_iam_policy`, `aws_iam_role_policy`, and the
+`inline_policy` blocks of a role, written in any of the ways that the scan
+reads a document. The trust policy of a role says who may use the role and
+is not read for this.
+
+- **Reads and writes.** The relationship is `reads` with the reason
+  `IAM policy allows reading`, `writes` with `IAM policy allows writing`, or
+  one of each. The name of the action decides. An action of the service
+  whose name starts with `Get`, `List`, `Describe`, `BatchGet`, `Query`,
+  `Scan`, `ConditionCheck`, or `PartiQLSelect` reads. Every other action
+  writes, which includes deleting, tagging, and changing the configuration
+  or the policy of the datastore, so an action that the list does not know
+  is not shown as less than it is. A wildcard counts for everything it can
+  match: `s3:Get*` reads, `s3:Put*` writes, and `s3:*`, `*`, and `s3:*Object`
+  do both. Only actions of `s3` relate a policy to a bucket and only actions
+  of `dynamodb` to a table. A `NotAction` allows both, unless it lists the
+  whole service (`s3:*`) or `*`.
+- **A `Resource` that names one datastore.** A reference to the `arn` of a
+  declared bucket or table, with or without a path after it, as in
+  `"${aws_s3_bucket.ledger.arn}/*"` and
+  `"${aws_dynamodb_table.orders.arn}/index/*"`. A reference to its name
+  inside a written ARN, as in `"arn:aws:s3:::${aws_s3_bucket.ledger.id}/*"`.
+  A whole value that is a local for one of these. A literal ARN whose name
+  is the `bucket` argument of a declared bucket or the `name` argument of a
+  declared table. The partition, the region, and the account of an ARN are
+  not compared, and may be interpolated.
+- **A wildcard.** `"*"` relates the policy to every bucket and table of its
+  directory that the actions cover. A pattern such as `arn:aws:s3:::logs-*`
+  or `arn:aws:dynamodb:*:*:table/*` is matched against the name arguments
+  of the declared buckets or tables, with `*` and `?` as IAM reads them. A
+  wildcard relates nothing to a datastore that the scan does not declare,
+  because the scan has no node for it: the policy keeps its privilege flag,
+  such as `service_wildcard`, and that is what its findings show.
+- **A datastore outside the scan.** A literal ARN that names one bucket or
+  table that the directory does not declare, for example one of another
+  repository, gives a node by that name, `datastore:aws_s3_bucket:<name>` or
+  `datastore:aws_dynamodb_table:<name>`, without evidence. Every policy of
+  the scan that names it is related to the same node. A bucket or table
+  that the scan path itself declares has no directory in its ID either, so
+  it is that node when its label is its name, also for a statement of a
+  subdirectory. When the ID is that of a declared datastore that carries
+  another name, or a name that is not a literal, the grant is a coverage gap
+  in place of a relationship to the wrong node.
+- **`NotResource`.** The statement is related to every declared bucket or
+  table of the service that it does not leave out whole, which takes an
+  entry that covers the datastore and everything in it.
+- **What is not evaluated.** A relationship says what the document allows. A
+  `Deny` statement, a `Condition`, a permissions boundary, a service control
+  policy, and the resource policy of the bucket or table can take access
+  away, and none of them removes a relationship. A statement with a
+  `Condition` is related like one without.
+
+A `Resource` that the scan cannot match is the coverage gap
+`terraform.datastore_grant_unresolved`, recorded once for a policy and a
+cause, and only for a statement whose actions cover S3 or DynamoDB:
+
+- a variable, a module output, a data source, a function call, or an
+  interpolation in the place of the name, as in `var.bucket_arn` and
+  `"arn:aws:s3:::${var.env}-ledger"`;
+- a reference to a bucket or table that the directory does not declare;
+- a value with a wildcard that is not an ARN, such as `arn:aws:s3*`, which
+  IAM may or may not match against a bucket;
+- a wildcard in the place of the name, such as `arn:aws:s3:::logs-*`, while
+  the directory declares a bucket whose name is not a literal (a
+  `bucket_prefix`, a variable): the pattern may or may not name it. `"*"`
+  and `arn:aws:s3:::*` name it either way and are related;
+- wildcards that cost more to compare than the scan allows for one directory
+  or one plan, 20 million characters. A reference and a written name are
+  looked up and cost nothing, so only a generated or hostile input reaches
+  this. What was matched before the limit is related.
+
+A reference to the `arn` of a managed resource of another service, such as
+`aws_kms_key.ledger.arn`, is not a bucket or a table and is no gap. A
+reference to another resource of S3 or DynamoDB, such as
+`aws_s3_object.report.arn`, or to any other attribute, is a value that is
+not written out. A document that the scan cannot read at all is
+`terraform.iam_policy_unresolved` and is not reported a second time.
+
+In source mode a statement is matched against the buckets and tables of its
+own directory, like every other Terraform reference. With `--terraform-plan`
+it is matched against every bucket and table of the plan, by the planned
+`bucket` or `name`, and a name that is unknown until apply or sensitive is
+treated like one that the source does not write out. The node ID of a
+datastore in a module is its address, as for the other resources of a plan.
+A document that takes the ARN of a bucket or table that the same plan
+creates is unknown until apply. It is the gap
+`terraform.plan_value_unavailable`, and nothing is related until the bucket
+or table exists, or unless the document writes the ARN out
+([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)).
+
+A new relationship is scored like any other: 3 for `reads` or `writes`, and
+3 more because the destination is a datastore, a high finding (6). A policy
+with such a relationship is itself a sensitive destination, like a security
+group that a datastore is in: attaching it to a role scores 7 (high) where an
+attachment scores 4.
+
+A policy that is narrowed can gain a relationship. A document that allowed
+`s3:*` on `"*"` is related to no bucket when the directory declares none, and
+once it names `arn:aws:s3:::ledger/*` it is related to that bucket. The
+statements are compared as described under [Risk scoring](#risk-scoring),
+and when the change is known to add no grant, the new relationship scores 1
+and carries `access_not_widened` in place of its signals. This holds for a
+datastore that the base had or that is a node by name. A bucket or table
+that the change itself declares is new to the reach of the policy, and the
+relationship to it keeps its score, so editing a policy cannot lower the
+score of a datastore that the same change adds. A wildcard policy that the
+change does not touch gains a relationship to each bucket or table that the
+change declares, at the full score: the policy now reaches a new datastore.
+
+[examples/policies/no_new_datastore_grant.rego](examples/policies/no_new_datastore_grant.rego)
+is a Rego rule that refuses a policy that is newly allowed to write a
+datastore.
+
+Not related yet: the bucket policy, public access block, and ACL of a bucket
+([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)), AWS
+managed policies such as `AmazonS3FullAccess`
+([#80](https://github.com/will-bates11/BoundaryDiff/issues/80)), and a
+bucket or table that another directory declares or a data source looks up
+([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
 
 #### Name matching
 
@@ -1382,7 +1539,9 @@ Rego policies use OPA with Rego v1 syntax and must define `data.boundarydiff.den
 as a collection of strings. The input is the diff in the format that
 [docs/formats.md](docs/formats.md) describes, and
 [examples/policies/no_public_db.rego](examples/policies/no_public_db.rego)
-shows a rule on node types and exposure. Run trusted policy files only. The command exits nonzero
+shows a rule on node types and exposure, and
+[examples/policies/no_new_datastore_grant.rego](examples/policies/no_new_datastore_grant.rego)
+one on the findings of the diff. Run trusted policy files only. The command exits nonzero
 if OPA is unavailable, an evaluation fails, or a policy reports a violation.
 
 ## Scan coverage
@@ -2600,12 +2759,28 @@ Detection:
   Services in front of them. A datastore that an operator runs from a custom
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
-  [Datastores](#datastores). Datastores that are reached through IAM alone,
-  such as S3 buckets and DynamoDB tables, are not typed
-  ([#68](https://github.com/will-bates11/BoundaryDiff/issues/68)), and
-  neither are ElastiCache Serverless, DocumentDB Elastic, DAX, Redshift
-  Serverless, MSK, and OpenSearch Serverless
+  [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
+  ElastiCache Serverless, DocumentDB Elastic, DAX, Redshift Serverless, MSK,
+  and OpenSearch Serverless are not typed
   ([#70](https://github.com/will-bates11/BoundaryDiff/issues/70)).
+- A relationship from an IAM policy to a bucket or a table says what the
+  document allows. A `Deny`, a `Condition`, a permissions boundary, and a
+  service control policy are not evaluated and remove no relationship, and
+  whether an action reads or writes is decided by its name. See
+  [Buckets and tables](#buckets-and-tables).
+- The bucket policy, the public access block, and the ACL of an S3 bucket
+  are not evaluated. Each is a coverage gap, and a bucket that a change
+  makes public adds no relationship
+  ([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)).
+- An AWS managed policy, such as `AmazonS3FullAccess`, is related to no
+  bucket or table, because its document is not in the scan
+  ([#80](https://github.com/will-bates11/BoundaryDiff/issues/80)).
+- In source mode a grant is matched against the buckets and tables of the
+  directory of the policy. A wildcard does not reach a datastore that
+  another directory declares, a literal ARN of one gives a second node by
+  name unless the scan path itself declares it under that name, and a bucket
+  or table that a data source looks up is a coverage gap
+  ([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
 - An OpenSearch or Elasticsearch domain outside a VPC is reported as public
   whatever its access policy allows
   ([#69](https://github.com/will-bates11/BoundaryDiff/issues/69)).

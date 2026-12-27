@@ -18,6 +18,15 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.iam_datastores import (
+    GRANTED_TYPES,
+    UNRESOLVED,
+    Declarations,
+    Declared,
+    datastore_grants,
+    gap_messages,
+    grant_edges,
+)
 from boundarydiff.parsers.iam_policy import (
     data_policy_document,
     managed_policy_privileges,
@@ -470,13 +479,22 @@ def security_group_edges(
 
 
 def _parse_module(
-    parsed: list[tuple[str, dict]], scope: str
-) -> tuple[list[Node], list[Edge], list[CoverageGap], list[tuple[str, str, str]], int]:
+    parsed: list[tuple[str, dict]], scope: str, reserved: frozenset[str] = frozenset()
+) -> tuple[
+    list[Node],
+    list[Edge],
+    list[CoverageGap],
+    list[tuple[str, str, str]],
+    int,
+    list[Declared],
+]:
     """Read the files of one directory, the unit Terraform evaluates.
 
     References resolve within the directory only. Returns its nodes, edges,
-    coverage gaps, one (node ID, file, address) record per declaration, and
-    the number of resources whose type is not evaluated.
+    coverage gaps, one (node ID, file, address) record per declaration, the
+    number of resources whose type is not evaluated, and the buckets and
+    tables that it declares. reserved holds node IDs that a bucket or table
+    which a statement names without declaring it must not be given.
     """
     unmodeled = 0
     nodes_by_id: Dict[str, Node] = {}
@@ -501,6 +519,11 @@ def _parse_module(
     iam_inline_policies: List[Dict[str, Any]] = []
     iam_roles: List[Dict[str, Any]] = []
     iam_profile_role_lookup: Dict[str, Any] = {}
+    # The buckets and tables of the directory, which IAM alone reaches.
+    granted: List[Declared] = []
+    # Node ID of each policy whose document can name one -> the resource
+    # that declares it, as (file, resource name).
+    grant_documents: Dict[str, tuple[str, str]] = {}
 
     # Policy documents are collected first because a resource can reference
     # a data source that is declared in another file of the directory.
@@ -716,6 +739,29 @@ def _parse_module(
                                 }
                             )
 
+                        elif resource_type in GRANTED_TYPES:
+                            node_id = (
+                                f"datastore:{resource_type}:{qualified(resource_name)}"
+                            )
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.DATASTORE, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            name = follow(
+                                resource.get(GRANTED_TYPES[resource_type].name_argument)
+                            )
+                            written = (
+                                isinstance(name, str) and name and "${" not in name
+                            )
+                            granted.append(
+                                Declared(
+                                    node_id,
+                                    resource_type,
+                                    name if written else None,
+                                    resource_name,
+                                )
+                            )
+
                         elif resource_type == "aws_iam_role":
                             node_id = f"identity:iam_role:{qualified(resource_name)}"
                             _add_node(
@@ -755,6 +801,9 @@ def _parse_module(
                                 ),
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            grant_documents.setdefault(
+                                node_id, (str(file_path), resource_name)
+                            )
 
                         elif resource_type == "aws_iam_instance_profile":
                             node_id = f"identity:iam_profile:{qualified(resource_name)}"
@@ -1075,6 +1124,9 @@ def _parse_module(
     ) -> None:
         _add_node(nodes_by_id, policy_node_id, NodeType.BOUNDARY, policy_name, metadata)
         declarations.append((policy_node_id, source["file"], address))
+        grant_documents.setdefault(
+            policy_node_id, (source["file"], source["resource_name"])
+        )
         edges.append(
             Edge(
                 from_node=role_node_id,
@@ -1179,10 +1231,40 @@ def _parse_module(
                 "unmodeled_policies_sha256", unread_policies_hash(unread)
             )
 
+    # Process what the policy documents allow on buckets and tables. A trust
+    # policy says who may use a role and grants nothing on a datastore.
+    grantable = Declarations(granted, reserved)
+    for policy_node_id, (file_path, resource_name) in grant_documents.items():
+        found = datastore_grants(
+            nodes_by_id[policy_node_id].metadata.get("policy_statements"),
+            grantable,
+            follow,
+        )
+        for node_id, node in found.named.items():
+            nodes_by_id.setdefault(node_id, node)
+        edges.extend(
+            grant_edges(
+                policy_node_id,
+                [Evidence(file=file_path, resource_name=resource_name)],
+                found,
+            )
+        )
+        gaps.extend(
+            CoverageGap(UNRESOLVED, file_path, resource_name, message)
+            for message in gap_messages(found)
+        )
+
     deduped_edges = list(
         {(e.from_node, e.to_node, e.type, e.reason): e for e in edges}.values()
     )
-    return list(nodes_by_id.values()), deduped_edges, gaps, declarations, unmodeled
+    return (
+        list(nodes_by_id.values()),
+        deduped_edges,
+        gaps,
+        declarations,
+        unmodeled,
+        granted,
+    )
 
 
 def replacing_file(file_path: str, present: Any) -> str:
@@ -1280,10 +1362,18 @@ def parse_terraform_files(
     edges: Dict[tuple, Edge] = {}
     declared: Dict[str, list[tuple[str, str]]] = {}
     unmodeled = 0
+    # A bucket or table that the scan path itself declares has no directory
+    # in its ID, like one that a statement of another directory names. The
+    # two are one node, which is right when the declared one carries that
+    # name. One that is labeled with a name it does not carry must not stand
+    # for the bucket or table of that name, so its ID is kept from them.
+    reserved: set[str] = set()
     for scope in sorted(modules):
-        nodes, module_edges, module_gaps, declarations, count = _parse_module(
-            modules[scope], scope
+        nodes, module_edges, module_gaps, declarations, count, granted = _parse_module(
+            modules[scope], scope, frozenset(reserved)
         )
+        if not scope:
+            reserved.update(item.node_id for item in granted if item.name != item.label)
         unmodeled += count
         for node in nodes:
             existing = nodes_by_id.get(node.id)

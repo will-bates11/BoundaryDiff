@@ -178,8 +178,8 @@ def test_each_datastore_type_is_a_datastore_node(tmp_path, kind):
 @pytest.mark.parametrize(
     "kind",
     [
-        "aws_s3_bucket",
-        "aws_dynamodb_table",
+        "aws_sqs_queue",
+        "aws_efs_file_system",
         "aws_db_subnet_group",
     ],
 )

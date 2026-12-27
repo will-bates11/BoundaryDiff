@@ -187,6 +187,21 @@ def test_labeled_drift_cases(tmp_path, name, expected):
     if name == "datastore-rule":
         assert "[HIGH score=8] boundary:app" in report
         assert "sensitive\\_destination" in report
+    if name == "bucket-grant":
+        assert (
+            "[HIGH score=6] boundary:iam\\_policy:reports-&gt;"
+            "datastore:aws\\_s3\\_bucket:ledger:writes: IAM policy allows writing\n"
+            "  - Signals: edge\\_type=writes, sensitive\\_destination\n"
+        ) in report
+    if name == "bucket-named":
+        assert (
+            "[LOW score=1] boundary:iam\\_policy:reports-&gt;"
+            "datastore:aws\\_s3\\_bucket:example-ledger:reads: "
+            "IAM policy allows reading\n"
+            "  - Signals: edge\\_type=reads, access\\_not\\_widened\n"
+        ) in report
+        assert "[LOW score=1] datastore:aws\\_s3\\_bucket:example-ledger" in report
+        assert "Passed." in report
     if name == "datastore-retyped":
         assert "[MEDIUM score=4] workload:default:ledger" in report
         assert "datastore\\_retyped" in report

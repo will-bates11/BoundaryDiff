@@ -163,8 +163,8 @@ file is no change.
 | Value | Stands for |
 | --- | --- |
 | `calls` | Traffic that can reach the target: a Service exposure, an Ingress or Gateway API route, an environment variable that names a Service. |
-| `reads` | Reserved for read access to a datastore. No parser writes it yet. |
-| `writes` | Reserved for write access to a datastore. No parser writes it yet. |
+| `reads` | An IAM policy allows actions that read an S3 bucket or a DynamoDB table. |
+| `writes` | An IAM policy allows actions that change an S3 bucket or a DynamoDB table: any action that does not only read. |
 | `assumes_identity` | The source runs as the target identity: a workload and its ServiceAccount, a function and its IAM role. |
 | `crosses_boundary` | A grant or a network permission: a RoleBinding, an IAM policy attachment, a NetworkPolicy rule, a security group rule, a load balancer scheme. |
 
@@ -245,6 +245,8 @@ so read an ID from its prefix and do not split it on colons.
 | `boundary:<name>` | `boundary` | An `aws_security_group`. |
 | `endpoint:<type>:<name>` | `endpoint` | A load balancer, with its resource type, as in `endpoint:aws_lb:web`. |
 | `datastore:<type>:<name>` | `datastore` | A datastore resource, with its resource type, as in `datastore:aws_db_instance:ledger`. |
+| `datastore:aws_s3_bucket:<name>` | `datastore` | An `aws_s3_bucket` by its resource label, or a bucket that a policy statement names without the scan declaring it, by its bucket name and without evidence. |
+| `datastore:aws_dynamodb_table:<name>` | `datastore` | An `aws_dynamodb_table` by its resource label, or a table that a policy statement names without the scan declaring it, by its table name and without evidence. |
 
 The `<name>` of a Terraform resource is its label in the scan path itself and
 the directory in front of the label elsewhere, as in `boundary:envs/prod/web`.
@@ -328,6 +330,7 @@ Terraform input, `scan` for the two together.
 | `k8s.service_account_role_ambiguous` | Several declared IAM roles carry the name that an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
+| `terraform.datastore_grant_unresolved` | A `Resource` or `NotResource` of an IAM statement with S3 or DynamoDB actions cannot be matched against the buckets and tables of the scan: it is not written out, refers to one that is not declared, is a wildcard that is not an ARN, or is a wildcard beside a bucket or table whose name is not written out. Also recorded when the wildcards of a directory or a plan cost more to match than the scan allows, 20 million characters. |
 | `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, or the `vpc_options` block of a domain is generated. |
 | `terraform.datastore_security_group_default` | A datastore names no security group, so it is in the default security group of its VPC, whose rules are outside the scan. |
 | `terraform.datastore_security_group_unresolved` | A security group of a datastore is not declared in the scanned source, or is not in the plan. |
@@ -583,7 +586,7 @@ compares it with the score that was written.
 | `identity_assumption` | relationship | 2 | The type is `assumes_identity`. |
 | `privileged_identity` | relationship | 3 | The identity that is assumed holds a privilege flag. |
 | `identity_privilege` | relationship | 0 | Carries one privilege flag of that identity. |
-| `sensitive_destination` | relationship | 3 | The target is a datastore or the security group of one, or its name holds a marker of one. |
+| `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. |
 | `privilege` | both | 3 | Carries one privilege flag of the role, policy, or identity. The points are added once, however many flags there are. |
 | `aggregated_privilege` | both | 0 | A privilege flag of a ClusterRole comes from a role aggregated into it. |
 | `broad_subject` | relationship | 3 | A grant to every authenticated user, every ServiceAccount, or every unauthenticated caller. |
@@ -605,7 +608,7 @@ compares it with the score that was written.
 | `changed` | node | 0 | Carries one part of a modified node that differs: `type`, `name`, or a metadata key. |
 | `grants_added` | node | 0 | Carries the number of grants that a modified role or policy gains. |
 | `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |
-| `access_not_widened` | node | sets 1 | A modified role or policy whose change adds no grant. The score is 1 in place of the sum so far. |
+| `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
 | `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |
 | `excluded_inputs_added` | inputs | 0 | Carries the number of files under an excluded path of the head that the base does not list. |
@@ -652,6 +655,8 @@ a gap code. They say what the scan established. A name says what someone
 called a resource. [examples/policies/no_public_db.rego](../examples/policies/no_public_db.rego)
 shows both: one rule that matches on names, and one that matches on
 `added_nodes` types and `exposure.state`.
+[examples/policies/no_new_datastore_grant.rego](../examples/policies/no_new_datastore_grant.rego)
+matches on the findings in `risk.findings` and their signals.
 
 ```rego
 deny contains msg if {

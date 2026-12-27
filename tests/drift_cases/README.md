@@ -16,7 +16,8 @@ public ingress and any added medium-or-higher risk finding.
   `aggregate-to-admin` label. The rules shrink, but the label adds them to the
   built-in `admin` role, so the finding stays medium and blocks.
 - `iam-policy-narrowed` removes `s3:PutObject` from an IAM policy. No grant
-  is added, so the finding is low and the change passes.
+  is added, so the finding is low and the change passes. The relationship
+  that allowed writing the bucket is removed with the action.
 - `iam-policy-deny-removed` removes the same action and a `Deny` statement.
   Fewer actions are allowed, but what the `Deny` held back is allowed again,
   so the finding stays medium and blocks.
@@ -131,6 +132,13 @@ public ingress and any added medium-or-higher risk finding.
 - `workload-renamed` renames an isolated Deployment and drops the
   NetworkPolicy that selected it. No node keeps its ID, and the new workload
   is still reported as replacing an isolated one.
+- `bucket-grant` adds `s3:PutObject` to a policy that could only read a
+  bucket of the scan. The policy is newly related to the bucket as one that
+  writes it, a high finding, and the change blocks.
+- `bucket-named` replaces `s3:*` on every resource with `s3:GetObject` on
+  one bucket that the scan does not declare. The bucket is a new node and
+  the policy is newly related to it, but the base already allowed that
+  access, so the findings are low and the change passes.
 
 To add a case, record what changed and what should stay stable in the label.
 Keep evaluation local and use only synthetic or sanitized inputs.

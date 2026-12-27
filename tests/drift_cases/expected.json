@@ -39,7 +39,9 @@
     "added_nodes": ["boundary:iam_policy:uploads"],
     "removed_nodes": ["boundary:iam_policy:uploads"],
     "added_edges": [],
-    "removed_edges": [],
+    "removed_edges": [
+      ["boundary:iam_policy:uploads", "datastore:aws_s3_bucket:example-uploads", "writes"]
+    ],
     "coverage_codes": [],
     "exit": 0,
     "decision": "No policy violations"
@@ -48,7 +50,9 @@
     "added_nodes": ["boundary:iam_policy:uploads"],
     "removed_nodes": ["boundary:iam_policy:uploads"],
     "added_edges": [],
-    "removed_edges": [],
+    "removed_edges": [
+      ["boundary:iam_policy:uploads", "datastore:aws_s3_bucket:example-uploads", "writes"]
+    ],
     "coverage_codes": [],
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
@@ -433,5 +437,27 @@
     "coverage_codes": [],
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
+  },
+  "bucket-grant": {
+    "added_nodes": ["boundary:iam_policy:reports"],
+    "removed_nodes": ["boundary:iam_policy:reports"],
+    "added_edges": [
+      ["boundary:iam_policy:reports", "datastore:aws_s3_bucket:ledger", "writes"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule max_findings_at_or_above"
+  },
+  "bucket-named": {
+    "added_nodes": ["boundary:iam_policy:reports", "datastore:aws_s3_bucket:example-ledger"],
+    "removed_nodes": ["boundary:iam_policy:reports"],
+    "added_edges": [
+      ["boundary:iam_policy:reports", "datastore:aws_s3_bucket:example-ledger", "reads"]
+    ],
+    "removed_edges": [],
+    "coverage_codes": [],
+    "exit": 0,
+    "decision": "No policy violations"
   }
 }
