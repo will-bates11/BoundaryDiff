@@ -2204,6 +2204,11 @@ of them, and a reference is a template string, as in
 or in the body of a block is a comment and is ignored. Between the labels of
 a block it is a label like any other.
 
+A `.tf` or `.tofu` file can start with a UTF-8 byte order mark, which
+editors and shells on Windows often write. Terraform and OpenTofu skip one
+mark at the start of such a file, and so does a scan. They refuse a file in
+the JSON syntax that starts with one, and a scan stops at it and says so.
+
 A `.tf.json` or `.tofu.json` file that is not JSON stops the scan, as a `.tf`
 file that cannot be parsed does. A file that is JSON and not a configuration
 is not read and is a coverage gap, `terraform.file_format_unsupported`: its

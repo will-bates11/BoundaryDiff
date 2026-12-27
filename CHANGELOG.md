@@ -7,6 +7,16 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A `.tf` or `.tofu` file that starts with a UTF-8 byte order mark is read.
+  It stopped the scan with `cannot parse Terraform input`, while Terraform
+  and OpenTofu skip one mark at the start of such a file. Windows PowerShell
+  writes the mark with `Out-File -Encoding utf8` and with `>`.
+- A `.tf.json` or `.tofu.json` file that starts with a byte order mark still
+  stops the scan, as Terraform and OpenTofu refuse it, and the error now says
+  why: `main.tf.json: starts with a byte order mark, which Terraform and OpenTofu refuse in the JSON syntax`.
+
 ## 0.41.2 - 2026-12-26
 
 ### Changed

@@ -373,6 +373,137 @@ def test_file_that_is_not_text_stops_the_scan(tmp_path, name):
         scan(tmp_path, {name: b"\xff\xfe not utf-8"})
 
 
+# A byte order mark.
+#
+# Terraform and OpenTofu read a .tf or .tofu file with the scanner of HCL,
+# which skips one UTF-8 byte order mark at the start of the file
+# (hclsyntax.scanTokens calls stripUTF8BOM, in HCL 2.25.0 and in the fork
+# that OpenTofu builds with). Their reader of the JSON syntax has no such
+# step: the first byte of the mark starts no JSON value, and the file is
+# refused. A scan reads what the tools read and refuses what they refuse.
+
+MARK = b"\xef\xbb\xbf"
+REFUSED_MARK = "starts with a byte order mark, which Terraform and OpenTofu"
+
+
+def evidence(graph):
+    return sorted(
+        (
+            node.id,
+            [
+                (item.file, item.line_range, item.resource_name)
+                for item in node.evidence
+            ],
+        )
+        for node in graph.nodes
+    )
+
+
+@pytest.mark.parametrize("name", ["main.tf", "main.tofu"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_file_with_a_byte_order_mark_reads_like_the_file_without(
+    tmp_path, name, newline
+):
+    source = OPEN_GROUP.replace("\n", newline).encode("utf-8")
+    plain = scan(tmp_path / "plain", {name: source})
+    marked = scan(tmp_path / "marked", {name: MARK + source})
+    assert edges(marked) == [("endpoint:public", "boundary:web")]
+    assert shape(marked) == shape(plain)
+    assert evidence(marked) == evidence(plain)
+    assert list(marked.coverage.inputs) == [name]
+    assert marked.coverage.gaps == plain.coverage.gaps
+
+
+@pytest.mark.parametrize("name", ["main.tf", "main.tofu"])
+def test_parse_error_after_a_byte_order_mark_names_the_same_line(tmp_path, name):
+    # The mark is no line of the file, so each line keeps its number.
+    broken = (OPEN_GROUP + "\nresource {\n").encode("utf-8")
+    errors = []
+    for source in (broken, MARK + broken):
+        with pytest.raises(ValueError, match="cannot parse Terraform input") as error:
+            scan(tmp_path, {name: source})
+        errors.append(str(error.value))
+    assert errors[0] == errors[1]
+    assert errors[0].startswith(f"{name}:")
+    assert errors[0] != f"{name}:1: cannot parse Terraform input"
+
+
+@pytest.mark.parametrize("name", ["main.tf", "main.tofu"])
+def test_file_that_is_only_a_byte_order_mark_is_an_empty_file(tmp_path, name):
+    graph = scan(tmp_path, {name: MARK, "other.tf": OPEN_GROUP})
+    assert edges(graph) == [("endpoint:public", "boundary:web")]
+    assert sorted(graph.coverage.inputs) == sorted([name, "other.tf"])
+
+
+@pytest.mark.parametrize("name", ["main.tf", "main.tofu"])
+def test_second_byte_order_mark_is_not_skipped(tmp_path, name):
+    with pytest.raises(ValueError, match="cannot parse Terraform input") as error:
+        scan(tmp_path, {name: MARK + MARK + OPEN_GROUP.encode("utf-8")})
+    assert str(error.value).startswith(name)
+
+
+@pytest.mark.parametrize("name", ["main.tf", "main.tofu"])
+def test_byte_order_mark_after_the_start_is_not_skipped(tmp_path, name):
+    with pytest.raises(ValueError, match="cannot parse Terraform input"):
+        scan(tmp_path, {name: b"\n" + MARK + OPEN_GROUP.encode("utf-8")})
+    with pytest.raises(ValueError, match="cannot parse Terraform input"):
+        scan(tmp_path, {name: OPEN_GROUP.encode("utf-8") + MARK})
+
+
+@pytest.mark.parametrize("name", ["main.tf.json", "main.tofu.json"])
+@pytest.mark.parametrize(
+    "text",
+    [json.dumps(OPEN_GROUP_JSON), "{}", "", " \n", "{", "resource {}"],
+    ids=["configuration", "object", "empty", "blank", "open", "hcl"],
+)
+def test_json_file_with_a_byte_order_mark_stops_the_scan(tmp_path, name, text):
+    files = {name: MARK + text.encode("utf-8"), "other.tf": OPEN_GROUP}
+    with pytest.raises(ValueError) as error:
+        scan(tmp_path, files)
+    assert str(error.value) == f"{name}: {REFUSED_MARK} refuse in the JSON syntax"
+
+
+@pytest.mark.parametrize("name", ["main.tf.json", "main.tofu.json"])
+def test_json_file_with_a_mark_after_its_start_is_not_json(tmp_path, name):
+    # Only a file that starts with the mark is told apart. Anywhere else the
+    # mark is one more character that JSON does not allow.
+    for text in (b" " + MARK + b"{}", b"{}" + MARK, b"{" + MARK + b"}"):
+        with pytest.raises(ValueError, match="cannot parse Terraform input"):
+            scan(tmp_path, {name: text})
+
+
+def test_json_file_in_a_directory_names_its_path_in_the_error(tmp_path):
+    files = {"stacks/web/main.tf.json": MARK + b"{}"}
+    with pytest.raises(ValueError, match=r"^stacks/web/main\.tf\.json: starts with"):
+        scan(tmp_path, files)
+
+
+def test_scan_command_reads_a_file_with_a_byte_order_mark(tmp_path):
+    source = write(tmp_path / "stack", {"main.tf": MARK + OPEN_GROUP.encode("utf-8")})
+    out = tmp_path / "out"
+    result = CliRunner().invoke(app, ["scan", "--path", str(source), "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "complete (1 inputs, 0 gaps)" in result.output
+    graph = json.loads((out / "boundaries.json").read_text(encoding="utf-8"))
+    assert [node["id"] for node in graph["nodes"] if node["type"] == "boundary"] == [
+        "boundary:web"
+    ]
+    assert "\ufeff" not in json.dumps(graph, ensure_ascii=False)
+
+
+def test_scan_command_names_the_byte_order_mark_of_a_json_file(tmp_path):
+    document = MARK + json.dumps(OPEN_GROUP_JSON).encode("utf-8")
+    source = write(tmp_path / "stack", {"main.tf.json": document})
+    out = tmp_path / "out"
+    result = CliRunner().invoke(app, ["scan", "--path", str(source), "--out", str(out)])
+    assert result.exit_code == 1
+    assert (
+        "Error scanning source: main.tf.json: starts with a byte order mark"
+        in result.output
+    )
+    assert not (out / "boundaries.json").exists()
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -611,3 +742,5 @@ def test_documentation_names_the_formats_and_the_gaps():
     for code in (SHADOWED, UNSUPPORTED):
         assert f"`{code}`" in readme
         assert f"| `{code}` |" in reference
+    assert "byte order mark" in readme
+    assert "issues/66" not in readme

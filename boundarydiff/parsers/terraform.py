@@ -1199,10 +1199,29 @@ def replacing_file(file_path: str, present: Any) -> str:
     return ""
 
 
+# A UTF-8 byte order mark, as the text of a file holds it once decoded.
+BYTE_ORDER_MARK = "\ufeff"
+
+
 def _configuration(file_path: str, source: str) -> dict:
-    """The blocks of one configuration file, whatever its syntax."""
+    """The blocks of one configuration file, whatever its syntax.
+
+    Terraform and OpenTofu skip one byte order mark at the start of a file in
+    their own language, and refuse a file in the JSON syntax that starts with
+    one. A scan does the same, so that it reads what the tools apply and does
+    not read a file that they reject.
+    """
+    json_syntax = file_path.endswith(JSON_ENDINGS)
+    if source.startswith(BYTE_ORDER_MARK):
+        if json_syntax:
+            raise ValueError(
+                f"{file_path}: starts with a byte order mark, which Terraform "
+                "and OpenTofu refuse in the JSON syntax"
+            )
+        # The mark is no line of the file, so the line numbers stay right.
+        source = source[len(BYTE_ORDER_MARK) :]
     try:
-        if file_path.endswith(JSON_ENDINGS):
+        if json_syntax:
             return load_configuration(source)
         return hcl2.loads(source, serialization_options=HCL_OPTIONS)
     except NotConfiguration:
