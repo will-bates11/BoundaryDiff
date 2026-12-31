@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-30
+
 ### Added
 
 - The policy and the ACL of an S3 bucket, its public access block, and that of
