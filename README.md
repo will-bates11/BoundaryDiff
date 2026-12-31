@@ -1285,9 +1285,11 @@ A commit is also rejected, with `Git snapshot contains an unsupported path`,
 when a file in it has a path that Windows cannot hold because of a name: a
 directory or file name that Windows reserves for a device, with any extension
 and in any case (`NUL`, `aux.yaml`, `com1.tf`), a name that ends with a dot or
-a space, or a name with a colon or a backslash. The commit is rejected on
-every system, so that it gives one result wherever it is scanned. A file
-under an [excluded](#excluding-paths) path is not checked.
+a space, or a name with one of the characters `" * : < > ? \ |` or a control
+character below a space, such as the `Icon` file of macOS, whose name ends
+with a carriage return. The commit is rejected on every system, so that it
+gives one result wherever it is scanned. A file under an
+[excluded](#excluding-paths) path is not checked.
 
 ### Excluding paths
 

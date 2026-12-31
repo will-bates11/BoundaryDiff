@@ -231,6 +231,15 @@ OTHER_REFUSED = [
 ]
 
 
+# The characters that Windows keeps for itself, and control characters.
+REFUSED_CHARACTERS = [
+    *("what?.yaml", "a*b.yaml", "a<b.yaml", "a>b.yaml", "a|b.yaml", 'a"b.yaml'),
+    *("a\x01b.yaml", "a\tb.yaml", "a\nb.yaml", "a\x1fb.yaml", "Icon\r"),
+    *("k8s?/svc.yaml", "k8s\t/svc.yaml"),
+]
+OTHER_REFUSED += REFUSED_CHARACTERS
+
+
 @pytest.mark.parametrize("name", OTHER_REFUSED)
 def test_commit_with_a_name_that_windows_cannot_hold_is_refused(repo, tmp_path, name):
     _commit_entry(repo, name)
@@ -240,7 +249,18 @@ def test_commit_with_a_name_that_windows_cannot_hold_is_refused(repo, tmp_path, 
     assert not (tmp_path / "scan" / "boundaries.json").exists()
 
 
-@pytest.mark.parametrize("name", ["vendor/aux.yaml", "vendor/NUL/svc.yaml"])
+@pytest.mark.parametrize(
+    "name", ["a b.yaml", "a\x7fb.yaml", "a\u00a0b.yaml", "\u00fc'%&!#$;.yaml"]
+)
+def test_commit_with_another_unusual_character_is_scanned(repo, tmp_path, name):
+    _commit_entry(repo, name)
+    result = _scan_ref(repo, tmp_path / "scan")
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "name", ["vendor/aux.yaml", "vendor/NUL/svc.yaml", "vendor/what?.yaml"]
+)
 def test_reserved_name_under_an_excluded_path_is_not_checked(repo, tmp_path, name):
     # An excluded entry is not written, so its name cannot matter.
     _commit_entry(repo, "svc.yaml")

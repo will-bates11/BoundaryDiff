@@ -291,6 +291,12 @@ WINDOWS_DEVICE_NAMES = frozenset(
 )
 
 
+# What a name on Windows cannot hold, besides the control characters below a
+# space. A commit with such a path is refused on every system, so that it
+# gives one result wherever it is scanned.
+REFUSED_CHARACTERS = frozenset('"*:<>?|\\')
+
+
 def _reserved_on_windows(part: str) -> bool:
     """Whether Windows reads one part of a path as a device: its text up to
     the first dot, without the spaces at its end, in any case."""
@@ -358,8 +364,7 @@ def _snapshot_entries(
         if any(
             not part
             or part.endswith((".", " "))
-            or ":" in part
-            or "\\" in part
+            or any(char in REFUSED_CHARACTERS or char < " " for char in part)
             or _reserved_on_windows(part)
             for part in name.split("/")
         ):

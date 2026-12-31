@@ -31,6 +31,11 @@ and such changes are called out below.
 
 ### Changed
 
+- `scan --ref` and `pr-diff` refuse a commit with a path that holds one of the
+  characters `" * < > ? |` or a control character, on every system, with
+  `Git snapshot contains an unsupported path`. Such a commit was scanned on
+  Linux and macOS and failed on Windows with an error of the system. Take the
+  file out with `--exclude` to scan the rest.
 - The first diff across this upgrade reports each isolated workload, and each
   workload that a cluster-wide `Deny` covers in part, as a modified node with a
   score of 1. Regenerate both sides with one version.
