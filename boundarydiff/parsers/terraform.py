@@ -19,6 +19,11 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.cloud_identity import (
+    ADDON,
+    ADDON_BLOCK,
+    ADDON_PREFIX,
+    ADDON_REASON,
+    ADDON_ROLE,
     ASSOCIATION,
     ASSOCIATION_REASON,
     ASSOCIATION_UNRESOLVED,
@@ -1126,6 +1131,51 @@ def _parse_module(
                                 }
                                 for argument in ("role_arn", "target_role_arn")
                             )
+
+                        elif resource_type == ADDON:
+                            given = [(ADDON_REASON, resource.get(ADDON_ROLE))] + [
+                                (ASSOCIATION_REASON, block.get("role_arn"))
+                                for block in _as_list(resource.get(ADDON_BLOCK))
+                                if isinstance(block, dict)
+                            ]
+                            given = [(reason, ref) for reason, ref in given if ref]
+                            generated = any(
+                                isinstance(entry, dict) and ADDON_BLOCK in entry
+                                for entry in _as_list(resource.get("dynamic"))
+                            )
+                            if generated:
+                                gaps.append(
+                                    CoverageGap(
+                                        "terraform.workload_role_unresolved",
+                                        str(file_path),
+                                        resource_name,
+                                        "Pod identity associations of the add-on "
+                                        "are generated and cannot be read from "
+                                        "source",
+                                    )
+                                )
+                            if given or generated:
+                                node_id = f"{ADDON_PREFIX}{qualified(resource_name)}"
+                                _add_node(
+                                    nodes_by_id,
+                                    node_id,
+                                    NodeType.WORKLOAD,
+                                    resource_name,
+                                )
+                                resource_map[f"{resource_type}.{resource_name}"] = (
+                                    node_id
+                                )
+                                workload_role_refs.extend(
+                                    {
+                                        "workload_node_id": node_id,
+                                        "kind": "role",
+                                        "ref": ref,
+                                        "file": str(file_path),
+                                        "resource_name": resource_name,
+                                        "reason": reason,
+                                    }
+                                    for reason, ref in given
+                                )
 
                         elif resource_type == "aws_lambda_function":
                             node_id = f"workload:lambda:{qualified(resource_name)}"

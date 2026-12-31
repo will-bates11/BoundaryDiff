@@ -1,0 +1,843 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.17.3",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_eks_addon.dynamic",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "dynamic",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "addon_name": "agent",
+            "cluster_name": "shop",
+            "pod_identity_association": [
+              {
+                "service_account": "a"
+              }
+            ],
+            "preserve": null,
+            "region": "us-east-1",
+            "resolve_conflicts_on_create": null,
+            "resolve_conflicts_on_update": null,
+            "service_account_role_arn": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "namespace_config": [],
+            "pod_identity_association": [
+              {}
+            ],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "addon_name": null,
+            "cluster_name": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_eks_addon.none",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "none",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "addon_name": "kube-proxy",
+            "cluster_name": "shop",
+            "pod_identity_association": [],
+            "preserve": null,
+            "region": "us-east-1",
+            "resolve_conflicts_on_create": null,
+            "resolve_conflicts_on_update": null,
+            "service_account_role_arn": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "namespace_config": [],
+            "pod_identity_association": [],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "addon_name": null,
+            "cluster_name": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_eks_addon.oidc",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "oidc",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "addon_name": "vpc-cni",
+            "cluster_name": "shop",
+            "pod_identity_association": [],
+            "preserve": null,
+            "region": "us-east-1",
+            "resolve_conflicts_on_create": null,
+            "resolve_conflicts_on_update": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "namespace_config": [],
+            "pod_identity_association": [],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "addon_name": null,
+            "cluster_name": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_eks_addon.pods",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "pods",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "addon_name": "aws-ebs-csi-driver",
+            "cluster_name": "shop",
+            "pod_identity_association": [
+              {
+                "service_account": "ebs-csi-controller-sa"
+              }
+            ],
+            "preserve": null,
+            "region": "us-east-1",
+            "resolve_conflicts_on_create": null,
+            "resolve_conflicts_on_update": null,
+            "service_account_role_arn": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "namespace_config": [],
+            "pod_identity_association": [
+              {}
+            ],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "addon_name": null,
+            "cluster_name": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_eks_addon.two",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "two",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "addon_name": "adot",
+            "cluster_name": "shop",
+            "pod_identity_association": [
+              {
+                "role_arn": "arn:aws:iam::123456789012:role/shared",
+                "service_account": "beta"
+              },
+              {
+                "service_account": "alpha"
+              },
+              {
+                "service_account": "zeta"
+              }
+            ],
+            "preserve": null,
+            "region": "us-east-1",
+            "resolve_conflicts_on_create": null,
+            "resolve_conflicts_on_update": null,
+            "service_account_role_arn": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "namespace_config": [],
+            "pod_identity_association": [
+              {},
+              {},
+              {}
+            ],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "addon_name": null,
+            "cluster_name": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_iam_role.cni",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "cni",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "assume_role_policy": "{\"Statement\":[{\"Action\":[\"sts:AssumeRole\",\"sts:TagSession\"],\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"pods.eks.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+            "description": null,
+            "force_detach_policies": false,
+            "max_session_duration": 3600,
+            "name": "cni",
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": null
+          },
+          "sensitive_values": {
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        },
+        {
+          "address": "aws_iam_role.csi",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "csi",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "assume_role_policy": "{\"Statement\":[{\"Action\":[\"sts:AssumeRole\",\"sts:TagSession\"],\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"pods.eks.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+            "description": null,
+            "force_detach_policies": false,
+            "max_session_duration": 3600,
+            "name": "csi",
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": null
+          },
+          "sensitive_values": {
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_eks_addon.dynamic",
+      "mode": "managed",
+      "type": "aws_eks_addon",
+      "name": "dynamic",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "addon_name": "agent",
+          "cluster_name": "shop",
+          "pod_identity_association": [
+            {
+              "service_account": "a"
+            }
+          ],
+          "preserve": null,
+          "region": "us-east-1",
+          "resolve_conflicts_on_create": null,
+          "resolve_conflicts_on_update": null,
+          "service_account_role_arn": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "addon_version": true,
+          "arn": true,
+          "configuration_values": true,
+          "created_at": true,
+          "id": true,
+          "modified_at": true,
+          "namespace_config": true,
+          "pod_identity_association": [
+            {
+              "role_arn": true
+            }
+          ],
+          "tags_all": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "namespace_config": [],
+          "pod_identity_association": [
+            {}
+          ],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "addon_name": null,
+          "cluster_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_eks_addon.none",
+      "mode": "managed",
+      "type": "aws_eks_addon",
+      "name": "none",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "addon_name": "kube-proxy",
+          "cluster_name": "shop",
+          "pod_identity_association": [],
+          "preserve": null,
+          "region": "us-east-1",
+          "resolve_conflicts_on_create": null,
+          "resolve_conflicts_on_update": null,
+          "service_account_role_arn": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "addon_version": true,
+          "arn": true,
+          "configuration_values": true,
+          "created_at": true,
+          "id": true,
+          "modified_at": true,
+          "namespace_config": true,
+          "pod_identity_association": [],
+          "tags_all": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "namespace_config": [],
+          "pod_identity_association": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "addon_name": null,
+          "cluster_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_eks_addon.oidc",
+      "mode": "managed",
+      "type": "aws_eks_addon",
+      "name": "oidc",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "addon_name": "vpc-cni",
+          "cluster_name": "shop",
+          "pod_identity_association": [],
+          "preserve": null,
+          "region": "us-east-1",
+          "resolve_conflicts_on_create": null,
+          "resolve_conflicts_on_update": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "addon_version": true,
+          "arn": true,
+          "configuration_values": true,
+          "created_at": true,
+          "id": true,
+          "modified_at": true,
+          "namespace_config": true,
+          "pod_identity_association": [],
+          "service_account_role_arn": true,
+          "tags_all": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "namespace_config": [],
+          "pod_identity_association": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "addon_name": null,
+          "cluster_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_eks_addon.pods",
+      "mode": "managed",
+      "type": "aws_eks_addon",
+      "name": "pods",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "addon_name": "aws-ebs-csi-driver",
+          "cluster_name": "shop",
+          "pod_identity_association": [
+            {
+              "service_account": "ebs-csi-controller-sa"
+            }
+          ],
+          "preserve": null,
+          "region": "us-east-1",
+          "resolve_conflicts_on_create": null,
+          "resolve_conflicts_on_update": null,
+          "service_account_role_arn": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "addon_version": true,
+          "arn": true,
+          "configuration_values": true,
+          "created_at": true,
+          "id": true,
+          "modified_at": true,
+          "namespace_config": true,
+          "pod_identity_association": [
+            {
+              "role_arn": true
+            }
+          ],
+          "tags_all": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "namespace_config": [],
+          "pod_identity_association": [
+            {}
+          ],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "addon_name": null,
+          "cluster_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_eks_addon.two",
+      "mode": "managed",
+      "type": "aws_eks_addon",
+      "name": "two",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "addon_name": "adot",
+          "cluster_name": "shop",
+          "pod_identity_association": [
+            {
+              "role_arn": "arn:aws:iam::123456789012:role/shared",
+              "service_account": "beta"
+            },
+            {
+              "service_account": "alpha"
+            },
+            {
+              "service_account": "zeta"
+            }
+          ],
+          "preserve": null,
+          "region": "us-east-1",
+          "resolve_conflicts_on_create": null,
+          "resolve_conflicts_on_update": null,
+          "service_account_role_arn": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "addon_version": true,
+          "arn": true,
+          "configuration_values": true,
+          "created_at": true,
+          "id": true,
+          "modified_at": true,
+          "namespace_config": true,
+          "pod_identity_association": [
+            {},
+            {
+              "role_arn": true
+            },
+            {
+              "role_arn": true
+            }
+          ],
+          "tags_all": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "namespace_config": [],
+          "pod_identity_association": [
+            {},
+            {},
+            {}
+          ],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "addon_name": null,
+          "cluster_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.cni",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "cni",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "assume_role_policy": "{\"Statement\":[{\"Action\":[\"sts:AssumeRole\",\"sts:TagSession\"],\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"pods.eks.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "cni",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "inline_policy": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags_all": true,
+          "unique_id": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.csi",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "csi",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "assume_role_policy": "{\"Statement\":[{\"Action\":[\"sts:AssumeRole\",\"sts:TagSession\"],\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"pods.eks.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "csi",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "inline_policy": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags_all": true,
+          "unique_id": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.terraform.io/hashicorp/aws",
+        "expressions": {
+          "access_key": {
+            "constant_value": "test"
+          },
+          "region": {
+            "constant_value": "us-east-1"
+          },
+          "secret_key": {
+            "constant_value": "test"
+          },
+          "skip_credentials_validation": {
+            "constant_value": true
+          },
+          "skip_metadata_api_check": {
+            "constant_value": true
+          },
+          "skip_region_validation": {
+            "constant_value": true
+          },
+          "skip_requesting_account_id": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_eks_addon.dynamic",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "dynamic",
+          "provider_config_key": "aws",
+          "expressions": {
+            "addon_name": {
+              "constant_value": "agent"
+            },
+            "cluster_name": {
+              "constant_value": "shop"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_eks_addon.none",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "none",
+          "provider_config_key": "aws",
+          "expressions": {
+            "addon_name": {
+              "constant_value": "kube-proxy"
+            },
+            "cluster_name": {
+              "constant_value": "shop"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_eks_addon.oidc",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "oidc",
+          "provider_config_key": "aws",
+          "expressions": {
+            "addon_name": {
+              "constant_value": "vpc-cni"
+            },
+            "cluster_name": {
+              "constant_value": "shop"
+            },
+            "service_account_role_arn": {
+              "references": [
+                "aws_iam_role.cni.arn",
+                "aws_iam_role.cni"
+              ]
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_eks_addon.pods",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "pods",
+          "provider_config_key": "aws",
+          "expressions": {
+            "addon_name": {
+              "constant_value": "aws-ebs-csi-driver"
+            },
+            "cluster_name": {
+              "constant_value": "shop"
+            },
+            "pod_identity_association": [
+              {
+                "role_arn": {
+                  "references": [
+                    "aws_iam_role.csi.arn",
+                    "aws_iam_role.csi"
+                  ]
+                },
+                "service_account": {
+                  "constant_value": "ebs-csi-controller-sa"
+                }
+              }
+            ]
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_eks_addon.two",
+          "mode": "managed",
+          "type": "aws_eks_addon",
+          "name": "two",
+          "provider_config_key": "aws",
+          "expressions": {
+            "addon_name": {
+              "constant_value": "adot"
+            },
+            "cluster_name": {
+              "constant_value": "shop"
+            },
+            "pod_identity_association": [
+              {
+                "role_arn": {
+                  "references": [
+                    "aws_iam_role.csi.arn",
+                    "aws_iam_role.csi"
+                  ]
+                },
+                "service_account": {
+                  "constant_value": "zeta"
+                }
+              },
+              {
+                "role_arn": {
+                  "references": [
+                    "aws_iam_role.cni.arn",
+                    "aws_iam_role.cni"
+                  ]
+                },
+                "service_account": {
+                  "constant_value": "alpha"
+                }
+              },
+              {
+                "role_arn": {
+                  "constant_value": "arn:aws:iam::123456789012:role/shared"
+                },
+                "service_account": {
+                  "constant_value": "beta"
+                }
+              }
+            ]
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_role.cni",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "cni",
+          "provider_config_key": "aws",
+          "expressions": {
+            "assume_role_policy": {
+              "references": [
+                "local.trust"
+              ]
+            },
+            "name": {
+              "constant_value": "cni"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_role.csi",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "csi",
+          "provider_config_key": "aws",
+          "expressions": {
+            "assume_role_policy": {
+              "references": [
+                "local.trust"
+              ]
+            },
+            "name": {
+              "constant_value": "csi"
+            }
+          },
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "relevant_attributes": [
+    {
+      "resource": "aws_iam_role.cni",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "aws_iam_role.csi",
+      "attribute": [
+        "arn"
+      ]
+    }
+  ],
+  "timestamp": "2026-12-31T17:14:20Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

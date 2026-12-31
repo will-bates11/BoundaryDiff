@@ -21,6 +21,7 @@ SOURCE_TYPES = frozenset(
         *POLICY_TYPES,
         "aws_alb",
         "aws_ecs_task_definition",
+        "aws_eks_addon",
         "aws_eks_pod_identity_association",
         "aws_iam_instance_profile",
         "aws_iam_policy",

@@ -46,7 +46,8 @@ rules may change before 1.0.
     arguments of `aws_iam_role`
   - `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
-  - `aws_eks_pod_identity_association`, which gives a ServiceAccount a role
+  - `aws_eks_pod_identity_association`, which gives a ServiceAccount a role,
+    and the roles that an `aws_eks_addon` gives its service accounts
   - `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
     `aws_redshift_cluster`, `aws_elasticache_cluster`,
     `aws_elasticache_replication_group`, `aws_docdb_cluster`,
@@ -1525,9 +1526,9 @@ made with `-var stage=prod`, its recorded `Resource` is
 A plan scan evaluates the IAM resource types of a source scan:
 `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
 `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`, and the roles
-of `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`, and
-`aws_eks_pod_identity_association`. It makes the same relationships, with the same reasons, statements, and
-privilege flags. Terraform has resolved every reference in a plan, so a role
+of `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`,
+`aws_eks_addon`, and `aws_eks_pod_identity_association`. It makes the same
+relationships, with the same reasons, statements, and privilege flags. Terraform has resolved every reference in a plan, so a role
 that reaches a function through a variable or the output of a module is a
 plain name or ARN there, and resolves. While the role does not exist yet, it
 is found
@@ -2292,6 +2293,21 @@ of a CronJob, or the Pod itself.
     `terraform.service_account_ambiguous` is recorded.
   - Whether the role trusts EKS Pod Identity is not checked, and a session
     `policy` of the association is not evaluated.
+- **EKS add-ons.** An `aws_eks_addon` that has a role is the workload
+  `workload:eks_addon:<name>`, with an `assumes_identity` relationship to
+  each role that it gives its service accounts:
+  - `service_account_role_arn` has the reason `EKS add-on assumes IAM role`,
+    and each `pod_identity_association` block the reason `EKS Pod Identity
+    association`. An add-on with both is related to both, because which of
+    them counts depends on whether the Pod Identity agent runs.
+  - The add-on stands for its service accounts, because the namespace that it
+    creates them in is not in Terraform for most add-ons. It is not matched
+    with a ServiceAccount or a workload of the same name in the manifests.
+  - A role that is not resolved is `terraform.workload_role_unresolved`, and
+    so are blocks that a `dynamic` block writes in a source scan. In a plan
+    the blocks are told apart by `service_account`.
+  - An add-on without a role adds nothing. Its pods use the role of the node,
+    which is not read.
 - **Calls.** An `env` value that names a Service is a call to it, in
   `containers`, `initContainers`, and `ephemeralContainers`.
 - **Host network.** Pods with `hostNetwork` share the network of their node.
@@ -3421,8 +3437,9 @@ Detection:
   a relationship can be reported and not work. For an IAM role the OIDC
   provider is not compared with the cluster, so a role that trusts the same
   service account of another cluster is related too.
-- The role that an `aws_eks_addon` gives its service account is not read
-  ([#90](https://github.com/will-bates11/BoundaryDiff/issues/90)).
+- The service accounts of an `aws_eks_addon` are not matched with those of the
+  manifests. The add-on itself is related to its roles (see
+  [Kubernetes workloads](#kubernetes-workloads)).
 - The exposure of a Gateway API route is established only for GKE classes,
   Azure Application Gateway for Containers classes, the AWS Load Balancer
   Controller, and a Gateway of Istio, Envoy Gateway, Cilium, or NGINX

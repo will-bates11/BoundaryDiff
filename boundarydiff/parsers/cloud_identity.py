@@ -39,6 +39,13 @@ ASSOCIATION_AMBIGUOUS = "terraform.service_account_ambiguous"
 ROLE_ANNOTATION = "eks.amazonaws.com/role-arn"
 ASSOCIATION = "aws_eks_pod_identity_association"
 ASSOCIATION_REASON = "EKS Pod Identity association"
+# An add-on creates its service accounts itself. The namespace is that of the
+# add-on, which Terraform need not name, so the add-on stands for them.
+ADDON = "aws_eks_addon"
+ADDON_PREFIX = "workload:eks_addon:"
+ADDON_ROLE = "service_account_role_arn"
+ADDON_REASON = "EKS add-on assumes IAM role"
+ADDON_BLOCK = "pod_identity_association"
 # What a cluster accepts as the name of a namespace and of a service account.
 LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
 NAMESPACE = re.compile(LABEL)

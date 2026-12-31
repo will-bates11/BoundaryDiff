@@ -9,6 +9,12 @@ and such changes are called out below.
 
 ### Added
 
+- `aws_eks_addon` is evaluated in a source scan and with `--terraform-plan`:
+  an add-on that has a `service_account_role_arn` or a
+  `pod_identity_association` block is the workload `workload:eks_addon:<name>`
+  and is related to each role. It was counted. The first diff across this
+  upgrade reports these add-ons and their relationships as new. See
+  [Kubernetes workloads](README.md#kubernetes-workloads).
 - With `--terraform-configuration`, a policy document that is unknown until
   apply is read from the files that the plan was made from, with the values of
   the plan. A policy for a bucket or table that the same plan creates is then

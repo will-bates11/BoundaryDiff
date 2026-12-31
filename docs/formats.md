@@ -238,6 +238,7 @@ so read an ID from its prefix and do not split it on colons.
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
 | `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
 | `workload:ecs_task:<name>` | `workload` | An `aws_ecs_task_definition`. |
+| `workload:eks_addon:<name>` | `workload` | An `aws_eks_addon` that gives its service accounts a role. |
 | `identity:iam_role:<name>` | `identity` | An `aws_iam_role` by its resource label, or a role that the input names without declaring it, by its name: in a role ARN of the Terraform source, or in an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount. |
 | `identity:aws_account:<id>` | `identity` | An AWS account that the policy of a bucket or table lets in. |
 | `identity:aws_principal:<arn>` | `identity` | Any other AWS principal that such a policy names, such as a user. |
@@ -372,7 +373,7 @@ Terraform input, `scan` for the two together.
 | `terraform.security_group_target_unresolved` | The security group that a rule belongs to is absent or does not resolve. |
 | `terraform.service_account_ambiguous` | Several environments of the scan have the service account that an `aws_eks_pod_identity_association` names. |
 | `terraform.service_account_unresolved` | The namespace or the service account of an `aws_eks_pod_identity_association` is not a literal, or is not a name that a cluster accepts. |
-| `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload, or a role of an `aws_eks_pod_identity_association`, does not resolve. |
+| `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload, or a role of an `aws_eks_pod_identity_association` or an `aws_eks_addon`, does not resolve. |
 
 [Scan coverage](../README.md#scan-coverage) and the sections after it describe
 when each part of the input is evaluated.

@@ -15,6 +15,11 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers.cloud_identity import (
+    ADDON,
+    ADDON_BLOCK,
+    ADDON_PREFIX,
+    ADDON_REASON,
+    ADDON_ROLE,
     ASSOCIATION,
     ASSOCIATION_REASON,
     ASSOCIATION_UNRESOLVED,
@@ -258,6 +263,35 @@ def _mark(mask: object, field: str) -> object:
     return mask.get(field) if isinstance(mask, dict) else mask
 
 
+def _entry(mark: object, index: int) -> object:
+    """The mark of one block of a list of blocks."""
+    return mark[index] if isinstance(mark, list) and index < len(mark) else None
+
+
+def _written_block(
+    expressions: dict, name: str, key: str, planned: dict, count: int
+) -> dict:
+    """What the configuration writes for one planned block of a set, or {}.
+
+    A plan has the blocks of a set in an order of its own. key is the argument
+    that tells them apart, and count is how many the plan has.
+    """
+    written = expressions.get(name)
+    if not isinstance(written, list):
+        return {}
+    blocks = [block for block in written if isinstance(block, dict)]
+    if len(blocks) == count == 1:
+        return blocks[0]
+    found = [
+        block
+        for block in blocks
+        if isinstance(block.get(key), dict)
+        and isinstance(planned.get(key), str)
+        and block[key].get("constant_value") == planned[key]
+    ]
+    return found[0] if len(found) == 1 else {}
+
+
 def _field_marked(mask: object, field: str) -> bool:
     return marked(_mark(mask, field))
 
@@ -329,6 +363,7 @@ def _valid_rule_field(field: str, value: object) -> bool:
 IAM_TYPES = frozenset(
     {
         "aws_ecs_task_definition",
+        "aws_eks_addon",
         "aws_eks_pod_identity_association",
         "aws_iam_instance_profile",
         "aws_iam_policy",
@@ -642,6 +677,15 @@ class _PlannedIam:
                 "ECS task assumes IAM execution role",
                 field("execution_role_arn", target=ROLE),
             )
+        elif resource_type == ADDON:
+            given = [(ADDON_REASON, field(ADDON_ROLE, target=ROLE))] + [
+                (ASSOCIATION_REASON, role)
+                for role in self.block_roles(address, values, masks, reference)
+            ]
+            if any(role for _, role in given):
+                node_id = declare(ADDON_PREFIX, NodeType.WORKLOAD)
+                for reason, role in given:
+                    workload(node_id, reason, role)
         elif resource_type == ASSOCIATION:
             namespace, name = field("namespace"), field("service_account")
             node_id = associated_account(namespace, name)
@@ -697,6 +741,49 @@ class _PlannedIam:
             )
         return metadata
 
+    def block_roles(
+        self,
+        address: str,
+        values: dict,
+        masks: tuple,
+        reference: Callable[..., Planned | None],
+    ) -> list:
+        """The role in each pod identity association of an add-on."""
+        marks = [_mark(mask, ADDON_BLOCK) for mask in masks]
+        if any(marked(mark) and not isinstance(mark, list) for mark in marks):
+            self.record_gap(
+                address,
+                UNAVAILABLE,
+                f"Planned field {ADDON_BLOCK} is unknown or sensitive",
+            )
+            return [WITHHELD]
+        listed = values.get(ADDON_BLOCK)
+        blocks = _records([] if listed is None else listed, f"add-on {ADDON_BLOCK}")
+        roles: list = []
+        for index, block in enumerate(blocks):
+            block_masks = tuple(_entry(mark, index) for mark in marks)
+            if not any(_field_marked(mask, "role_arn") for mask in block_masks):
+                roles.append(block.get("role_arn"))
+                continue
+            found = reference(
+                ROLE,
+                "role_arn",
+                block_masks,
+                # The provider sorts the blocks, and no cluster has two
+                # associations of one service account.
+                lambda written, block=block: _written_block(
+                    written, ADDON_BLOCK, "service_account", block, len(blocks)
+                ),
+            )
+            if found is None:
+                self.record_gap(
+                    address,
+                    UNAVAILABLE,
+                    f"Planned field {ADDON_BLOCK}.role_arn is unknown or sensitive",
+                )
+            roles.append(found or WITHHELD)
+        return roles
+
     def blocks(
         self,
         address: str,
@@ -720,11 +807,7 @@ class _PlannedIam:
             return []
         result = []
         for index, block in enumerate(_records(listed, f"role {field}")):
-            block_masks = [
-                mark[index]
-                for mark in marks
-                if isinstance(mark, list) and index < len(mark)
-            ]
+            block_masks = [_entry(mark, index) for mark in marks]
             withheld = {
                 part: any(_field_marked(mask, part) for mask in block_masks)
                 for part in ("name", "policy")
@@ -1180,14 +1263,25 @@ def parse_terraform_plan(
         configured = _configured(module.written, resource_type, name)
         expressions = _expressions(configured)
 
-        def reference(target: Target, argument: str) -> Planned | None:
-            """The planned resource that an unknown argument stands for."""
-            unknown, *sensitive = masks
+        def reference(
+            target: Target,
+            argument: str,
+            holder: tuple = masks,
+            within: Callable[[dict], dict] = lambda written: written,
+        ) -> Planned | None:
+            """The planned resource that an unknown argument stands for.
+
+            For an argument of a block, holder has the masks of the block, and
+            within gives what the configuration writes for it.
+            """
+            unknown, *sensitive = holder
             if _mark(unknown, argument) is not True or any(
                 _field_marked(mask, argument) for mask in sensitive
             ):
                 return None
-            return references.follow(address, (expressions or {}).get(argument), target)
+            return references.follow(
+                address, within(expressions or {}).get(argument), target
+            )
 
         def lists_one(*path: str) -> bool:
             return configuration is not None and configuration.lists_one(
