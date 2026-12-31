@@ -62,6 +62,7 @@ from boundarydiff.parsers.iam_datastores import (
     datastore_grants,
     gap_messages,
     grant_edges,
+    passed_on,
 )
 from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
@@ -85,11 +86,12 @@ from boundarydiff.parsers.resource_policy import (
     CANNED,
     GRANTEES,
     MAY_NOT_APPLY,
+    OF_BUCKET,
     POLICY_OF,
-    TABLE,
-    TABLE_ARN,
     UNKNOWN_TARGET,
+    PolicyOf,
     ResourceAccess,
+    named_datastore,
     outside_principal,
     public_acl,
     with_principals,
@@ -1629,26 +1631,27 @@ def _parse_module(
     looked_up = looked_up_names(parsed, follow)
     labels = {item.node_id: item.label for item in granted}
 
-    def access_targets(resource_type: str, value: Any) -> list[tuple[str, str, str]]:
-        """The buckets or tables that an argument names."""
-        value = follow(value)
+    def access_targets(kind: PolicyOf, value: Any) -> list[tuple[str, str, str]]:
+        """The datastores that an argument names."""
+        resource_type = kind.resource_type
+        value = passed_on(follow(value), related)
         if not isinstance(value, str):
             return []
         text = value.strip()
         node_id = _resolve_ref(text, resource_map)
         found = (
-            [node_id] if node_id in labels else written_names.get((resource_type, text))
+            [node_id]
+            if node_id.startswith(f"datastore:{resource_type}:")
+            # The name alone is no ARN.
+            else None if kind.by_arn else written_names.get((resource_type, text))
         )
         if found:
             return [(resource_type, node_id, labels[node_id]) for node_id in found]
         lookup = DATA_LOOKUP.fullmatch(text)
-        arn = TABLE_ARN.fullmatch(text)
         if lookup and lookup.group(1) == resource_type:
             name = looked_up.get((resource_type, lookup.group(2)))
-        elif resource_type == TABLE:
-            name = arn.group(1) if arn else None
         else:
-            name = text
+            name = named_datastore(kind, text)
         if not isinstance(name, str) or not NAME.fullmatch(name):
             return []
         found = [
@@ -1727,8 +1730,8 @@ def _parse_module(
             node_id = resource_map[f"{BUCKET}.{resource_name}"]
             targets = [(BUCKET, node_id, resource_name)]
         else:
-            kind, argument = POLICY_OF.get(resource_type, (BUCKET, "bucket"))
-            targets = access_targets(kind, resource.get(argument))
+            kind = POLICY_OF.get(resource_type, OF_BUCKET)
+            targets = access_targets(kind, resource.get(kind.argument))
         if not targets:
             record_gap(owner, POLICY_UNRESOLVED, UNKNOWN_TARGET)
             continue
@@ -1749,8 +1752,9 @@ def _parse_module(
                         if resource.get(argument) is not None
                     },
                 )
-            if resource_type in POLICY_OF or resource.get("policy") is not None:
-                value = follow(resource.get("policy"))
+            policy = POLICY_OF.get(resource_type, OF_BUCKET).document
+            if resource_type in POLICY_OF or resource.get(policy) is not None:
+                value = follow(resource.get(policy))
                 metadata, _ = policy_metadata(
                     value, policy_documents, _parse_hcl_object
                 )

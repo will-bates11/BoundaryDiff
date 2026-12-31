@@ -16,7 +16,6 @@ from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 
 UNRESOLVED = "terraform.datastore_grant_unresolved"
-UNMODELED = "terraform.resource_type_unmodeled"
 POLICY = "boundary:iam_policy:data"
 REGION = "us-east-1:123456789012"
 # Type -> its arguments, its ARN, and an action that reads and one that writes.
@@ -407,6 +406,45 @@ resource "aws_s3tables_table" "t" {
 """
 
 
+NAMESPACE = """
+resource "aws_s3tables_namespace" "n" {
+  namespace        = "sales"
+  table_bucket_arn = %s
+}
+"""
+THROUGH = "aws_s3tables_namespace.n.table_bucket_arn"
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        "${aws_s3tables_table.t.arn}",
+        "${aws_s3tables_table.t.table_bucket_arn}/table/*",
+        "${aws_s3tables_namespace.n.table_bucket_arn}/*",
+    ],
+)
+def test_bucket_that_is_named_through_a_namespace(tmp_path, resource):
+    kind = "aws_s3tables_table_bucket"
+    text = store(kind) + ICEBERG % THROUGH + grant(resource, STORES[kind][2])
+    known = source(tmp_path / "a", text + NAMESPACE % f"{kind}.x.arn")
+
+    assert grants(known) == of(kind, "reads")
+    assert gaps(known) == []
+    for index, named in enumerate(
+        [
+            "var.bucket",
+            THROUGH,
+            f'"x${{{THROUGH}}}"',
+            "aws_s3tables_table.t.table_bucket_arn",
+            "aws_s3tables_table.t.arn",
+            '"x${aws_s3tables_table.t.arn}"',
+        ]
+    ):
+        graph = source(tmp_path / str(index), text + NAMESPACE % named)
+        assert grants(graph) == []
+        assert gaps(graph) == [(UNRESOLVED, "data")]
+
+
 @pytest.mark.parametrize(
     "kind, part, named, resource",
     [
@@ -463,21 +501,6 @@ def test_part_of_a_bucket_that_is_not_known(tmp_path, named, resource):
 
 
 # The policies on them.
-
-
-@pytest.mark.parametrize(
-    "kind",
-    [
-        "aws_dsql_cluster_policy",
-        "aws_s3tables_table_bucket_policy",
-        "aws_s3tables_table_policy",
-        "aws_s3vectors_vector_bucket_policy",
-    ],
-)
-def test_resource_policy_is_a_gap(tmp_path, kind):
-    graph = source(tmp_path, f'resource "{kind}" "p" {{\n  policy = "{{}}"\n}}\n')
-
-    assert gaps(graph) == [(UNMODELED, f"{kind}.p")]
 
 
 @pytest.mark.parametrize(

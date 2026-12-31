@@ -7,6 +7,23 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `aws_dsql_cluster_policy`, `aws_s3tables_table_bucket_policy`,
+  `aws_s3tables_table_policy`, and `aws_s3vectors_vector_bucket_policy` are
+  read like the policy of a DynamoDB table, in a source scan and with
+  `--terraform-plan`: the accounts, roles, and other principals that one
+  names are related to the datastore. They were
+  `terraform.resource_type_unmodeled` coverage gaps. See
+  [Bucket policies and ACLs](README.md#bucket-policies-and-acls).
+
+### Fixed
+
+- The `resource_arn` of an `aws_dynamodb_resource_policy` written as the same
+  text as the `name` of a table is a
+  `terraform.resource_policy_unresolved` coverage gap. It was taken to name
+  that table, although a name is no ARN.
+
 ## 0.50.0 - 2026-12-30
 
 ### Added

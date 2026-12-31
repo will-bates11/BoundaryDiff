@@ -89,7 +89,9 @@ rules may change before 1.0.
   - `aws_s3_bucket_policy`, `aws_s3_bucket_acl`,
     `aws_s3_bucket_public_access_block`,
     `aws_s3_account_public_access_block`, and
-    `aws_dynamodb_resource_policy`: whether a bucket is public, and which
+    `aws_dynamodb_resource_policy`, `aws_dsql_cluster_policy`,
+    `aws_s3tables_table_bucket_policy`, `aws_s3tables_table_policy`, and
+    `aws_s3vectors_vector_bucket_policy`: whether a bucket is public, and which
     accounts, roles, and other principals its own policy lets in (see
     [Bucket policies and ACLs](#bucket-policies-and-acls))
   - IAM policy documents written as JSON, `jsonencode`, or an
@@ -1203,11 +1205,19 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   `data.aws_caller_identity` are not related and are no gap: letting the own
   account in leaves the decision to its IAM policies. A `Condition` does not
   remove a relationship.
-- **Tables.** `aws_dynamodb_resource_policy` is read in the same way. AWS
-  refuses a public policy on a table, so a statement for everyone gives no
-  public exposure there.
-- **The bucket or table** is found by a reference, by its literal name or
-  ARN, or by the same expression as its own `bucket` or `name` argument. The
+- **Other datastores.** `aws_dynamodb_resource_policy`,
+  `aws_dsql_cluster_policy`, `aws_s3tables_table_bucket_policy`,
+  `aws_s3tables_table_policy`, and `aws_s3vectors_vector_bucket_policy` are
+  read in the same way. AWS refuses a public policy on each of these, so a
+  statement for everyone gives no public exposure there. A `table_bucket_arn`
+  that is taken from an `aws_s3tables_namespace` or an `aws_s3tables_table` is
+  followed to the bucket. The policy of one
+  table in an S3 table bucket is related to the bucket, which is the node. A
+  relationship says what the document allows: Aurora DSQL, for one, does not
+  serve another account that a policy names yet.
+- **The datastore** is found by a reference, by its literal name or ARN,
+  whichever the argument takes, or, for a bucket, by the same expression as
+  its own `bucket` argument. The
   name of a bucket is looked for in every directory of the scan. One that
   nothing declares is a node by its name. Anything else is a
   `terraform.resource_policy_unresolved` gap, and so are a policy and a
@@ -3341,9 +3351,6 @@ Detection:
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
   S3 directory buckets ([#96](https://github.com/will-bates11/BoundaryDiff/issues/96))
   and QLDB ledgers are counted as not modeled.
-- The policies on DSQL clusters, S3 table buckets and their tables, and S3
-  vector buckets are coverage gaps
-  ([#95](https://github.com/will-bates11/BoundaryDiff/issues/95)).
 - A database proxy or a VPC endpoint is typed as a datastore without a
   relationship to the datastore behind it.
 - An OpenSearch Serverless collection is not related to the principals of its

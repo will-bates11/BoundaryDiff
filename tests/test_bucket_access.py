@@ -32,7 +32,7 @@ UNMODELED = "terraform.resource_type_unmodeled"
 NOT_WRITTEN = "Resource policy is not written out"
 PRINCIPAL = "Resource policy has a principal that is not written out"
 CONDITION = "Resource policy has a Condition that is not evaluated"
-TARGET = "The bucket or table of this resource is not known"
+TARGET = "The datastore of this resource is not known"
 
 PUBLIC = [(BUCKET, "public", "anyone", PUBLIC_REASON)]
 ADDRESSES = [(BUCKET, "public", "addresses", ADDRESSES_REASON)]

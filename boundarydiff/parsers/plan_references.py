@@ -12,6 +12,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from boundarydiff.parsers.iam_datastores import REPEATED
+
 NAME = r"[A-Za-z_][A-Za-z0-9_-]*"
 KEY = r'(?:\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\])?'
 VARIABLE = re.compile(rf"var\.({NAME})")
@@ -41,8 +43,6 @@ POLICY = Target("aws_iam_policy", IDENTIFYING)
 PROFILE = Target("aws_iam_instance_profile", IDENTIFYING)
 # The name of a group is not its ID.
 GROUP = Target("aws_security_group", frozenset({"id"}))
-BUCKET_NAME = Target("aws_s3_bucket", frozenset({"bucket", "id"}))
-TABLE_ARN = Target("aws_dynamodb_table", frozenset({"arn"}))
 
 
 # The address of a module below its parent: the name of its call, and the
@@ -140,11 +140,23 @@ class PlanReferences:
         # key as the address writes it, such as ["a"], or "".
         self.planned: dict[str, tuple[object, Module, str]] = {}
 
+        # Address and attribute -> the expression of an argument it repeats.
+        self.repeated: dict[tuple[str, str], object] = {}
+
     def add(
-        self, address: str, resource_type: object, name: object, module: Module
+        self,
+        address: str,
+        resource_type: object,
+        name: object,
+        module: Module,
+        written: Callable[[], object] = lambda: None,
     ) -> None:
+        """written gives the expressions of the arguments of the resource."""
         block = module.inside(f"{resource_type}.{name}")
         self.planned[address] = (resource_type, module, address.removeprefix(block))
+        argument = REPEATED.get(str(resource_type))
+        if argument:
+            self.repeated[address, argument] = _item(written(), argument)
 
     def follow(
         self, address: str, expression: object, target: Target
@@ -176,6 +188,12 @@ class PlanReferences:
                 module, key = module.child(module.inside(match[1])), ""
                 expression = _item(module.written, "outputs", match[2], "expression")
             elif match := ATTRIBUTE.fullmatch(text):
+                found = module.inside(match[1])
+                if (found, match[2]) in self.repeated:
+                    expression = self.repeated[found, match[2]]
+                    # What each.key stands for there.
+                    key = self.planned[found][2]
+                    continue
                 return self._planned(module.inside(match[1]), target, match[2])
             else:
                 return None

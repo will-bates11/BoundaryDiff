@@ -3,8 +3,9 @@
 An S3 bucket and a DynamoDB table are in no security group: IAM alone decides
 what reaches them. So it is for the clusters of Aurora DSQL, the tables of
 Keyspaces and Timestream, and the buckets of S3 Tables and S3 Vectors, and
-what is said of a bucket or table below holds for each. Each is a datastore node, and a policy document is related
-to the ones that its Allow statements name, as reads, as writes, or as both.
+what is said of a bucket or table below holds for each. Each is a datastore
+node, and a policy document is related to the ones that its Allow statements
+name, as reads, as writes, or as both.
 
 A relationship says what the document allows. What a Deny, a Condition, a
 permissions boundary, or a policy on the bucket itself takes away is not
@@ -106,6 +107,13 @@ PART_OF = {
         "index_arn",
     ),
 }
+# Type -> an argument that names a datastore by its ARN and is an attribute as
+# well. The examples of the provider pass the bucket on from resource to
+# resource, so a reference to one stands for what the argument says.
+REPEATED = {
+    "aws_s3tables_namespace": "table_bucket_arn",
+    "aws_s3tables_table": "table_bucket_arn",
+}
 # What the tables with two names are in -> the argument for its name, the type
 # of the tables, and what its ARN ends with.
 CONTAINERS = {
@@ -119,6 +127,7 @@ CONTAINERS = {
 # Type -> the argument of it that a reading of the grants needs, for the types
 # that are no datastore of their own.
 RELATED_ARGUMENTS = {
+    **REPEATED,
     **{part: argument for part, (_, argument, _) in PART_OF.items()},
     **{container: argument for container, (argument, _, _) in CONTAINERS.items()},
 }
@@ -413,6 +422,20 @@ def access_kinds(statement: dict, service: str) -> set:
     return kinds
 
 
+def passed_on(value: Any, related: Mapping[tuple[str, str], Any]) -> Any:
+    """What a reference to an argument of another resource stands for."""
+    seen = set()
+    while isinstance(value, str) and (match := REFERENCE.fullmatch(value.strip())):
+        resource_type, label, attribute = match.groups()
+        if attribute != f".{REPEATED.get(resource_type)}":
+            break
+        if (resource_type, label) in seen:
+            return None
+        seen.add((resource_type, label))
+        value = related.get((resource_type, label))
+    return value
+
+
 def container_name(value: Any, related: Mapping[tuple[str, str], Any]) -> str | None:
     """The name of a keyspace or a database, for a reference to that name."""
     match = REFERENCE.fullmatch(value) if isinstance(value, str) else None
@@ -442,6 +465,8 @@ def _written(value: str, declared: Declarations) -> str:
     def replaced(match: re.Match) -> str:
         resource_type, label = match.group(1), match.group(2)
         attribute = match.group(3).lstrip(".")
+        if attribute == REPEATED.get(resource_type):
+            return whole(match.group())
         if resource_type in PART_OF:
             return part(resource_type, label, attribute)
         if resource_type in CONTAINERS:
@@ -475,19 +500,25 @@ def _written(value: str, declared: Declarations) -> str:
 
     def part(resource_type: str, label: str, attribute: str) -> str:
         """The ARN of a part, as that of what it is in with a slash."""
-        whole, argument, arn = PART_OF[resource_type]
-        named = declared.related.get((resource_type, label))
-        if attribute != arn or not isinstance(named, str):
+        kind, argument, arn = PART_OF[resource_type]
+        if attribute != arn:
             return INTERPOLATED
-        if any(f"{inner}." in named for inner in PART_OF):
+        named = whole(declared.related.get((resource_type, label)))
+        if not argument.endswith("_arn"):
+            named = GRANTED_TYPES[kind].arn(named)
+        return f"{named}/{INTERPOLATED}"
+
+    def whole(named: Any) -> str:
+        """What a part is in, as its argument names it."""
+        named = passed_on(named, declared.related)
+        if not isinstance(named, str):
+            return INTERPOLATED
+        if any(f"{inner}." in named for inner in (*PART_OF, *REPEATED)):
             # No part is in another, and one could be written to be in itself.
             return INTERPOLATED
         if any(stand_in in named for stand_in in STAND_INS):
             return INTERPOLATED
-        named = _written(named, declared)
-        if not argument.endswith("_arn"):
-            named = GRANTED_TYPES[whole].arn(named)
-        return f"{named}/{INTERPOLATED}"
+        return _written(named, declared)
 
     text = REFERENCE.sub(replaced, DATA_REFERENCE.sub(looked_up, value))
     previous = None

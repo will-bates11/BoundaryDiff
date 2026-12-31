@@ -12,7 +12,8 @@ or of the account takes a public policy or a public ACL out of effect.
 - block_public_policy and block_public_acls only refuse a policy or an ACL
   that is new. One that a bucket has stays in effect, so they close nothing.
 
-AWS refuses every public policy on a table, so one is never public.
+AWS refuses every public policy on a table and on the other datastores here,
+so none of those is ever public.
 
 What a Deny or a Condition takes away from a principal that a statement names
 is not evaluated, as for the statements of an IAM policy.
@@ -41,18 +42,58 @@ from boundarydiff.parsers.domain_access import (
     policies_hash,
     values_of,
 )
-from boundarydiff.parsers.iam_datastores import BUCKET, GRANTED_TYPES, access_kinds
+from boundarydiff.parsers.iam_datastores import (
+    BUCKET,
+    GRANTED_TYPES,
+    NAME,
+    access_kinds,
+)
 from boundarydiff.parsers.terraform_datastores import public_access_edge
 
 TABLE = "aws_dynamodb_table"
 ACL = "aws_s3_bucket_acl"
 BLOCK = "aws_s3_bucket_public_access_block"
 ACCOUNT_BLOCK = "aws_s3_account_public_access_block"
-# The resource that holds the policy of a bucket or table -> the type of that
-# one, and the argument that names it.
+TABLE_BUCKET = "aws_s3tables_table_bucket"
+
+
+@dataclass(frozen=True)
+class PolicyOf:
+    """What a resource that applies to a datastore says about which one."""
+
+    resource_type: str
+    # The argument that names the datastore, by its ARN or by its name.
+    argument: str
+    # The attributes of the datastore that are such a value.
+    attributes: frozenset[str]
+    # The argument that holds the policy.
+    document: str = "policy"
+
+    @property
+    def by_arn(self) -> bool:
+        return self.argument.endswith("_arn")
+
+
+OF_BUCKET = PolicyOf(BUCKET, "bucket", frozenset({"bucket", "id"}))
+# The resources that hold the policy of a datastore.
 POLICY_OF = {
-    "aws_s3_bucket_policy": (BUCKET, "bucket"),
-    "aws_dynamodb_resource_policy": (TABLE, "resource_arn"),
+    "aws_s3_bucket_policy": OF_BUCKET,
+    "aws_dynamodb_resource_policy": PolicyOf(TABLE, "resource_arn", frozenset({"arn"})),
+    "aws_dsql_cluster_policy": PolicyOf(
+        "aws_dsql_cluster", "identifier", frozenset({"identifier"})
+    ),
+    "aws_s3tables_table_bucket_policy": PolicyOf(
+        TABLE_BUCKET, "table_bucket_arn", frozenset({"arn"}), "resource_policy"
+    ),
+    # The policy of one table. The bucket that the table is in is the node.
+    "aws_s3tables_table_policy": PolicyOf(
+        TABLE_BUCKET, "table_bucket_arn", frozenset({"arn"}), "resource_policy"
+    ),
+    "aws_s3vectors_vector_bucket_policy": PolicyOf(
+        "aws_s3vectors_vector_bucket",
+        "vector_bucket_arn",
+        frozenset({"vector_bucket_arn"}),
+    ),
 }
 ACCESS_TYPES = frozenset({ACL, BLOCK, ACCOUNT_BLOCK, *POLICY_OF})
 
@@ -80,7 +121,7 @@ REASONS = {
     EdgeType.WRITES: "Resource policy allows writing",
 }
 UNRESOLVED = "terraform.resource_policy_unresolved"
-UNKNOWN_TARGET = "The bucket or table of this resource is not known"
+UNKNOWN_TARGET = "The datastore of this resource is not known"
 ACL_NOT_WRITTEN = "Bucket ACL is not written out"
 MAY_NOT_APPLY = (
     "Whether this public access block applies to the account of the scan, or "
@@ -97,14 +138,25 @@ CALLER_ID = re.compile(CALLER)
 # The account that Terraform runs in. Letting it in leaves the decision to the
 # IAM policies of that account, which are read as such.
 OWN_ACCOUNT = re.compile(rf"(?:{PARTITION})?{CALLER}(?::root)?")
-TABLE_ARN = re.compile(
-    r"arn:[^:]*:dynamodb:[^:]*:[^:]*:table/([A-Za-z0-9_.-]+)(?:/.*)?"
-)
-
 Gap = tuple[str, str]
 # The node of a principal and what to add for it, or what is wrong. Nothing at
 # all is a principal that is not related.
 Resolved = tuple[str, Node | None, str]
+
+
+def named_datastore(target: PolicyOf, text: str) -> str:
+    """The name of the datastore that a value names, or ""."""
+    name = text
+    if target.by_arn:
+        kind = GRANTED_TYPES[target.resource_type]
+        parts = text.split(":", 5)
+        if len(parts) < 6 or (parts[0], parts[2]) != ("arn", kind.service):
+            return ""
+        resource = parts[5]
+        if not resource.startswith(kind.prefix):
+            return ""
+        name = resource[len(kind.prefix) : kind.end(resource)]
+    return name if NAME.fullmatch(name) else ""
 
 
 def outside_principal(value: Any) -> Resolved:

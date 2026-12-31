@@ -49,7 +49,6 @@ from boundarydiff.parsers.domain_access import (
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
-    NAME,
     UNRESOLVED,
     Declarations,
     Declared,
@@ -64,12 +63,10 @@ from boundarydiff.parsers.iam_policy import (
     unread_policies_hash,
 )
 from boundarydiff.parsers.plan_references import (
-    BUCKET_NAME,
     GROUP,
     POLICY,
     PROFILE,
     ROLE,
-    TABLE_ARN,
     Module,
     Planned,
     PlanReferences,
@@ -85,13 +82,15 @@ from boundarydiff.parsers.resource_policy import (
     CANNED,
     GRANTEES,
     MAY_NOT_APPLY,
+    OF_BUCKET,
     POLICY_OF,
     UNKNOWN_TARGET,
+    PolicyOf,
     ResourceAccess,
+    named_datastore,
     outside_principal,
     public_acl,
 )
-from boundarydiff.parsers.resource_policy import TABLE_ARN as TABLE_ARN_PATTERN
 from boundarydiff.parsers.resource_policy import UNRESOLVED as POLICY_UNRESOLVED
 from boundarydiff.parsers.terraform import (
     LOAD_BALANCER_TYPES,
@@ -348,11 +347,12 @@ def _open_list(field: str, found: Planned) -> str:
 
 
 def access_targets(
-    resource_type: str, value: object, granted: list[Declared]
+    kind: PolicyOf, value: object, granted: list[Declared]
 ) -> list[tuple[str, str, str]]:
-    """The buckets or tables of a plan that an argument names: the type, the
-    node ID, and the name of each. One outside the plan is known by its name.
+    """The datastores of a plan that an argument names: the type, the node ID,
+    and the name of each. One outside the plan is known by its name.
     """
+    resource_type = kind.resource_type
     items = [item for item in granted if item.resource_type == resource_type]
     if isinstance(value, Planned):
         return [
@@ -362,11 +362,8 @@ def access_targets(
         ]
     if not isinstance(value, str):
         return []
-    name = value
-    if resource_type != BUCKET:
-        arn = TABLE_ARN_PATTERN.fullmatch(value)
-        name = arn.group(1) if arn else ""
-    if not NAME.fullmatch(name):
+    name = named_datastore(kind, value)
+    if not name:
         return []
     found = [item.node_id for item in items if item.name == name]
     outside = f"datastore:{resource_type}:{name}"
@@ -1031,8 +1028,9 @@ def parse_terraform_plan(
     # Who the policies and the ACLs of buckets and tables let in, each added
     # once the names of the buckets and tables are known.
     access = ResourceAccess()
-    # (type, address, what the resource names, what to do with the target)
-    named_targets: list[tuple[str, str, object, Callable]] = []
+    # (what it applies to, address, the value that names it, what to do with
+    # the target)
+    named_targets: list[tuple[PolicyOf, str, object, Callable]] = []
     resources = _resources(root, data.get("configuration"))
 
     def unknown_attribute(address: str, attribute: str) -> bool:
@@ -1042,8 +1040,13 @@ def parse_terraform_plan(
     references = PlanReferences(unknown_attribute)
     for resource, module in resources:
         if isinstance(resource.get("address"), str) and resource.get("mode") != "data":
+            kind, name = resource.get("type"), resource.get("name")
             references.add(
-                resource["address"], resource.get("type"), resource.get("name"), module
+                resource["address"],
+                kind,
+                name,
+                module,
+                lambda: _expressions(_configured(module.written, kind, name)),
             )
     for resource, module in resources:
         if resource.get("mode") == "data":
@@ -1371,15 +1374,16 @@ def parse_terraform_plan(
                     )
                 return
             own = resource_type == BUCKET
-            if resource_type in POLICY_OF or (own and expressions and writes("policy")):
-                withheld = any(_field_marked(mask, "policy") for mask in masks)
-                value = None if withheld else values.get("policy")
+            policy = POLICY_OF.get(resource_type, OF_BUCKET).document
+            if resource_type in POLICY_OF or (own and expressions and writes(policy)):
+                withheld = any(_field_marked(mask, policy) for mask in masks)
+                value = None if withheld else values.get(policy)
                 metadata, _ = policy_metadata(value, {}, lambda text: None)
                 # The flags are of a policy that a role has.
                 metadata.pop("privileges", None)
                 gap = (
                     UNAVAILABLE,
-                    "Planned field policy is unknown or sensitive",
+                    f"Planned field {policy} is unknown or sensitive",
                 )
                 add_to_target(
                     lambda target: access.add_policy(
@@ -1422,10 +1426,11 @@ def parse_terraform_plan(
         def add_to_target(add: Callable) -> None:
             """Do something once the bucket or table of this one is known."""
             if resource_type == BUCKET:
-                named_targets.append((BUCKET, address, Planned(address), add))
+                named_targets.append((OF_BUCKET, address, Planned(address), add))
                 return
-            kind, argument = POLICY_OF.get(resource_type, (BUCKET, "bucket"))
-            wanted = BUCKET_NAME if kind == BUCKET else TABLE_ARN
+            kind = POLICY_OF.get(resource_type, OF_BUCKET)
+            argument = kind.argument
+            wanted = Target(kind.resource_type, kind.attributes)
             named = available(argument, target=wanted)
             if named is not None or not any(
                 _field_marked(mask, argument) for mask in masks
