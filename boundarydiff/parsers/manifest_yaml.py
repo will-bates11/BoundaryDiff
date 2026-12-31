@@ -49,6 +49,8 @@ DECIMAL = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?
 POINT_DECIMAL = re.compile(r"\.[0-9]+(?:_[0-9]+)*(?:[eE][-+]?[0-9]+(?:_[0-9]+)*)?")
 SIGNED = range(-(2**63), 2**63)
 UNSIGNED = range(2**64)
+# Those of the largest integer. Python refuses to convert a much longer one.
+MAX_DIGITS = 20
 
 
 def _number(value: float) -> int | float:
@@ -77,6 +79,8 @@ def _integer(text: str) -> int | None:
         value = int(octal, 8)
     elif zero_octal is not None:
         value = int(zero_octal or "0", 8)
+    elif len(decimal) > MAX_DIGITS:
+        return None
     else:
         value = int(decimal)
     if sign == "-":

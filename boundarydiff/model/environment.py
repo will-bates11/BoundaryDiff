@@ -46,6 +46,9 @@ KUBERNETES_PREFIXES = (
     # A network policy that selects no workload of the scan.
     "boundary:network_policy:",
     "boundary:cluster_network_policy:",
+    # A policy or an entry of another project that is not read.
+    "boundary:unevaluated_policy:",
+    "endpoint:unread:",
     # The pods that a network policy names and the scan does not hold.
     "endpoint:namespace:",
     "endpoint:pods:",

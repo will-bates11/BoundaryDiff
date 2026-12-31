@@ -11,7 +11,7 @@ rules may change before 1.0.
 
 ## Current Scope
 
-- Kubernetes manifests (`.yaml`, `.yml`)
+- Kubernetes manifests (`.yaml`, `.yml`, `.json`)
   - `Service`, `Endpoints`, `EndpointSlice`, `Ingress`, `IngressClass`,
     `Namespace`, `NetworkPolicy`
   - `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, and
@@ -1781,7 +1781,8 @@ gives one result wherever it is scanned. A file under an
 
 ### Excluding paths
 
-A source scan reads every `.yaml` and `.yml` file and every
+A source scan reads every `.yaml` and `.yml` file, every `.json` file that
+holds [Kubernetes manifests](#kubernetes-workloads), and every
 [Terraform or OpenTofu file](#terraform-and-opentofu-files) below `--path`,
 and stops at the first one it cannot parse. Most repositories hold files that a
 scan cannot read as manifests: Helm templates, CloudFormation templates with
@@ -1826,14 +1827,15 @@ The scan records what it left out:
 - The summary counts them, as in
   `complete (4 inputs, 0 gaps, 2 paths excluded)`, and `diff.md` names them.
 - A directory is listed once, with a trailing `/`. A file is listed if the
-  scan would have read it: a `.yaml` or `.yml` file, or a
+  scan would have read it: a `.yaml`, `.yml`, or `.json` file, or a
   [Terraform or OpenTofu file](#terraform-and-opentofu-files). A link is
   listed by its name. A pattern that matches nothing lists nothing.
 - `coverage.excluded_inputs` lists the files under those paths that the scan
   would otherwise have read, at any depth of an excluded directory: every
-  `.yaml` and `.yml` file and every
+  `.yaml`, `.yml`, and `.json` file and every
   [Terraform or OpenTofu file](#terraform-and-opentofu-files). They are
-  found by name. Nothing is opened, and a link is listed by its name and not
+  found by name, so a `.json` file that holds no manifest is listed too.
+  Nothing is opened, and a link is listed by its name and not
   followed. The list is written whenever a path is excluded, also when it is
   empty. An excluded directory that cannot be listed ends the scan.
 
@@ -2328,6 +2330,18 @@ installed-wheel validation suite.
 
 ### Kubernetes workloads
 
+Manifests are read from `.yaml` and `.yml` files, and from `.json` files other
+than those of Terraform (`.tf.json`, `.tofu.json`, `.tfvars.json`):
+
+- A `.json` file is read for the resources at its top level, each with an
+  `apiVersion` and a `kind`, or for those of a `List`. Several objects after
+  one another are several resources. Any other JSON, such as `package.json`,
+  is passed over: it neither ends a scan nor leaves a gap.
+- A `.json` file that names both fields and cannot be read may hold a
+  manifest. It is a `k8s.json_manifest_unreadable` coverage gap. That is one
+  with invalid JSON, one over the 8 MiB limit, one that is not UTF-8, and a
+  link.
+
 Every kind that runs pods is a workload node with the same relationships:
 `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
 `ReplicationController`, `Job`, `CronJob`, and a bare `Pod`. The scan reads
@@ -2554,6 +2568,12 @@ read as if each were a document of its own. An item of a typed list that
 leaves out its `kind` and `apiVersion` has those of the list. `items` that is
 no list, or holds something other than resources, ends the scan with an error.
 
+A field with the value null is an absent field, as it is to the API server,
+except in the patches of an `EnvoyProxy` or an `NginxProxy`, where null takes
+a field out. A null label is an empty text. A resource with `generateName` and
+no `name` is named by its prefix and an asterisk, as in
+`workload:shop:migrate-*`, so two with one prefix are one node.
+
 Each object is read as written. A ReplicaSet or Pod that a controller owns
 is a node of its own when its manifest is part of the scan, which matters
 for an export of a running cluster and not for source manifests.
@@ -2594,7 +2614,9 @@ that shares its kind with a built-in one is not read as that one:
 
 - Any version of the group is read. The legacy `extensions` group is read
   for the kinds it served: `Deployment`, `DaemonSet`, `ReplicaSet`,
-  `Ingress`, and `NetworkPolicy`.
+  `Ingress`, and `NetworkPolicy`. An `Ingress` of a version before
+  `networking.k8s.io/v1` names its backends with `serviceName` and
+  `servicePort`, and its default backend in `spec.backend`.
 - A resource of one of these kinds in another group is a
   `k8s.resource_kind_unmodeled` gap that names the group, as in
   `Resource kind NetworkPolicy of projectcalico.org is not modeled`. It adds
@@ -2614,7 +2636,13 @@ that shares its kind with a built-in one is not read as that one:
 - The kinds that are gaps by name, such as `XListenerSet` or `Rollout`, are
   gaps in any group.
 
-A resource of any other kind is not read and leaves no gap.
+A resource of any other kind is not read and leaves no gap. Every resource
+that is not evaluated is counted, whether it is a gap or not: the summary
+shows the count together with that of
+Terraform resources (see [Scan coverage](#scan-coverage)), as in
+`complete (4 inputs, 0 gaps, 12 resources not modeled)`. A `ConfigMap` or a
+custom resource definition is such a resource. A document without a `kind` and
+an `apiVersion` is none, and neither is one of `kustomize.config.k8s.io`.
 
 ### Ingresses of the AWS Load Balancer Controller
 
@@ -3189,27 +3217,53 @@ whose Gateway is absent still decides by its own listeners.
 
 ### Exposure kinds of other projects
 
-A resource of one of these kinds publishes a Service and is not read. It is a
-`k8s.resource_kind_unmodeled` gap that names its group, as in
-`Resource kind Route of route.openshift.io is not modeled`, and the scan is
-incomplete:
+An OpenShift `Route` (`route.openshift.io`) and an Istio `VirtualService`
+(`networking.istio.io`) are read. Each host is an endpoint that calls the
+Services behind it, with `unknown` exposure: the router, or the gateway that
+an Istio `Gateway` selects, is not in the manifests. The resource is a
+`k8s.route_exposure_unknown` coverage gap.
+
+- **Route.** The Services are those of `spec.to` and `alternateBackends`. A
+  Route without a host is `*`, and one with the `wildcardPolicy` `Subdomain`
+  is `*.example.com`. The allowlist of the annotation
+  `haproxy.router.openshift.io/ip_allowlist` or `ip_whitelist` is a
+  restriction of the relationship (see
+  [What an entry asks of a request](#what-an-entry-asks-of-a-request)).
+- **VirtualService.** The Services are the destinations and the mirrors of
+  `http`, `tls`, and `tcp`, and those of a VirtualService that a rule
+  delegates to. A condition of every match besides the path, such as a
+  header, is a restriction, shown by the names of its fields and a digest.
+  A destination that is no Service name is a `k8s.route_backend_unmodeled`
+  gap.
+- A VirtualService without `gateways`, or with `mesh` alone, is no entry. It
+  is a `k8s.resource_kind_unmodeled` gap, because it can send the calls of a
+  workload to another Service. So is one without a host that no other in the
+  scan delegates to.
+
+A resource of any other of these kinds publishes a Service or a workload and
+is not read. It is a `k8s.resource_kind_unmodeled` gap that names its group,
+as in `Resource kind HTTPProxy of projectcontour.io is not modeled`, and the
+scan is incomplete. It is also an endpoint of its own,
+`endpoint:unread:HTTPProxy.projectcontour.io:shop:web`, that records a digest
+of its content, so a new one and a change of one are findings:
 
 | Project | Kinds |
 | --- | --- |
-| Istio | `VirtualService`, and `Gateway` of any group but `gateway.networking.k8s.io` |
-| OpenShift | `Route` of `route.openshift.io` |
-| Knative | `Route` of `serving.knative.dev` |
+| Istio | `VirtualService` of any other group, and `Gateway` of any group but `gateway.networking.k8s.io` |
+| Knative | `Service` and `Route` of `serving.knative.dev`, `DomainMapping` |
 | Traefik | `IngressRoute`, `IngressRouteTCP`, `IngressRouteUDP` |
 | Contour | `HTTPProxy` |
 | NGINX Ingress Controller | `VirtualServer`, `TransportServer` |
 | Emissary | `Mapping` of `getambassador.io`, `TCPMapping` |
 | APISIX | `ApisixRoute` |
+| Kong | `TCPIngress`, `UDPIngress` |
+| Skipper | `RouteGroup` |
 | AWS Load Balancer Controller | `TargetGroupBinding` |
 | GKE | `MultiClusterIngress` |
 
-A kind without a group in this table is matched by name in any group. `Route`
-and `Mapping` are too general for that and are matched in their group only,
-so one without `apiVersion` is not recognized.
+A kind without a group in this table is matched by name in any group. `Route`,
+`Mapping`, and the `Service` of Knative are too general for that and are
+matched in their group only, so one without `apiVersion` is not recognized.
 
 ### Network policy peers outside the scan
 
@@ -3564,6 +3618,27 @@ traffic that a NetworkPolicy would drop. The scan does not evaluate them:
   the internet is not a public ingress relationship. The coverage gap is what
   shows that the scan cannot rule it out.
 
+A policy that is not evaluated is still recorded, as a node such as
+`boundary:unevaluated_policy:CiliumNetworkPolicy.cilium.io:shop:web` with a
+digest of its content. These are recorded as well and are no coverage gap,
+because they can only restrict what the scan reports:
+
+| Project | Kinds |
+| --- | --- |
+| Istio | `AuthorizationPolicy`, `PeerAuthentication`, and `RequestAuthentication` of `security.istio.io` |
+| OpenShift | `EgressFirewall` of `k8s.ovn.org`, `EgressNetworkPolicy` of `network.openshift.io` |
+| Envoy Gateway | `SecurityPolicy` of `gateway.envoyproxy.io` |
+
+- Removing one is a high finding (6, `unevaluated_policy_removed`), because
+  what it restricted is unknown. One with the same content under another name
+  in the same namespace is a rename and scores 1.
+- Changing one is a medium finding (4, `unevaluated_policy_changed`). A new
+  `apiVersion`, label, annotation, or status is no change.
+- Adding one is no finding by itself.
+- A `MultiNetworkPolicy` is recorded and is a coverage gap. It is about the
+  other networks of a pod, so it does not change the isolation that a
+  NetworkPolicy gives.
+
 ### Terraform and OpenTofu files
 
 A source scan reads four kinds of configuration file. The files of one
@@ -3755,8 +3830,8 @@ depends on the type:
     endpoint, such as `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
     `public_ip`.
 - Any other type does not change the status. Every resource of a type that
-  is not evaluated is counted, whether it is a gap or not. The summary shows
-  the count, as in `complete (4 inputs, 0 gaps, 37 resources not modeled)`, and
+  is not evaluated is counted, whether it is a gap or not, and so is every
+  Kubernetes resource of a kind that is not. The summary shows the count, as in `complete (4 inputs, 0 gaps, 37 resources not modeled)`, and
   `boundaries.json` records it as `coverage.unmodeled_resources`.
 
 The lists are in `boundarydiff/parsers/terraform_types.py`. They are a judgment
@@ -3854,8 +3929,11 @@ Detection:
   workload, and a diff compares it by its labels alone (see
   [What the policies of a workload select](#what-the-policies-of-a-workload-select)).
 - A resource of another project that only restricts traffic, such as an
-  Istio `AuthorizationPolicy` or an OpenShift `EgressFirewall`, is not read
-  and is no coverage gap. What it drops still shows as a relationship.
+  Istio `AuthorizationPolicy` or an OpenShift `EgressFirewall`, is not
+  evaluated and is no coverage gap. What it drops still shows as a
+  relationship. A change of one is reported without saying what it does, and
+  only for the kinds listed under
+  [Policies of other kinds](#policies-of-other-kinds).
 - Of the cluster-wide policies of `policy.networking.k8s.io`, `nodes` and
   `domainNames` peers are not evaluated, and what the baseline tier admits in
   front of a `Deny` is recorded on the workload and is not a relationship (see
@@ -3896,9 +3974,9 @@ Detection:
   setting that no manifest of the Gateway shows, such as the host network
   mode of Cilium, is not seen.
 - A route that its Gateway does not serve is not mentioned in a report.
-- Exposure kinds of other projects, such as an OpenShift `Route` or an Istio
-  `VirtualService`, are coverage gaps and are not evaluated. Only the kinds
-  listed under
+- An OpenShift `Route` and an Istio `VirtualService` always have unknown
+  exposure, and other exposure kinds of other projects are coverage gaps and
+  are not evaluated. Only the kinds listed under
   [Exposure kinds of other projects](#exposure-kinds-of-other-projects) are
   recognized.
 - A sensitive destination is still read from a name when the node is not a

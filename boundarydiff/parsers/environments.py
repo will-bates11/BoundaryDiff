@@ -19,8 +19,9 @@ from boundarydiff.model.environment import (
     is_shared,
     named_environments,
 )
-from boundarydiff.parsers.k8s import MANIFEST_SUFFIXES, parse_k8s_manifests
-from boundarydiff.parsers.source import NO_EXCLUSIONS, PathExclusions, source_files
+from boundarydiff.parsers.json_manifests import manifest_files
+from boundarydiff.parsers.k8s import parse_k8s_manifests
+from boundarydiff.parsers.source import NO_EXCLUSIONS, PathExclusions
 
 
 def _merged(graphs: list[BoundaryGraph]) -> BoundaryGraph:
@@ -78,10 +79,10 @@ def parse_k8s_environments(
         return parse_k8s_manifests(path, exclusions=exclusions, **options)
     if not Path(path).is_dir():
         raise ValueError(f"{OPTION} applies to a directory of manifests")
-    files: dict[str | None, list[tuple[str, str]]] = {None: []}
+    files: dict[str | None, list[tuple[str, str | None]]] = {None: []}
     for root in roots:
         files[root] = []
-    for relative, text in source_files(path, MANIFEST_SUFFIXES, exclusions):
+    for relative, text in manifest_files(path, exclusions):
         files[environment_of(relative, roots)].append((relative, text))
     return _merged(
         [

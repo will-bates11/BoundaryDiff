@@ -1,4 +1,5 @@
 import datetime
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Tuple
@@ -54,17 +55,38 @@ from boundarydiff.parsers.gateway_api import (
     route_graph,
     service_settings,
 )
+from boundarydiff.parsers.json_manifests import (
+    JSON_SUFFIX,
+    MANIFEST_SUFFIXES,
+    json_resources,
+    manifest_files,
+)
 from boundarydiff.parsers.limits import TooManyRelationships
+from boundarydiff.parsers.manifest_fields import drop_nulls, name_generated
 from boundarydiff.parsers.manifest_yaml import AliasesTooLarge, ManifestLoader
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
     behind_service,
     bounded_record,
+    check_shape,
     isolation_states,
     network_policy_graph,
     policy_peers,
     sorted_records,
+)
+from boundarydiff.parsers.other_projects import (
+    ENTRY_GROUPS,
+    ENTRY_PREFIX,
+    POLICY_PREFIX,
+    RESTRICTING_KINDS,
+    ROUTE,
+    content_digest,
+    delegates_of,
+    named_delegates,
+    record_id,
+    route_entry,
+    virtual_service_entry,
 )
 from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.pod_access import (
@@ -85,7 +107,6 @@ from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
     PathExclusions,
     source_file,
-    source_files,
 )
 from boundarydiff.parsers.source_ranges import UNREAD
 
@@ -262,20 +283,24 @@ KNATIVE_SERVING_GROUP = "serving.knative.dev"
 KNATIVE_SERVING_KINDS = frozenset({"Configuration", "Revision", "Route", "Service"})
 
 # Kinds of other projects that publish a Service and that the scan does not
-# read: Istio, Traefik, Contour, the NGINX and APISIX ingress controllers,
-# Emissary, the AWS Load Balancer Controller, and GKE. The second set has
-# names too general to match in any group.
+# read: Istio, Traefik, Contour, the NGINX, APISIX, and Kong ingress
+# controllers, Skipper, Emissary, Knative, the AWS Load Balancer Controller,
+# and GKE. The second set has names too general to match in any group.
 EXPOSURE_KINDS = frozenset(
     {
         "ApisixRoute",
+        "DomainMapping",
         "HTTPProxy",
         "IngressRoute",
         "IngressRouteTCP",
         "IngressRouteUDP",
         "MultiClusterIngress",
+        "RouteGroup",
+        "TCPIngress",
         "TCPMapping",
         "TargetGroupBinding",
         "TransportServer",
+        "UDPIngress",
         "VirtualServer",
         "VirtualService",
     }
@@ -305,6 +330,9 @@ CLUSTER_POLICY_KINDS = frozenset(
     }
 )
 NAMESPACED_POLICY_KINDS = frozenset({"CiliumNetworkPolicy", "NetworkPolicy"})
+# A policy for the networks of a pod besides that of the cluster. It says
+# nothing about the isolation that a NetworkPolicy gives.
+OTHER_NETWORK_POLICY = "MultiNetworkPolicy"
 
 # The API groups that serve, or have served, each kind the scan reads. The
 # core group has no name. A resource of the same kind in another group is a
@@ -351,6 +379,47 @@ KIND_GROUPS: dict[str, frozenset[str]] = {
 }
 
 
+# A file of this group configures kustomize and is no resource of a cluster.
+KUSTOMIZE_GROUP = "kustomize.config.k8s.io"
+
+
+def _is_resource(doc: dict) -> bool:
+    """Whether a document that is not read is a resource, by the two fields
+    that every resource has."""
+    return (
+        isinstance(doc.get("kind"), str)
+        and isinstance(doc.get("apiVersion"), str)
+        and _api_group(doc) != KUSTOMIZE_GROUP
+    )
+
+
+def _is_exposure(kind: str, group: str | None) -> bool:
+    """Whether a kind that is not read publishes a Service or a workload."""
+    if kind in EXPOSURE_KINDS or group in GROUPED_EXPOSURE_KINDS.get(kind, ()):
+        return True
+    if group == KNATIVE_SERVING_GROUP:
+        return kind in ("Route", "Service")
+    return kind == "Gateway"
+
+
+def _label(doc: dict) -> str:
+    """The kind and the name of a resource, for an error about it."""
+    metadata = doc.get("metadata")
+    name = metadata.get("name") if isinstance(metadata, dict) else None
+    parts = [part for part in (doc.get("kind"), name) if isinstance(part, str)]
+    return " ".join(parts)
+
+
+def _ingress_backend(backend: dict, legacy: bool) -> tuple[Any, Any]:
+    """The Service and the port of an Ingress backend. The versions before v1
+    name them in fields of their own."""
+    if legacy and "serviceName" in backend:
+        return backend["serviceName"], backend.get("servicePort")
+    service = backend.get("service", {})
+    port = service.get("port", {})
+    return service.get("name"), port.get("number", port.get("name"))
+
+
 def _api_group(doc: dict) -> str | None:
     """The API group of a resource, or None when it does not say.
 
@@ -365,6 +434,20 @@ def _api_group(doc: dict) -> str | None:
     return api_version.split("/", 1)[0]
 
 
+def _reads_null_as_absent(kind: Any) -> bool:
+    """Whether a null field of a resource is an absent one.
+
+    It is in the kinds that are read, except in those that hold a patch,
+    where null takes a field out of the patched resource. A cluster-wide
+    policy with one is not evaluated, which its own reader says.
+    """
+    return (
+        isinstance(kind, str)
+        and kind not in PARAMETER_KINDS
+        and (kind in KIND_GROUPS or kind in ENTRY_GROUPS)
+    )
+
+
 def _foreign_group(kind: Any, doc: dict) -> str | None:
     """The group of a resource that only shares its kind with one the scan reads.
 
@@ -372,6 +455,8 @@ def _foreign_group(kind: Any, doc: dict) -> str | None:
     """
     group = _api_group(doc)
     if group is None or not isinstance(kind, str):
+        return None
+    if ENTRY_GROUPS.get(kind) == group:
         return None
     if kind in KIND_GROUPS:
         if group in KIND_GROUPS[kind] or kind in PARAMETER_KINDS:
@@ -466,9 +551,6 @@ CLUSTER_SCOPED_KINDS = {
 }
 
 
-MANIFEST_SUFFIXES = (".yaml", ".yml")
-
-
 def parse_k8s_manifests(
     path: str,
     *,
@@ -477,7 +559,7 @@ def parse_k8s_manifests(
     provider: str | None = None,
     complete_gateway_classes: Iterable[str] = (),
     exclusions: PathExclusions = NO_EXCLUSIONS,
-    manifests: Iterable[Tuple[str, str]] | None = None,
+    manifests: Iterable[Tuple[str, str | None]] | None = None,
     environment: str | None = None,
 ) -> BoundaryGraph:
     """Scan manifests. provider is the cloud provider of the target cluster,
@@ -486,7 +568,7 @@ def parse_k8s_manifests(
     read.
 
     manifests are the files to scan in place of those below path, each as
-    its evidence path and its text. environment is the directory that they
+    its evidence path and its text, or None for one that cannot be read. environment is the directory that they
     are one environment of. Its resources then relate to one another alone,
     and their node IDs carry it. See boundarydiff.model.environment."""
     # The relationship pass reports the manifest it was reading when a resource
@@ -530,10 +612,14 @@ def _resources(docs: list, lists: tuple[int, ...] = ()) -> Iterator[dict]:
                 raise ValueError("expected a resource as the item of a list")
             continue
         kind = doc.get("kind")
-        if not isinstance(kind, str) or not kind.endswith("List") or "items" not in doc:
+        if not isinstance(kind, str) or not kind.endswith("List"):
             yield doc
             continue
-        items = doc["items"] or []
+        if "items" not in doc and kind != "List":
+            # A kind of its own that only ends so.
+            yield doc
+            continue
+        items = doc.get("items") or []
         if id(doc) in lists:
             raise ValueError("list holds itself")
         shared = {
@@ -555,7 +641,7 @@ def _parse_k8s_manifests(
     provider: str | None = None,
     complete_classes: frozenset[str] = frozenset(),
     exclusions: PathExclusions = NO_EXCLUSIONS,
-    manifests: Iterable[Tuple[str, str]] | None = None,
+    manifests: Iterable[Tuple[str, str | None]] | None = None,
     environment: str | None = None,
 ) -> BoundaryGraph:
     nodes_by_id: Dict[str, Node] = {}
@@ -626,12 +712,34 @@ def _parse_k8s_manifests(
         # NetworkPolicy is left out: it is one of these only in another group.
         *CLUSTER_POLICY_KINDS,
         "CiliumNetworkPolicy",
+        OTHER_NETWORK_POLICY,
         *EXPOSURE_KINDS,
         # The ListenerSet of the experimental channel, which adds listeners
         # to a Gateway and is not read.
         "XListenerSet",
         *THIRD_PARTY_WORKLOAD_KINDS,
     }
+
+    # Entries of other projects that are read, and how many resources are of
+    # a kind that is not.
+    entries: List[Dict[str, Any]] = []
+    unread = 0
+    unread_config_maps: Counter[tuple[str, str, str]] = Counter()
+
+    def record(
+        node_id: str, node_type: NodeType, name: str, doc: dict, **metadata: Any
+    ) -> None:
+        """A resource that is not read, by the digest of its content."""
+        _add_node(
+            nodes_by_id,
+            node_id,
+            node_type,
+            name,
+            {"digests": [], **metadata},
+            evidence=Evidence(file=current_file[0], resource_name=name),
+        )
+        held = nodes_by_id[node_id].metadata
+        held["digests"] = sorted({*held["digests"], content_digest(doc)})
 
     # Files that declare each (kind, namespace, name).
     declared: dict[tuple[str, str, str], list[str]] = {}
@@ -641,10 +749,15 @@ def _parse_k8s_manifests(
         if rendered_by and not Path(path).is_dir():
             manifests = (source_file(Path(path), MANIFEST_SUFFIXES),)
         else:
-            manifests = source_files(path, MANIFEST_SUFFIXES, exclusions)
+            manifests = manifest_files(path, exclusions)
     for file_path, source in manifests:
+        current_file[0] = file_path
+        docs: list | None = None
         try:
-            docs = list(yaml.load_all(source, Loader=ManifestLoader))
+            if not file_path.endswith(JSON_SUFFIX):
+                docs = list(yaml.load_all(source, Loader=ManifestLoader))
+            elif source is not None:
+                docs = json_resources(source)
         except AliasesTooLarge as exc:
             raise ValueError(f"{file_path}: {exc}") from exc
         except yaml.YAMLError as exc:
@@ -655,10 +768,28 @@ def _parse_k8s_manifests(
             # The loader recurses once per level, so a document nested deeply
             # enough ends the scan. Report it like any other unreadable file.
             raise ValueError(f"{file_path}: YAML is nested too deeply") from exc
+        except ValueError as exc:
+            # A date that does not exist, for example.
+            raise ValueError(f"{file_path}: invalid value in YAML") from exc
+        if docs is None:
+            inputs.add(file_path)
+            gaps.append(
+                CoverageGap(
+                    "k8s.json_manifest_unreadable",
+                    file_path,
+                    Path(file_path).name,
+                    "JSON file may hold a manifest and cannot be read",
+                )
+            )
+            continue
 
+        doc: dict = {}
         try:
-            for doc in _resources(docs):
+            for doc in list(_resources(docs)):
+                name_generated(doc)
                 kind = doc.get("kind")
+                if _reads_null_as_absent(kind):
+                    drop_nulls(doc)
                 version = _cluster_policy_version(kind, doc)
                 if version is not None:
                     inputs.add(file_path)
@@ -680,11 +811,27 @@ def _parse_k8s_manifests(
                         )
                     )
                     cluster_policies_blocked = True
+                    unread += 1
+                    held_id = record_id(
+                        POLICY_PREFIX,
+                        kind,
+                        CLUSTER_POLICY_GROUP,
+                        doc.get("metadata"),
+                        False,
+                    )
+                    if held_id is not None:
+                        record(held_id[0], NodeType.BOUNDARY, held_id[1], doc)
                     continue
                 foreign = _foreign_group(kind, doc)
-                if foreign is not None or (
-                    isinstance(kind, str) and kind in unmodeled_kinds
+                group = _api_group(doc)
+                is_entry = isinstance(kind, str) and (
+                    ENTRY_GROUPS.get(kind) == group is not None
+                )
+                if not is_entry and (
+                    foreign is not None
+                    or (isinstance(kind, str) and kind in unmodeled_kinds)
                 ):
+                    unread += 1
                     inputs.add(file_path)
                     metadata = doc.get("metadata")
                     name = (
@@ -703,6 +850,29 @@ def _parse_k8s_manifests(
                             f"Resource kind {kind}{origin} is not modeled",
                         )
                     )
+                    is_policy = (
+                        kind in CLUSTER_POLICY_KINDS
+                        or kind in NAMESPACED_POLICY_KINDS
+                        or kind == OTHER_NETWORK_POLICY
+                    )
+                    if is_policy or _is_exposure(kind, group):
+                        held_id = record_id(
+                            POLICY_PREFIX if is_policy else ENTRY_PREFIX,
+                            kind,
+                            group,
+                            metadata,
+                            kind not in CLUSTER_POLICY_KINDS,
+                        )
+                        if held_id is not None and is_policy:
+                            record(held_id[0], NodeType.BOUNDARY, held_id[1], doc)
+                        elif held_id is not None:
+                            record(
+                                held_id[0],
+                                NodeType.ENDPOINT,
+                                held_id[1],
+                                doc,
+                                exposure=ExposureState.UNKNOWN.value,
+                            )
                     if kind in CLUSTER_POLICY_KINDS:
                         unevaluated_everywhere = True
                     elif kind in NAMESPACED_POLICY_KINDS:
@@ -712,6 +882,17 @@ def _parse_k8s_manifests(
                         else:
                             unevaluated_namespaces.add(policy_namespace)
                     continue
+                if isinstance(kind, str) and (
+                    RESTRICTING_KINDS.get(kind) == group is not None
+                ):
+                    unread += 1
+                    held_id = record_id(
+                        POLICY_PREFIX, kind, group, doc.get("metadata"), True
+                    )
+                    if held_id is not None:
+                        inputs.add(file_path)
+                        record(held_id[0], NodeType.BOUNDARY, held_id[1], doc)
+                    continue
                 if kind == CONFIG_MAP:
                     # Most repositories hold ConfigMaps. One is read only
                     # where it patches the Service of an Istio Gateway, so
@@ -719,10 +900,11 @@ def _parse_k8s_manifests(
                     # a Gateway names it or it holds the defaults of a
                     # Gateway class.
                     metadata = doc.get("metadata")
-                    if not isinstance(metadata, dict) or _api_group(doc) not in (
+                    if not isinstance(metadata, dict) or group not in (
                         None,
                         CORE_GROUP,
                     ):
+                        unread += _is_resource(doc)
                         continue
                     held = (
                         CONFIG_MAP,
@@ -730,6 +912,7 @@ def _parse_k8s_manifests(
                         metadata.get("name"),
                     )
                     if not all(isinstance(part, str) for part in held):
+                        unread += _is_resource(doc)
                         continue
                     if aws_auth.is_aws_auth(metadata):
                         inputs.add(file_path)
@@ -752,35 +935,39 @@ def _parse_k8s_manifests(
                         if isinstance(labels, dict)
                         else None
                     )
-                    if isinstance(class_name, str):
+                    if not isinstance(class_name, str):
+                        if not aws_auth.is_aws_auth(metadata):
+                            unread_config_maps[held] += _is_resource(doc)
+                    else:
                         inputs.add(file_path)
                         gateway_resources.class_defaults.setdefault(
                             class_name, set()
                         ).add(held[1:])
                     continue
-                if kind == "Secret" and _api_group(doc) in (None, CORE_GROUP):
+                if kind == "Secret" and group in (None, CORE_GROUP):
                     token = token_secret(doc)
                     if token is not None:
                         inputs.add(file_path)
                         token_accounts.setdefault(token[0], set()).add(token[1])
+                    else:
+                        unread += _is_resource(doc)
                     continue
-                if not isinstance(kind, str) or kind not in KIND_GROUPS:
-                    continue
-                if kind in PARAMETER_KINDS and (
-                    _api_group(doc) not in KIND_GROUPS[kind]
+                if not is_entry and (
+                    not isinstance(kind, str)
+                    or kind not in KIND_GROUPS
+                    or (kind in PARAMETER_KINDS and group not in KIND_GROUPS[kind])
                 ):
+                    unread += _is_resource(doc)
                     continue
                 inputs.add(file_path)
                 name = doc.get("metadata", {}).get("name", "")
                 namespace = doc.get("metadata", {}).get("namespace", "default")
-                if (
-                    not isinstance(name, str)
-                    or not name
-                    or not isinstance(namespace, str)
-                ):
-                    raise ValueError("expected a resource name and namespace")
+                if not isinstance(name, str) or not name:
+                    raise ValueError("metadata.name is missing or is not text")
+                if not isinstance(namespace, str):
+                    raise ValueError("metadata.namespace is not text")
                 if not isinstance(doc.get("spec", {}), dict):
-                    raise ValueError("expected a resource spec mapping")
+                    raise ValueError("spec is not a mapping")
                 scope = "" if kind in CLUSTER_SCOPED_KINDS else namespace
                 declared.setdefault((kind, scope, name), []).append(file_path)
 
@@ -899,6 +1086,17 @@ def _parse_k8s_manifests(
                             "automount": pod_spec.get("automountServiceAccountToken"),
                             "projects_token": _projects_token(pod_spec),
                             "secrets": read_secrets(pod_spec),
+                        }
+                    )
+
+                elif is_entry:
+                    entries.append(
+                        {
+                            "doc": doc,
+                            "file": str(file_path),
+                            "kind": kind,
+                            "name": name,
+                            "namespace": namespace,
                         }
                     )
 
@@ -1080,7 +1278,20 @@ def _parse_k8s_manifests(
                         }
                     )
         except (AttributeError, TypeError, ValueError) as exc:
-            raise ValueError(f"{file_path}: invalid Kubernetes resource shape") from exc
+            # Only a ValueError was written to be read.
+            detail = str(exc) if isinstance(exc, ValueError) else ""
+            raise ValueError(
+                ": ".join(
+                    part
+                    for part in (
+                        file_path,
+                        "invalid Kubernetes resource shape",
+                        _label(doc),
+                        detail,
+                    )
+                    if part
+                )
+            ) from exc
 
     # A Service is the address of the pods it selects, so a call to a Service
     # in front of a datastore reaches the datastore.
@@ -1138,6 +1349,28 @@ def _parse_k8s_manifests(
         _add_node(nodes_by_id, role_node_id, NodeType.BOUNDARY, role_name)
         return role_node_id
 
+    def add_host(host: Any, resource: dict, what: str) -> None:
+        """The endpoint of a hostname."""
+        if str(host) in ("public", "private") or ":" in str(host):
+            # Not a DNS name. The endpoint would merge with a node that
+            # stands for the internet, the network around the cluster, a
+            # CIDR, or another resource.
+            gaps.append(
+                CoverageGap(
+                    "k8s.node_id_collision",
+                    resource["file"],
+                    resource["name"],
+                    f"{what} host is merged with a reserved endpoint ID",
+                )
+            )
+        _add_node(
+            nodes_by_id,
+            f"endpoint:{host}",
+            NodeType.ENDPOINT,
+            host,
+            evidence=Evidence(file=resource["file"], resource_name=resource["name"]),
+        )
+
     # Pass 2: Process Edges
     # 2a. Ingresses
     for ingress in ingresses:
@@ -1180,10 +1413,11 @@ def _parse_k8s_manifests(
                 )
             )
         # A default backend does not establish a hostname.
-        default_backend_service = (
-            doc.get("spec", {}).get("defaultBackend", {}).get("service", {}).get("name")
+        legacy = doc.get("apiVersion") != "networking.k8s.io/v1"
+        default_backend = spec.get("defaultBackend") or (
+            spec.get("backend") if legacy else None
         )
-        if spec.get("defaultBackend") and not default_backend_service:
+        if default_backend and not _ingress_backend(default_backend, legacy)[0]:
             gaps.append(
                 CoverageGap(
                     "k8s.ingress_backend_unmodeled",
@@ -1192,7 +1426,7 @@ def _parse_k8s_manifests(
                     "Ingress default backend does not reference a Service",
                 )
             )
-        if default_backend_service:
+        elif default_backend:
             rules = [
                 *rules,
                 {
@@ -1200,7 +1434,7 @@ def _parse_k8s_manifests(
                     "http": {
                         "paths": [
                             {
-                                "backend": doc["spec"]["defaultBackend"],
+                                "backend": default_backend,
                                 "path": "<default>",
                             }
                         ]
@@ -1211,30 +1445,11 @@ def _parse_k8s_manifests(
         for rule in rules:
             host = rule.get("host") or "*"
             endpoint_id = f"endpoint:{host}"
-            if str(host) in ("public", "private") or ":" in str(host):
-                # Not a DNS name. The endpoint would merge with a node that
-                # stands for the internet, the network around the cluster, a
-                # CIDR, or another resource.
-                gaps.append(
-                    CoverageGap(
-                        "k8s.node_id_collision",
-                        ingress["file"],
-                        ingress["name"],
-                        "Ingress host is merged with a reserved endpoint ID",
-                    )
-                )
-            _add_node(
-                nodes_by_id,
-                endpoint_id,
-                NodeType.ENDPOINT,
-                host,
-                evidence=Evidence(file=ingress["file"], resource_name=ingress["name"]),
-            )
+            add_host(host, ingress, "Ingress")
             for path_rule in (rule.get("http") or {}).get("paths") or []:
-                backend = path_rule.get("backend", {}).get("service", {})
-                service_name = backend.get("name", "")
-                service_port = backend.get("port", {})
-                port = service_port.get("number", service_port.get("name"))
+                service_name, port = _ingress_backend(
+                    path_rule.get("backend", {}), legacy
+                )
                 route = path_rule.get("path", "/")
                 path_type = path_rule.get("pathType", "unspecified")
                 if not service_name:
@@ -1291,14 +1506,44 @@ def _parse_k8s_manifests(
                     )
                 )
 
+    delegates = delegates_of(entries)
+    handed_over = named_delegates(entries)
+    for entry in entries:
+        current_file[0] = entry["file"]
+        if entry["kind"] == ROUTE:
+            result = route_entry(entry, find_service_node)
+        elif (entry["namespace"], entry["name"]) not in delegates:
+            result = virtual_service_entry(entry, find_service_node, delegates)
+        elif (entry["namespace"], entry["name"]) in handed_over:
+            continue
+        else:
+            result = None
+        if result is None:
+            unread += 1
+            gaps.append(
+                CoverageGap(
+                    "k8s.resource_kind_unmodeled",
+                    entry["file"],
+                    entry["name"],
+                    "VirtualService of the mesh alone, or that only another one "
+                    "hands over to, is not modeled",
+                )
+            )
+            continue
+        for host in result.hosts:
+            add_host(host, entry, entry["kind"])
+        edges.extend(result.edges)
+        gaps.extend(result.gaps)
+
     for node in gateway_nodes(gateway_resources):
         nodes_by_id.setdefault(node.id, node)
 
     # A ConfigMap that a Gateway names as its parameters is read.
     for (namespace, _), gateway in gateway_resources.gateways.items():
-        inputs.update(
-            config_map_files.get(gateway_config_map(gateway["doc"], namespace), ())
-        )
+        config_map = gateway_config_map(gateway["doc"], namespace)
+        inputs.update(config_map_files.get(config_map, ()))
+        unread_config_maps.pop(config_map, None)
+    unread += unread_config_maps.total()
 
     # 2a. Gateway API routes
     # Gateways that serve a route and whose exposure is not established, in
@@ -1457,6 +1702,16 @@ def _parse_k8s_manifests(
 
     # 2c. NetworkPolicies, and the cluster-wide policies that are decided
     # around them.
+    for policy in policies:
+        # The API server fills in an empty selector, which selects every pod.
+        spec = policy["doc"].setdefault("spec", {})
+        spec.setdefault("podSelector", {})
+        try:
+            check_shape(spec)
+        except ValueError as exc:
+            raise ValueError(
+                f"{policy['file']}: invalid NetworkPolicy {policy['name']}: {exc}"
+            ) from exc
     selection = isolation_states(policies, workloads)
     # Read first: the admin tier decides for the pods outside the scan that a
     # NetworkPolicy names, too.
@@ -1478,8 +1733,9 @@ def _parse_k8s_manifests(
         except TooManyRelationships:
             raise
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            detail = f": {exc}" if isinstance(exc, ValueError) else ""
             raise ValueError(
-                f"{policy['file']}: invalid NetworkPolicy {policy['name']}"
+                f"{policy['file']}: invalid NetworkPolicy {policy['name']}{detail}"
             ) from exc
     cluster_wide = evaluate_cluster_policies(
         cluster_policies,
@@ -1740,5 +1996,6 @@ def _parse_k8s_manifests(
                 if rendered_by
                 else (("kubernetes-source",) if inputs else ())
             ),
+            unread,
         ),
     )

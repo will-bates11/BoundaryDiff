@@ -594,7 +594,10 @@ def test_knative_serving_kind_is_a_gap(tmp_path, kind, version):
 
     graph = _scan(tmp_path, doc)
 
-    assert _types(graph) == {}
+    # One that a client reaches is an endpoint, and none is a workload.
+    entry = f"endpoint:unread:{kind}.serving.knative.dev:"
+    assert all(node_id.startswith(entry) for node_id in _types(graph))
+    assert len(_types(graph)) == (kind in ("Route", "Service"))
     assert [(gap.code, gap.resource, gap.message) for gap in graph.coverage.gaps] == [
         (
             "k8s.resource_kind_unmodeled",

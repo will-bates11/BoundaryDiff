@@ -58,8 +58,9 @@ public ingress and any added medium-or-higher risk finding.
   and blocks.
 - `custom-resource-kind` opens a Calico `NetworkPolicy` to every address. The
   kind has the name of the built-in one and belongs to another API group, so
-  it is not read as a Kubernetes NetworkPolicy, no relationship or isolation
-  is inferred, and the coverage gap blocks.
+  it is not read as a Kubernetes NetworkPolicy, and no relationship or
+  isolation is inferred. The change of its content is a medium finding, and
+  the coverage gap blocks.
 - `gateway-route` adds an `HTTPRoute` that publishes the `admin` Service
   under a new hostname through a Gateway. The route is an endpoint that calls
   the Service. Its exposure is unknown, because the class of the Gateway does

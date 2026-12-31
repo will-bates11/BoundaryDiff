@@ -48,6 +48,28 @@ and such changes are called out below.
   finding. **Existing diffs change:** the first diff between a base artifact
   of an older version and a new scan reports every such workload and every
   Namespace once.
+- A policy of another project that is not evaluated, such as a
+  `CiliumNetworkPolicy`, a Calico policy, an Istio `AuthorizationPolicy` or
+  `PeerAuthentication`, or an OpenShift `EgressFirewall`, is recorded by a
+  digest of its content. Removing one is a high finding and changing one a
+  medium one.
+- An OpenShift `Route` and an Istio `VirtualService` are read: each host is an
+  endpoint that calls its Services with unknown exposure, which
+  `no_new_public_ingress` blocks by default. Any other exposure kind that is
+  not read is an endpoint of its own. `DomainMapping`, `TCPIngress`,
+  `UDPIngress`, `RouteGroup`, and `MultiNetworkPolicy` are coverage gaps.
+- `coverage.unmodeled_resources` counts Kubernetes resources of kinds that are
+  not evaluated as well.
+- Kubernetes manifests in `.json` files are read. Other JSON files are passed
+  over, and one that looks like a manifest and cannot be read is a
+  `k8s.json_manifest_unreadable` coverage gap. An excluded `.json` file is
+  listed among the excluded inputs.
+- A null field in a manifest is read as an absent one, a resource with
+  `generateName` is named by its prefix, and an integer of thousands of digits
+  no longer ends a scan. The error for a malformed resource names the resource
+  and, for a `NetworkPolicy`, the field.
+- The backends of an `Ingress` of `extensions/v1beta1` and
+  `networking.k8s.io/v1beta1` are read.
 - A binding to a role that the scan does not hold is a `k8s.role_unresolved`
   coverage gap, except for built-in roles whose rules are known.
   `require_complete_coverage` blocks it.

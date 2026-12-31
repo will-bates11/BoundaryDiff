@@ -31,11 +31,9 @@ BY_NAME = {
     "TargetGroupBinding": "elbv2.k8s.aws/v1beta1",
     "TransportServer": "k8s.nginx.org/v1",
     "VirtualServer": "k8s.nginx.org/v1",
-    "VirtualService": "networking.istio.io/v1",
 }
 # Kinds with a name too general to match in any group.
 BY_GROUP = [
-    ("Route", "route.openshift.io/v1"),
     ("Route", "serving.knative.dev/v1"),
     ("Mapping", "getambassador.io/v3alpha1"),
     ("Gateway", "networking.istio.io/v1"),
@@ -138,11 +136,12 @@ def test_exposure_kind_of_another_project_is_a_gap_that_names_its_group(
     assert [(gap.code, gap.resource, gap.message) for gap in graph.coverage.gaps] == [
         (UNMODELED, "web", f"Resource kind {kind} of {group} is not modeled")
     ]
-    assert _node_ids(graph) == [] and graph.edges == []
+    assert _node_ids(graph) == [f"endpoint:unread:{kind}.{group}:default:web"]
+    assert graph.edges == []
     assert graph.coverage.inputs == ("app.yaml",)
 
 
-@pytest.mark.parametrize("kind", BY_NAME)
+@pytest.mark.parametrize("kind", [*BY_NAME, "VirtualService"])
 def test_exposure_kind_is_a_gap_in_any_group(tmp_path, kind):
     doc = {"apiVersion": "example.invalid/v1", "kind": kind, "metadata": {"name": "w"}}
 
@@ -183,11 +182,8 @@ def test_openshift_route_in_front_of_a_service_makes_the_scan_incomplete(tmp_pat
 
     graph = _scan(tmp_path, _service(), route)
 
-    assert _node_ids(graph) == ["workload:shop:web"]
-    assert graph.edges == []
-    assert _messages(graph) == [
-        "Resource kind Route of route.openshift.io is not modeled"
-    ]
+    assert _node_ids(graph) == ["workload:shop:web", "endpoint:shop.example.com"]
+    assert _messages(graph) == ["Router of an OpenShift Route not established"]
 
 
 def test_istio_gateway_is_not_a_gateway_api_gateway(tmp_path):

@@ -89,7 +89,13 @@ ALONE = {
 
 
 def _metadata(graph):
-    return {node.id: node.metadata for node in graph.nodes}
+    """What the nodes record, but those that stand for a policy that is not
+    read."""
+    return {
+        node.id: node.metadata
+        for node in graph.nodes
+        if not node.id.startswith("boundary:unevaluated_policy:")
+    }
 
 
 @pytest.mark.parametrize(("kind", "version"), SERVED)

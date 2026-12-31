@@ -186,7 +186,7 @@ KUBERNETES_ENVIRONMENT_HELP = (
 
 # The names of the files that a source scan reads or reports. An excluded
 # file is recorded only if it is one of them.
-SCANNED_ENDINGS = (".yaml", ".yml", *SOURCE_ENDINGS)
+SCANNED_ENDINGS = (".yaml", ".yml", ".json", *SOURCE_ENDINGS)
 
 
 def _provider(provider: Optional[KubernetesProvider]) -> Optional[str]:

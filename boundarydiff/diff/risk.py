@@ -29,6 +29,15 @@ from boundarydiff.diff.privilege_reach import (
     with_parts,
 )
 from boundarydiff.diff.rbac_grants import grant_changes
+from boundarydiff.diff.unevaluated import (
+    CHANGED_SCORE,
+    KEPT_SCORE,
+    REMOVED_SCORE,
+    changed_reason,
+    is_unevaluated,
+    removed_reason,
+    replacement,
+)
 from boundarydiff.model.boundary import (
     SERVICE_BACKEND,
     Admits,
@@ -1034,6 +1043,11 @@ def score_node(
         if lowered := pod_security_score(previous, node):
             score += lowered
             signals.append("pod_security_lowered")
+    elif is_unevaluated(node):
+        signals.append(f"{state}_boundary")
+        if previous is not None:
+            score = CHANGED_SCORE
+            signals.append("unevaluated_policy_changed")
     elif node.type == NodeType.BOUNDARY:
         # What a change of a network policy admits is scored below.
         policy = previous is not None and node.id.startswith(NETWORK_POLICY_PREFIXES)
@@ -1348,6 +1362,10 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
 
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
+        if previous is None and is_unevaluated(node):
+            # What it opens is a coverage gap, and on a workload that it can
+            # reach. Its own node is there to show that it changes or goes.
+            continue
         grants, score, signals = scored_nodes[node.id]
         lost = lost_isolation(previous, node)
         unreplaced, isolated = (
@@ -1378,6 +1396,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 )
                 + f", removed {isolated} was isolated"
             )
+        elif previous is not None and is_unevaluated(node):
+            reason = changed_reason(node)
         elif previous is not None:
             parts = changed_parts(previous, node)
             reason = "node modified" + (
@@ -1405,6 +1425,26 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             removal = removed_policy_finding(node, diff.added_nodes)
             if removal is not None:
                 findings.append(removal)
+        elif is_unevaluated(node):
+            renamed = replacement(node, diff.added_nodes)
+            score = REMOVED_SCORE if renamed is None else KEPT_SCORE
+            signals: List[str] = [f"node_type={node.type.value}"]
+            if renamed is None:
+                signals.append("unevaluated_policy_removed")
+            else:
+                signals.append("unevaluated_policy_replaced")
+            findings.append(
+                {
+                    "kind": "node",
+                    "change": "removed",
+                    "id": node.id,
+                    "node_type": node.type.value,
+                    "score": score,
+                    "severity": severity_from_score(score),
+                    "signals": signals,
+                    "reason": removed_reason(node, renamed),
+                }
+            )
 
     inputs = excluded_inputs_finding(diff)
     if inputs is not None:

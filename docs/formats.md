@@ -186,7 +186,7 @@ so moving a manifest to another file is no change.
 | `inputs` | array of strings | always | The input files that hold a modeled resource, sorted. |
 | `gaps` | array of gaps | always | What the scan read and could not evaluate. |
 | `origins` | array of strings | when not empty | The [kinds of input](#input-origins) that were read. |
-| `unmodeled_resources` | integer | when above zero | Count of Terraform resources of types that are not evaluated. One of a type that can grant access or expose an endpoint is also a gap. The others are counted and nothing more. |
+| `unmodeled_resources` | integer | when above zero | Count of the Terraform and Kubernetes resources that are not evaluated. One of a type that can grant access or expose an endpoint is also a gap. The others are counted and nothing more. |
 | `excluded` | array of strings | when not empty | The paths left out with `--exclude`. A directory ends with `/`. See [Excluding paths](../README.md#excluding-paths). |
 | `excluded_inputs` | array of strings | with `excluded`, from 0.41.0 | The files under the excluded paths that the scan would otherwise have read, by name, sorted. Empty when there are none. A scan of an earlier version has no such field. See [Files that appear under an excluded path](../README.md#files-that-appear-under-an-excluded-path). |
 
@@ -246,6 +246,8 @@ so read an ID from its prefix and do not split it on colons.
 | `endpoint:pods:<namespace selector>:<pod selector>` | `endpoint` | The pods of any other network policy peer that selects no workload of the scan, by its two selectors in the form that kubectl takes, as in `endpoint:pods:team=ops:app=scraper`. An empty selector selects everything. |
 | `endpoint:gateway:<namespace>:<name>` | `endpoint` | A Gateway of the Gateway API. |
 | `endpoint:listener_set:<namespace>:<name>` | `endpoint` | A ListenerSet of the Gateway API. |
+| `boundary:unevaluated_policy:<kind>.<group>:<namespace>:<name>` | `boundary` | A policy of another project that is not evaluated. A cluster-wide one has no namespace. |
+| `endpoint:unread:<kind>.<group>:<namespace>:<name>` | `endpoint` | A resource of another project that publishes a Service and is not read. |
 | `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route, or one that a Service stands for as its `externalName` or in an EndpointSlice. `*` for an Ingress rule that names none. |
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
 | `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
@@ -317,6 +319,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `network_peers` | Kubernetes workload, network policy | An object with a key for each direction in which a NetworkPolicy selects the workload: the list of the label selectors that a NetworkPolicy, or an `Allow` of the admin tier of a cluster-wide policy, admits. An entry has `namespaces` and `pods`, each a list of `[key, operator, values]`, `ports` as text (empty for all), and `in_scan`, which is `false` where a node of its own stands for the peer. An `Allow` that a `Pass` stands in front of has `after_pass`, the peers of the `Pass` rules with their ports, or a digest of more than 50 of them. On the node of a policy there is no `in_scan`, and an address range is an entry with `network` and, when it has exceptions, `except`. A direction that a cluster-wide `Deny` of every pod closes is left out. A list of more than 16384 characters is its digest, as in `sha256:<hex>`. |
 | `cluster_network_rules` | Kubernetes workload, cluster-wide network policy | An object with a key for each direction whose `cluster_network_deny` is `some`: the rules up to the last `Deny`, in order. A rule has `action` (`allow`, `deny`, or `pass`), `tier` (`admin` or `baseline`), `order` (the position of its priority, and of its policy among those of that priority), `peers` (each `namespaces` and `pods` as above, or `network`), and `ports`. A direction in which a policy only may select the workload is left out. A long list is a digest, as above. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
+| `digests` | policy or entry of another project that is not read | The SHA-256 digest of the content of each manifest of the resource, without its version, metadata, and status, sorted. |
 | `host_access` | Kubernetes workload | How the pods reach into their node, as a sorted array of text: `privileged`, `hostProcess`, `hostPID`, `hostIPC`, `hostPath <path>`, `hostPath <path> read-only`, or `capability <name>`. Absent when they do not. |
 | `pod_security` | Namespace | The value of the label `pod-security.kubernetes.io/enforce`. Absent without the label. |
 | `service` | Kubernetes Service | An object with the `selector` as written and `ports`, a sorted array of text such as `443/TCP to 8443`. |
@@ -357,12 +360,14 @@ Terraform input, `scan` for the two together.
 | `k8s.ingress_backend_unmodeled` | An Ingress backend does not reference a Service. |
 | `k8s.ingress_exposure_unknown` | The controller or the scheme of an Ingress is not established. |
 | `k8s.ingress_service_unresolved` | The Service that an Ingress backend names is not in the scan input. |
+| `k8s.json_manifest_unreadable` | A JSON file names the fields `apiVersion` and `kind` and cannot be read: it is no valid JSON, larger than the limit, not UTF-8, or a link. |
 | `k8s.network_policy_unresolved` | A network policy selects by labels that the input does not show, or has a part that is not evaluated. |
 | `k8s.node_id_collision` | Two Kubernetes resources produce one node ID and are merged, or a hostname would produce the ID of a reserved endpoint. |
 | `k8s.resource_kind_unmodeled` | A resource of a kind that can grant access or expose a workload is not evaluated. |
 | `k8s.role_unresolved` | The role that a binding names is not in the scan input and is no built-in role whose rules are known. |
 | `k8s.route_attachment_unresolved` | Whether a Gateway listener accepts a route depends on something the input does not show. |
 | `k8s.route_backend_unmodeled` | A route backend does not reference a Service. |
+| `k8s.route_exposure_unknown` | Where the router of an OpenShift Route, or the gateway of an Istio VirtualService, is reached from is not established. |
 | `k8s.route_gateway_unresolved` | The Gateway or ListenerSet that a route names, or a default Gateway that it asks for, is not in the scan input. |
 | `k8s.route_parent_unmodeled` | The parent of a route or of a ListenerSet is of a kind or a scope that is not evaluated. |
 | `k8s.route_reference_not_granted` | A route backend in another namespace has no ReferenceGrant in the scan input. |
@@ -672,6 +677,9 @@ compares it with the score that was written.
 | `restrictions_removed` | relationship | 0 | Carries the number of `restrictions` that a modified relationship loses. |
 | `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare, or a relationship with pods outside the scan that the network policies of the workload admitted before, or a relationship from a Service to pods or an address that a Service reached before with the same or a wider exposure, or a relationship that only gains `restrictions` or is no longer public, or a modified Gateway or ListenerSet that is not widened. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type and the number of its restrictions that changed. |
 | `host_access_added` | node | 6 when one of them gives the whole node, else 3 | Carries one entry of `host_access` that the base does not have. The points are added once, however many there are. |
+| `unevaluated_policy_removed` | node | 6 | A policy that the scan does not evaluate is gone. |
+| `unevaluated_policy_replaced` | node | 1 | A policy that is gone has the content of a new or modified one of the same kind and namespace. |
+| `unevaluated_policy_changed` | node | 4 | The content of a policy that the scan does not evaluate differs. |
 | `pod_security_lowered` | node | 3 to `baseline`, else 6 | A namespace enforces a lower Pod Security level than in the base. |
 | `resource_policy` | node | 2 | A bucket or table whose own policy is new, changed, or removed. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |

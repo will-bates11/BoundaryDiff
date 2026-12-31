@@ -99,7 +99,9 @@ def test_policy_of_another_kind_is_a_gap_that_names_its_group(tmp_path, kind, ap
     assert _gaps(graph) == [
         (UNMODELED, "other", f"Resource kind {kind} of {group} is not modeled")
     ]
-    assert graph.nodes == [] and graph.edges == []
+    (node,) = graph.nodes
+    assert node.id.startswith(f"boundary:unevaluated_policy:{kind}.{group}:")
+    assert graph.edges == []
     assert graph.coverage.inputs == ("app.yaml",)
 
 

@@ -201,8 +201,8 @@
     "decision": "rule require_complete_coverage"
   },
   "custom-resource-kind": {
-    "added_nodes": [],
-    "removed_nodes": [],
+    "added_nodes": ["boundary:unevaluated_policy:NetworkPolicy.projectcalico.org:prod:web"],
+    "removed_nodes": ["boundary:unevaluated_policy:NetworkPolicy.projectcalico.org:prod:web"],
     "added_edges": [],
     "removed_edges": [],
     "coverage_codes": ["k8s.resource_kind_unmodeled"],
@@ -263,7 +263,7 @@
     "decision": "No policy violations"
   },
   "unevaluated-policy": {
-    "added_nodes": ["workload:prod:web"],
+    "added_nodes": ["boundary:unevaluated_policy:CiliumNetworkPolicy.cilium.io:prod:world", "workload:prod:web"],
     "removed_nodes": ["workload:prod:web"],
     "added_edges": [],
     "removed_edges": [],

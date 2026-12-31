@@ -709,7 +709,7 @@ def test_expression_key_that_is_no_text_stops_the_scan(tmp_path):
         _scan(tmp_path, _workload(), _network_policy(peer))
 
 
-@pytest.mark.parametrize("labels", [{"app": 1}, {"app": None}, ["app"], "app"])
+@pytest.mark.parametrize("labels", [{"app": 1}, {"app": ["a"]}, ["app"], "app"])
 def test_labels_that_cannot_be_written_stop_the_scan(tmp_path, labels):
     peer = _from(_named("monitoring"), {"matchLabels": labels})
 

@@ -469,6 +469,62 @@ def cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
     )
 
 
+def _held(holder: dict, key: str, field: str, kind: type) -> Any:
+    """A part of a policy that has to be a mapping or a list, if it is there.
+    The error names its field."""
+    value = holder.get(key, kind())
+    if not isinstance(value, kind):
+        name = "a mapping" if kind is dict else "a list"
+        raise ValueError(f"{field} is not {name}")
+    return value
+
+
+def _check_selector(holder: dict, key: str, field: str) -> None:
+    selector = _held(holder, key, field, dict)
+    _held(selector, "matchLabels", f"{field}.matchLabels", dict)
+    _held(selector, "matchExpressions", f"{field}.matchExpressions", list)
+
+
+def _check_network(value: Any, field: str) -> None:
+    try:
+        if isinstance(value, str):
+            ip_network(value)
+            return
+    except ValueError:
+        pass
+    raise ValueError(f"{field} is not an address range")
+
+
+def _entries(holder: dict, key: str, field: str) -> list[tuple[str, dict]]:
+    """The mappings of a list, each with its field."""
+    found = []
+    for index, entry in enumerate(_held(holder, key, field, list)):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{field}[{index}] is not a mapping")
+        found.append((f"{field}[{index}]", entry))
+    return found
+
+
+def check_shape(spec: dict) -> None:
+    """Raise ValueError for a NetworkPolicy with a field of another type than
+    the API has, and name the field."""
+    _check_selector(spec, "podSelector", "spec.podSelector")
+    _held(spec, "policyTypes", "spec.policyTypes", list)
+    for direction, key in (("ingress", "from"), ("egress", "to")):
+        for field, rule in _entries(spec, direction, f"spec.{direction}"):
+            _entries(rule, "ports", f"{field}.ports")
+            for place, peer in _entries(rule, key, f"{field}.{key}"):
+                for selector in ("namespaceSelector", "podSelector"):
+                    _check_selector(peer, selector, f"{place}.{selector}")
+                if "ipBlock" not in peer:
+                    continue
+                block = _held(peer, "ipBlock", f"{place}.ipBlock", dict)
+                _check_network(block.get("cidr"), f"{place}.ipBlock.cidr")
+                excluded = f"{place}.ipBlock.except"
+                for index, cidr in enumerate(_held(block, "except", excluded, list)):
+                    _check_network(cidr, f"{excluded}[{index}]")
+
+
 def _policy_types(spec: dict) -> list[str]:
     policy_types = spec.get("policyTypes")
     if policy_types is None or policy_types == []:

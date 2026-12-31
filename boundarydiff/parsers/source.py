@@ -73,7 +73,7 @@ def _raise_walk_error(error: OSError) -> None:
     raise ValueError("Cannot enumerate the scan directory") from error
 
 
-def _scan_paths(
+def scan_paths(
     root: str,
     exclusions: PathExclusions = NO_EXCLUSIONS,
     excluded: list[Tuple[str, bool]] | None = None,
@@ -118,7 +118,7 @@ def source_files(
     root: str, suffixes: Tuple[str, ...], exclusions: PathExclusions = NO_EXCLUSIONS
 ) -> Iterator[Tuple[str, str]]:
     """Read bounded, regular manifest files and retain relative evidence paths."""
-    for path, relative in _scan_paths(root, exclusions):
+    for path, relative in scan_paths(root, exclusions):
         if path.suffix in suffixes:
             yield relative, read_regular(path, relative)
 
@@ -130,7 +130,7 @@ def source_readers(
     that reads it as source_files would. Nothing is opened until then, so the
     caller can leave a file unread. A name that is only an ending is not such
     a file."""
-    for path, relative in _scan_paths(root, exclusions):
+    for path, relative in scan_paths(root, exclusions):
         if path.name.endswith(endings) and path.name not in endings:
             yield relative, partial(read_regular, path, relative)
 
@@ -143,7 +143,7 @@ def excluded_paths(
     would otherwise have read, which is one whose name ends as given. Any
     other excluded file is one that the scan passes over in any case."""
     found: list[Tuple[str, bool]] = []
-    for _ in _scan_paths(root, exclusions, found):
+    for _ in scan_paths(root, exclusions, found):
         pass
     return sorted(
         path
@@ -176,7 +176,7 @@ def excluded_inputs(
     could not be compared with those of another scan.
     """
     found: list[Tuple[str, bool]] = []
-    for _ in _scan_paths(root, exclusions, found):
+    for _ in scan_paths(root, exclusions, found):
         pass
     root_path = Path(root).resolve()
     names = []

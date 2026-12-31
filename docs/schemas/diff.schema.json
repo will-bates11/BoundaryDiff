@@ -383,7 +383,7 @@
           }
         },
         "unmodeled_resources": {
-          "description": "Count of Terraform resources of types that are not evaluated and are no gap. Absent when zero.",
+          "description": "Count of the Terraform and Kubernetes resources that are not evaluated. Absent when zero.",
           "type": "integer",
           "minimum": 1
         },
