@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.52.0 - 2026-12-31
+
 ### Security
 
 - Both CI templates install BoundaryDiff with `python -I -m pip`. Without `-I`,
