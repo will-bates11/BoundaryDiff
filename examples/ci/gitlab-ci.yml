@@ -12,19 +12,37 @@ boundary_scan:
     - python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.51.1"
     - |
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
-        base_sha="${CI_MERGE_REQUEST_DIFF_BASE_SHA:?Missing merge request diff base}"
+        base_sha="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
         head_sha="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
       else
-        base_sha="${CI_COMMIT_BEFORE_SHA:?Missing prior push commit}"
-        head_sha="${CI_COMMIT_SHA:?Missing pushed commit}"
+        base_sha="${CI_COMMIT_BEFORE_SHA:-}"
+        head_sha="$CI_COMMIT_SHA"
       fi
-      git rev-parse --verify --end-of-options "${base_sha}^{commit}" >/dev/null
-      git rev-parse --verify --end-of-options "${head_sha}^{commit}" >/dev/null
+      if ! git rev-parse --verify --quiet --end-of-options "${base_sha}^{commit}" >/dev/null; then
+        echo "The base commit is not in the checkout: '${base_sha}'. The first push of a branch has none, and a force push can remove it."
+        exit 1
+      fi
       boundarydiff pr-diff --repo . --base-ref "$base_sha" --head-ref "$head_sha" --out artifacts --keep-scan-outputs
       # The policy comes from the base revision so a change cannot weaken the
-      # gate that reviews it. The job fails until the policy is merged.
+      # gate that reviews it. The job fails until the policy is merged. For a
+      # merge request it is that of the target branch as it is now: the diff
+      # base is where the source branch starts, which its author chooses.
+      policy_sha="$base_sha"
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
+        target=origin
+        # The pipeline of a fork has the fork as its origin.
+        if [ "$CI_PROJECT_ID" != "$CI_MERGE_REQUEST_PROJECT_ID" ]; then
+          target="${CI_MERGE_REQUEST_PROJECT_URL}.git"
+        fi
+        git fetch --quiet "$target" "refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+        policy_sha="$(git rev-parse --verify FETCH_HEAD)"
+      fi
+      if ! git cat-file -e "${policy_sha}:${POLICY_PATH}"; then
+        echo "The base branch has no ${POLICY_PATH}. Merge the policy first."
+        exit 1
+      fi
       trusted_policy="$(mktemp)"
-      git show "${base_sha}:${POLICY_PATH}" > "$trusted_policy"
+      git show "${policy_sha}:${POLICY_PATH}" > "$trusted_policy"
       boundarydiff policy --diff artifacts/diff.json --policy "$trusted_policy" --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
   artifacts:
     when: always

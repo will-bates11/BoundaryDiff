@@ -3415,13 +3415,22 @@ that every resource was evaluated.
 
 ## CI Snippet
 
-Pass the event's base and head commit SHAs explicitly. Stop if either SHA is
+Pass the base and head commit SHAs explicitly. Stop if either SHA is
 unavailable, and publish diagnostic artifacts even when the policy rejects the change.
-Read the policy from the base revision, or from a location the change author
-cannot edit, so that a change cannot weaken the gate that reviews it.
+
+Compare a branch with the commit that it starts from (`git merge-base`), or
+compare its merge result with the base branch. The tip of the base branch and the
+tip of an older branch differ by the work of others as well: what the base
+branch has removed since shows as added by the change.
+
+Read the policy from the current base branch, or from a location the change author
+cannot edit, so that a change cannot weaken the gate that reviews it. The merge
+base is not enough: whoever starts a branch chooses that commit, and with it an
+older policy.
 
 ```bash
-boundarydiff pr-diff --repo . --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" \
+MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+boundarydiff pr-diff --repo . --base-ref "$MERGE_BASE" --head-ref "$HEAD_SHA" \
   --keep-scan-outputs --out diff
 git show "$BASE_SHA:boundary-policy.yaml" > "$TRUSTED_DIR/boundary-policy.yaml"
 boundarydiff policy --diff diff/diff.json --policy "$TRUSTED_DIR/boundary-policy.yaml" \
@@ -3440,9 +3449,15 @@ Templates for your CI pipelines are available in `examples/ci/`:
 - [GitLab CI](examples/ci/gitlab-ci.yml)
 
 Both templates install BoundaryDiff from this repository at a release tag and
-read `boundary-policy.yaml` from the base revision of the change. Start from
+read `boundary-policy.yaml` from the base branch, or for a push from the commit
+before it. Start from
 [examples/policy.yaml](examples/policy.yaml) and commit your policy under that
-name before enabling the job. The templates have not yet been exercised on
+name before enabling the job. Until then the job fails and says so, as it does
+for the first push of a branch, which has no commit to compare with.
+
+A pull or merge request runs the job as its own branch defines it, so a change
+can edit or remove the job. Have the owners of the gate review changes to the
+job, for example with a code owners rule. The templates have not yet been exercised on
 hosted runners ([#1](https://github.com/will-bates11/BoundaryDiff/issues/1)).
 
 The GitHub template names each action by a full commit SHA, with the release as

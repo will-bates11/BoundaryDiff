@@ -9,6 +9,15 @@ and such changes are called out below.
 
 ### Fixed
 
+- The GitHub template compares a pull request by its merge into the base
+  branch. It compared the tip of the base branch with the head of the request,
+  so a request was blamed for what the base branch had removed after the
+  request was started. Copy the template again to get this and the next change.
+- The GitLab template reads the policy from the target branch as it is now. It
+  read it from the commit that the source branch starts from, so a request
+  could be started from a commit with a weaker policy.
+- Both templates say so when the base commit is not in the checkout or when the
+  base branch has no policy.
 - The documentation again matches the tool. The README named the exposure of a
   Gateway API route as always unknown, and said that S3 bucket policies and
   every type of a provider other than AWS are not evaluated. It did not
