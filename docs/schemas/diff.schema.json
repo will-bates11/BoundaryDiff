@@ -274,7 +274,7 @@
           ]
         },
         "to_boundary": {
-          "description": "Reserved. Null in every artifact written so far.",
+          "description": "Where an RBAC binding grants its role: cluster, or namespace:<name>. Null for any other relationship.",
           "type": [
             "string",
             "null"
@@ -510,7 +510,7 @@
           ]
         },
         "to_boundary": {
-          "description": "Reserved. Null in every artifact written so far.",
+          "description": "Where an RBAC binding grants its role: cluster, or namespace:<name>. Null for any other relationship.",
           "type": [
             "string",
             "null"
@@ -687,6 +687,10 @@
         },
         "exposure": {
           "$ref": "#/definitions/exposure"
+        },
+        "to_boundary": {
+          "description": "Present for an RBAC binding: where it grants its role.",
+          "type": "string"
         }
       }
     },

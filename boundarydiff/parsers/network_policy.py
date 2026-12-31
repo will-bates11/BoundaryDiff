@@ -17,6 +17,7 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.model.text import terminal_text
 
 PRIVATE_RANGES = tuple(
     ip_network(cidr)
@@ -616,7 +617,9 @@ def network_policy_graph(
 
     for diagnostic in sorted(diagnostics):
         warnings.warn(
-            f"{policy['file']}: NetworkPolicy {policy['name']}: {diagnostic}",
+            terminal_text(
+                f"{policy['file']}: NetworkPolicy {policy['name']}: {diagnostic}"
+            ),
             stacklevel=2,
         )
     return BoundaryGraph(

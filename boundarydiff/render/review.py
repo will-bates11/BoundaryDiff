@@ -38,6 +38,11 @@ def exception_line(item: dict) -> str:
             f"Exception expired on {item['expires']}, not applied: "
             f"{item['subject']}: {item['reason']}"
         )
+    if item["status"] == "needs_scope":
+        return (
+            f"Exception not applied, it names no scope ({', '.join(item['scopes'])}): "
+            f"{item['subject']}: {item['reason']}"
+        )
     until = f", expires {item['expires']}" if item["expires"] else ""
     return f"Exception applied: {item['subject']}{until}: {item['reason']}"
 
@@ -230,6 +235,11 @@ def write_review(
                     if item["status"] == "expired":
                         file.write(
                             f"- Expired on {item['expires']}, not applied: {subject}: {reason}\n"
+                        )
+                    elif item["status"] == "needs_scope":
+                        scopes = markdown_text(", ".join(item["scopes"]))
+                        file.write(
+                            f"- Not applied, it names no scope ({scopes}): {subject}: {reason}\n"
                         )
                     else:
                         until = (

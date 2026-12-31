@@ -6,7 +6,11 @@ from typing import Any, Dict, Iterable, List, Tuple
 from boundarydiff.diff.diff import Diff
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
 from boundarydiff.diff.network_peers import admits_no_more, denies_kept
-from boundarydiff.diff.privilege_reach import aggregated_flags, identity_flags
+from boundarydiff.diff.privilege_reach import (
+    aggregated_flags,
+    identity_flags,
+    with_parts,
+)
 from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
     Admits,
@@ -99,6 +103,7 @@ BROAD_SUBJECTS = {
     "identity:group:system:unauthenticated",
     "identity:user:system:anonymous",
 }
+EXEC_RESOURCES = {"pods/exec", "pods/attach", "*/exec", "*/attach"}
 SUBJECT_PREFIXES = ("identity:group:", "identity:user:")
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 ROLE_PREFIX = "boundary:rbac_role:"
@@ -157,7 +162,9 @@ def _rbac_privileges(rules: Any) -> set[str]:
             flags.add("rbac_wildcard_resources")
         if "secrets" in resources and verbs & {"get", "list", "watch", "*"}:
             flags.add("rbac_secrets")
-        if resources & {"pods/exec", "pods/attach"} and verbs & {"create", "get", "*"}:
+        # RBAC takes "*/exec" for that subresource of every resource. It has no
+        # such form for the subresources of one resource.
+        if resources & EXEC_RESOURCES and verbs & {"create", "get", "*"}:
             flags.add("rbac_exec")
         if verbs & {"bind", "escalate", "impersonate"}:
             flags.add("rbac_escalation")
@@ -195,22 +202,34 @@ class Reach:
 
     aggregated holds, for a ClusterRole with an aggregationRule, the flags of
     the ClusterRoles it selects. identities holds, for a node, the flags of
-    what it is granted, itself or as an identity it assumes.
+    what it is granted, itself or as an identity it assumes. everyone holds the
+    roles that are granted to every caller, with the roles that they aggregate.
     """
 
     aggregated: Dict[str, frozenset[str]] = field(default_factory=dict)
     identities: Dict[str, frozenset[str]] = field(default_factory=dict)
+    everyone: frozenset[str] = frozenset()
 
 
 def graph_reach(nodes: Dict[str, Node], edges: Iterable[Edge]) -> Reach:
     """Read from one graph what its nodes hold through other nodes."""
     aggregated = aggregated_flags(nodes, _own_privileges)
+    edges = list(edges)
+    everyone = {
+        edge.to_node
+        for edge in edges
+        if edge.type == EdgeType.CROSSES_BOUNDARY
+        and edge.exposure is None
+        and broad_subject(edge.from_node)
+    }
 
     def granted(node_id: str) -> set[str]:
         held = _own_privileges(node_id, nodes.get(node_id))
         return (held | aggregated.get(node_id, frozenset())) - NOT_GRANTED
 
-    return Reach(aggregated, identity_flags(edges, granted))
+    return Reach(
+        aggregated, identity_flags(edges, granted), with_parts(everyone, nodes)
+    )
 
 
 def node_privileges(
@@ -775,6 +794,11 @@ def score_node(
             held = node_privileges(previous.id, previous, previous_reach)
             gained = [flag for flag in privileges if flag not in held]
             signals.extend(f"privilege_added={flag}" for flag in gained)
+            # The grant of a new binding carries this. A role that everyone
+            # already holds has no new grant when its rules change.
+            if reach and node.id in reach.everyone:
+                score += BROAD_SUBJECT_SCORE
+                signals.append("broad_subject")
 
     for direction, _ in lost_isolation(previous, node):
         score += ISOLATION_LOSS_SCORE[direction]
@@ -1014,6 +1038,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         )
         if edge.exposure is not None:
             findings[-1]["exposure"] = asdict(edge.exposure)
+        if edge.to_boundary is not None:
+            findings[-1]["to_boundary"] = edge.to_boundary
 
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)

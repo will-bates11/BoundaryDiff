@@ -7,6 +7,9 @@ Dependabot is told where to look for them.
 """
 
 import re
+import shlex
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -95,3 +98,39 @@ def test_pre_commit_runs_the_versions_the_gate_installs():
         "black": pinned["black"],
         "ruff-pre-commit": pinned["ruff"],
     }
+
+
+def _install_commands():
+    github = yaml.safe_load(
+        (ROOT / "examples/ci/github-action.yml").read_text(encoding="utf-8")
+    )
+    gitlab = yaml.safe_load(
+        (ROOT / "examples/ci/gitlab-ci.yml").read_text(encoding="utf-8")
+    )
+    lines = [step.get("run", "") for step in github["jobs"]["boundary-scan"]["steps"]]
+    return {
+        name: next(line for line in found if "pip install" in line)
+        for name, found in (
+            ("github", lines),
+            ("gitlab", gitlab["boundary_scan"]["script"]),
+        )
+    }
+
+
+@pytest.mark.parametrize("name", ["github", "gitlab"])
+def test_the_install_step_runs_no_code_of_the_change_under_review(name, tmp_path):
+    # The step runs in the checkout, where a change can add any file.
+    arguments = shlex.split(_install_commands()[name])
+    assert arguments[0] == "python"
+    pip = arguments.index("pip")
+    for module in ("pip", "runpy", "re"):
+        (tmp_path / f"{module}.py").write_text(
+            f"open('planted-{module}', 'w').close()\n", encoding="utf-8"
+        )
+    subprocess.run(
+        [sys.executable, *arguments[1 : pip + 1], "--version"],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=60,
+    )
+    assert list(tmp_path.glob("planted-*")) == []

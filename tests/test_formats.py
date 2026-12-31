@@ -91,6 +91,7 @@ WHOLE_EDGE = Edge(
     exposure=Exposure(ExposureState.PUBLIC, "Service load balancer"),
     network_rule=NetworkRule.INGRESS,
     admits=Admits.ANYONE,
+    to_boundary="cluster",
 )
 BARE_EDGE = Edge(PUBLIC.id, WEB.id, EdgeType.CALLS, [])
 

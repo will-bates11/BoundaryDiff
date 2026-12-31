@@ -1414,7 +1414,10 @@ def _parse_k8s_manifests(
                     evidence=[
                         Evidence(file=binding["file"], resource_name=binding["name"])
                     ],
-                    reason="RoleBinding grants permissions",
+                    # Where the role is granted. The same subject and role
+                    # in another namespace is another grant.
+                    to_boundary=f"namespace:{namespace}",
+                    reason=f"RoleBinding grants permissions in namespace {namespace}",
                 )
             )
 
@@ -1450,6 +1453,7 @@ def _parse_k8s_manifests(
                     evidence=[
                         Evidence(file=binding["file"], resource_name=binding["name"])
                     ],
+                    to_boundary="cluster",
                     reason="ClusterRoleBinding grants permissions",
                 )
             )

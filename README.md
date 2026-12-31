@@ -269,6 +269,7 @@ there are no patterns.
 | `from_node`, `to_node`, `type` | all three, or one of the next two | The relationship that is accepted. `type` is a relationship type, such as `calls`. |
 | `node` | or another form | The node that is accepted. |
 | `excluded_input` | or another form | The file that is accepted under an excluded path (see [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path)). |
+| `scope` | for an RBAC binding | Where the accepted binding grants its role: `namespace:<name>` for a RoleBinding, `cluster` for a ClusterRoleBinding. It is the `to_boundary` of the relationship. |
 | `reason` | yes | Why it is accepted. It is shown wherever the exception is used. |
 | `expires` | no | The last day the exception applies, as `YYYY-MM-DD`. The day is compared in UTC. From the next day on, the rules evaluate what it names again. |
 
@@ -302,11 +303,24 @@ Three things follow from how exceptions are matched:
   Ingress, another rule in an accepted Role. Keep exceptions few, and give
   each an `expires`.
 - An entry for a relationship covers every added relationship of that type
-  between the two nodes.
+  between the two nodes. For an RBAC binding it covers those of the `scope` it
+  names alone. A review of `admin` in the namespace `dev` says nothing about
+  `admin` in `kube-system` or in the whole cluster, so an entry without a
+  scope accepts no binding, and the output names the scopes that the change
+  grants.
+
+```yaml
+exceptions:
+  - from_node: identity:sa:dev:ci
+    to_node: boundary:rbac_cluster_role:admin
+    type: crosses_boundary
+    scope: namespace:dev
+    reason: CI deploys to its own namespace
+```
 
 Each exception that names something in the diff is printed by
 `boundarydiff policy` and listed in the report written with `--report`, with
-its reason, as applied or as expired. An exception that names nothing the
+its reason, as applied, as expired, or as lacking a scope. An exception that names nothing the
 change adds or modifies is not mentioned, which is the usual case once the
 accepted change is merged.
 
@@ -363,7 +377,11 @@ zero, except for NetworkPolicy isolation as described below.
   relationship that leads to one. A grant gains another 3 when its subject is
   everyone (`system:unauthenticated`, `system:anonymous`,
   `system:authenticated`, or `system:serviceaccounts`) and 1 when it comes
-  from a ClusterRoleBinding.
+  from a ClusterRoleBinding. A modified role that everyone holds already gains
+  the same 3, because its new rules reach them without a new binding.
+- A RoleBinding grants its role in its own namespace. The namespace is part of
+  the relationship, so binding the same ServiceAccount to the same ClusterRole
+  in another namespace is a new grant.
 - A relationship in which a workload or an identity assumes an identity gains
   3 when that identity is granted a role or policy with a privilege flag. It
   carries `privileged_identity` and one `identity_privilege=<flag>` for each
@@ -550,7 +568,7 @@ Privilege flags describe what a role or policy grants:
 | `rbac_builtin_admin` | The built-in `cluster-admin`, `admin`, or `edit` ClusterRole. |
 | `rbac_wildcard_verbs`, `rbac_wildcard_resources` | A rule with `*` as a verb or as a resource. |
 | `rbac_secrets` | Read access to `secrets`. |
-| `rbac_exec` | Access to `pods/exec` or `pods/attach`. |
+| `rbac_exec` | Access to `pods/exec` or `pods/attach`, also as `*/exec` or `*/attach`. |
 | `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
 | `iam_escalation` | IAM `iam:*` or `iam:PassRole` allowed on resource `*`. |

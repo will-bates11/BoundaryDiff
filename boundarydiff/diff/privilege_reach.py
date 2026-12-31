@@ -131,12 +131,47 @@ def aggregated_flags(
     the cluster alone adds nothing here. A role selects among the roles of
     its own environment.
     """
+    parts = _aggregated_parts(nodes)
+    if not parts:
+        return {}
+    flags = {
+        node_id: set(own(node_id, node))
+        for node_id, node in nodes.items()
+        if node_id.startswith(CLUSTER_ROLE_PREFIX)
+    }
+    flags[EVERY_CLUSTER_ROLE] = set().union(*flags.values())
+    _spread(flags, parts)
+    received = {
+        node_id: frozenset().union(*(flags[part] for part in selected))
+        for node_id, selected in parts.items()
+    }
+    return {node_id: held for node_id, held in received.items() if held}
+
+
+def with_parts(roles: Iterable[str], nodes: Dict[str, Node]) -> frozenset[str]:
+    """The given roles and every ClusterRole whose rules they aggregate."""
+    found = set(roles)
+    parts = _aggregated_parts(nodes) if found else {}
+    pending = list(found)
+    while pending:
+        for part in parts.get(pending.pop(), ()):
+            if part == EVERY_CLUSTER_ROLE:
+                return frozenset(
+                    found | {i for i in nodes if i.startswith(CLUSTER_ROLE_PREFIX)}
+                )
+            if part not in found:
+                found.add(part)
+                pending.append(part)
+    return frozenset(found)
+
+
+def _aggregated_parts(nodes: Dict[str, Node]) -> Dict[str, list[str]]:
+    """The ClusterRoles that each aggregated ClusterRole selects."""
     roles = [
         (node_id, node)
         for node_id, node in nodes.items()
         if node_id.startswith(CLUSTER_ROLE_PREFIX)
     ]
-    flags = {node_id: set(own(node_id, node)) for node_id, node in roles}
     parts: Dict[str, list[str]] = {}
     checks = 0
     for node_id, node in roles:
@@ -157,15 +192,7 @@ def aggregated_flags(
                 for selector in selectors
             )
         ]
-    if not parts:
-        return {}
-    flags[EVERY_CLUSTER_ROLE] = set().union(*flags.values())
-    _spread(flags, parts)
-    received = {
-        node_id: frozenset().union(*(flags[part] for part in selected))
-        for node_id, selected in parts.items()
-    }
-    return {node_id: held for node_id, held in received.items() if held}
+    return parts
 
 
 def _environment(node_id: str) -> str:

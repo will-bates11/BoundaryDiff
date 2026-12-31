@@ -21,6 +21,7 @@ from boundarydiff.diff.risk import (
 from boundarydiff.model.boundary import Admits, EdgeType, ExposureState
 from boundarydiff.model.coverage import listed, new_excluded_inputs
 from boundarydiff.model.generator import mismatches
+from boundarydiff.model.text import terminal_text
 
 EDGE_TYPES = {edge_type.value for edge_type in EdgeType}
 
@@ -56,7 +57,11 @@ EXCEPTION_FIELDS = {
     *(field for form in EXCEPTION_FORMS for field in form),
     "reason",
     "expires",
+    "scope",
 }
+# Where an RBAC binding grants its role, as in to_boundary of a relationship.
+SCOPE = re.compile(r"cluster|namespace:[^\s:]+")
+SCOPE_FORMS = "cluster or namespace:<name>"
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -67,7 +72,9 @@ class PolicyException:
 
     It names what is accepted and not one state of it, so while it applies
     every change to that node or relationship passes. That is why it has to
-    say why, can say until when, and is reported whenever it is used.
+    say why, can say until when, and is reported whenever it is used. A
+    relationship that grants a role in one namespace or in the whole cluster
+    is accepted for the scope that the exception names and for no other.
     """
 
     node: str | None
@@ -75,6 +82,7 @@ class PolicyException:
     excluded_input: str | None
     reason: str
     expires: datetime.date | None
+    scope: str | None = None
 
     @property
     def kind(self) -> str:
@@ -87,7 +95,8 @@ class PolicyException:
         if self.relationship is None:
             return str(self.excluded_input or self.node)
         source, target, edge_type = self.relationship
-        return f"{source} -> {target} ({edge_type})"
+        scope = f", {self.scope}" if self.scope else ""
+        return f"{source} -> {target} ({edge_type}{scope})"
 
     def record(self, status: str) -> Dict[str, Any]:
         return {
@@ -160,9 +169,15 @@ def _read_exceptions(entries: Any) -> List[PolicyException]:
             if "type" not in entry
             else (entry["from_node"], entry["to_node"], entry["type"])
         )
+        scope = entry.get("scope")
+        if "scope" in entry:
+            if relationship is None:
+                raise ValueError(f"Exception {index} scope applies to a relationship")
+            if not isinstance(scope, str) or not SCOPE.fullmatch(scope):
+                raise ValueError(f"Exception {index} scope must be {SCOPE_FORMS}")
         # One entry for one thing, so that what is reported as applied is the
         # reason and the expiry that decided.
-        key = tuple((field, entry[field]) for field in named)
+        key = (*((field, entry[field]) for field in named), ("scope", scope))
         if key in seen:
             raise ValueError(f"Exception {index} repeats exception {seen[key]}")
         seen[key] = index
@@ -173,6 +188,7 @@ def _read_exceptions(entries: Any) -> List[PolicyException]:
                 entry.get("excluded_input"),
                 " ".join(reason.split()),
                 expires,
+                scope,
             )
         )
     return exceptions
@@ -290,13 +306,17 @@ def check_policy(
     findings = risk.get("findings", [])
 
     day = today or datetime.datetime.now(datetime.timezone.utc).date()
-    added_edges = {
-        (edge.from_node, edge.to_node, edge.type.value) for edge in diff.added_edges
-    }
+    # The scopes of the relationships that the change adds, None for one that
+    # has no scope.
+    added_edges: Dict[Tuple[str, str, str], set[str | None]] = {}
+    for edge in diff.added_edges:
+        added_edges.setdefault(
+            (edge.from_node, edge.to_node, edge.type.value), set()
+        ).add(edge.to_boundary)
     added_nodes = {node.id for node in diff.added_nodes}
     new_files = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
     reviewed_files: set[str] = set()
-    excepted_edges: set[Tuple[str, str, str]] = set()
+    excepted_edges: set[Tuple[str, str, str, str | None]] = set()
     excepted_nodes: set[str] = set()
     for exception in declared:
         if exception.excluded_input is not None:
@@ -304,7 +324,16 @@ def check_policy(
         elif exception.relationship is None:
             met = exception.node in added_nodes
         else:
-            met = exception.relationship in added_edges
+            scopes = added_edges.get(exception.relationship, set())
+            met = exception.scope in scopes
+            if not met and scopes and exception.scope is None:
+                # Accepting a grant wherever it is made would accept one for
+                # the whole cluster with a review of one namespace.
+                if exceptions is not None:
+                    exceptions.append(
+                        exception.record("needs_scope")
+                        | {"scopes": sorted(filter(None, scopes))}
+                    )
         if not met:
             # A removal is not evaluated, and an exception for something the
             # change does not touch has nothing to say about this decision.
@@ -318,7 +347,7 @@ def check_policy(
         elif exception.relationship is None:
             excepted_nodes.add(str(exception.node))
         else:
-            excepted_edges.add(exception.relationship)
+            excepted_edges.add((*exception.relationship, exception.scope))
         if exceptions is not None:
             exceptions.append(exception.record("expired" if expired else "applied"))
 
@@ -328,6 +357,7 @@ def check_policy(
                 finding.get("from_node"),
                 finding.get("to_node"),
                 finding.get("edge_type"),
+                finding.get("to_boundary"),
             ) in excepted_edges
         if finding.get("kind") == "inputs":
             return excluded_inputs_finding(diff, reviewed_files) is None
@@ -375,7 +405,12 @@ def check_policy(
             for edge in diff.added_edges:
                 if edge.type.value not in ingress_edge_types:
                     continue
-                if (edge.from_node, edge.to_node, edge.type.value) in excepted_edges:
+                if (
+                    edge.from_node,
+                    edge.to_node,
+                    edge.type.value,
+                    edge.to_boundary,
+                ) in excepted_edges:
                     continue
                 context = {
                     "from_node": edge.from_node,
@@ -399,7 +434,7 @@ def check_policy(
                                 notices.append(
                                     _violation(rule_type, message, "medium", 0, context)
                                 )
-                            warnings.warn(message, stacklevel=2)
+                            warnings.warn(terminal_text(message), stacklevel=2)
                     if state != ExposureState.PUBLIC:
                         continue
                 elif edge.from_node not in PUBLIC_NODES and not matches_marker(
@@ -418,7 +453,7 @@ def check_policy(
                             notices.append(
                                 _violation(rule_type, message, "medium", 0, context)
                             )
-                        warnings.warn(message, stacklevel=2)
+                        warnings.warn(terminal_text(message), stacklevel=2)
                     if handling != "block":
                         continue
                 finding = risk_by_edge.get(

@@ -7,6 +7,33 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Security
+
+- Both CI templates install BoundaryDiff with `python -I -m pip`. Without `-I`,
+  Python loads a `pip.py` from the checkout, so a change could run its own code
+  in the job before the gate and replace the tool that decides. Copy the
+  template again, or add `-I` to the install line of your job.
+- The namespace of a RoleBinding is part of its relationship. A second binding
+  of the same subject and ClusterRole in another namespace was no change at
+  all. The first diff between a base artifact of an older version and a new
+  scan reports every RBAC binding once.
+- A policy exception for an RBAC binding names the `scope` it accepts,
+  `namespace:<name>` or `cluster`. An entry that was reviewed for one namespace
+  also accepted a binding for the whole cluster. **An entry without a scope no
+  longer accepts a binding**, and `policy` prints which scopes the change
+  grants. Exceptions for other relationships are unchanged.
+- `*/exec` and `*/attach` carry `rbac_exec`, as `pods/exec` does.
+- A change to a role that is granted to everyone, such as
+  `system:unauthenticated`, scores 3 more unless it adds no grant.
+- Names from the scanned input are printed as one line, with control
+  characters written out. A line break in a name could write a line of its own
+  into a CI log, which a runner can take for a command.
+
+### Added
+
+- Relationships of RBAC bindings record `to_boundary`, and so do their
+  findings. The field was reserved before.
+
 ## 0.51.2 - 2026-12-31
 
 ### Fixed

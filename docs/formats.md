@@ -153,10 +153,10 @@ A relationship is an entry of `edges`.
 | `network_rule` | string | when a network rule declares the relationship | `ingress` or `egress`. A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy rule, or a security group rule. |
 | `admits` | string | on a relationship with public exposure whose target has an access policy that the scan evaluated | Who that policy lets in: `anyone`, `addresses` (requests from the source addresses that the policy lists), or `principals` (requests that an IAM principal signed, or that log in to a domain with fine-grained access control). Set for an OpenSearch or Elasticsearch domain outside a VPC, and for a public OpenSearch Serverless collection, which always admits `principals`, and for an S3 bucket whose policy or ACL is public, which admits `anyone` or `addresses`. The `restricted_access` setting of `no_new_public_ingress` decides what the rule does with `addresses` and `principals`. |
 | `from_boundary` | null | always | Reserved. No version has written a value. |
-| `to_boundary` | null | always | Reserved. No version has written a value. |
+| `to_boundary` | string or null | always | Where an RBAC binding grants its role: `namespace:<name>` for a RoleBinding, `cluster` for a ClusterRoleBinding. Null for any other relationship, and in artifacts of version 0.51.2 and older. |
 
-Two relationships are the same when their nodes, type, reason, and exposure
-are the same. Evidence is not part of that, so moving a manifest to another
+Two relationships are the same when their nodes, type, reason, exposure, and
+`to_boundary` are the same. Evidence is not part of that, so moving a manifest to another
 file is no change.
 
 ### Relationship types
@@ -582,6 +582,7 @@ A finding:
 | `to_node` | string | on a relationship finding | ID of the target node. |
 | `edge_type` | string | on a relationship finding | The `type` of the relationship. |
 | `exposure` | object | on a relationship finding with exposure | The `exposure` of the relationship. |
+| `to_boundary` | string | on a finding of an RBAC binding | The `to_boundary` of the relationship. |
 | `removed_inputs` | array of strings | on an inputs finding | The `inputs` of the base coverage that the head coverage lacks, sorted. |
 | `excluded_inputs` | array of strings | on an inputs finding | The `excluded_inputs` of the head coverage that the base coverage lacks, sorted. |
 
@@ -611,7 +612,7 @@ compares it with the score that was written.
 | `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. |
 | `privilege` | both | 3 | Carries one privilege flag of the role, policy, or identity. The points are added once, however many flags there are. |
 | `aggregated_privilege` | both | 0 | A privilege flag of a ClusterRole comes from a role aggregated into it. |
-| `broad_subject` | relationship | 3 | A grant to every authenticated user, every ServiceAccount, or every unauthenticated caller. |
+| `broad_subject` | both | 3 | A grant to every authenticated user, every ServiceAccount, or every unauthenticated caller, or a modified role that is granted to one of them, itself or through a role that aggregates it. |
 | `cluster_scope` | relationship | 1 | A grant made by a ClusterRoleBinding. |
 | `network_exposure_rule` | relationship | 1 | The relationship has `network_rule`. |
 | `node_type` | node | base | Carries the node type, which decides the base score. |

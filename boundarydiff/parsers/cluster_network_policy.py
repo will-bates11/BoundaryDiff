@@ -75,6 +75,7 @@ from boundarydiff.model.boundary import (
     Node,
 )
 from boundarydiff.model.coverage import CoverageGap
+from boundarydiff.model.text import terminal_text
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
@@ -963,6 +964,8 @@ def evaluate_cluster_policies(
     result.nodes = list(evaluator.nodes.values())
     for (file, kind, name), diagnostics in sorted(evaluator.diagnostics.items()):
         for diagnostic in sorted(diagnostics):
-            warnings.warn(f"{file}: {kind} {name}: {diagnostic}", stacklevel=2)
+            warnings.warn(
+                terminal_text(f"{file}: {kind} {name}: {diagnostic}"), stacklevel=2
+            )
             result.gaps.append(CoverageGap(UNRESOLVED, file, name, diagnostic))
     return result

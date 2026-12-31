@@ -18,6 +18,7 @@ from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import OPTION as ENVIRONMENT_OPTION
 from boundarydiff.model.environment import named_environments
 from boundarydiff.model.generator import generator_to_dict, mismatches, this_build
+from boundarydiff.model.text import terminal_text
 from boundarydiff.parsers.cloud_identity import relate_cloud_identities
 from boundarydiff.parsers.environments import parse_k8s_environments
 from boundarydiff.parsers.gateway_api import named_gateway_classes
@@ -587,6 +588,11 @@ def _diff_payload(diff_result: Diff, risk_report: Dict[str, Any]) -> Dict[str, A
     return data
 
 
+def _say(message: str, *, fg: Optional[str] = None, err: bool = False) -> None:
+    """Print one line. Names in it can come from the scanned input."""
+    typer.secho(terminal_text(message), fg=fg, err=err)
+
+
 def _write_diff_output(
     diff_result: Diff, out_dir: str, risk_report: Dict[str, Any]
 ) -> None:
@@ -605,7 +611,7 @@ def _compute_and_write_diff(
     diff_result = compute_diff(base_graph, head_graph)
     risk_report = assess_diff_risk(diff_result, head_graph=head_graph)
     _write_diff_output(diff_result, out, risk_report)
-    typer.echo(
+    _say(
         f"Scan coverage: base {coverage_summary(diff_result.base_coverage)}; "
         f"head {coverage_summary(diff_result.head_coverage)}"
     )
@@ -728,7 +734,7 @@ def scan(
                 raise ValueError("Supply --path or at least one resolved input")
             graph = merge_graphs(graphs)
     except Exception as e:
-        typer.secho(f"Error scanning source: {e}", fg=typer.colors.RED)
+        _say(f"Error scanning source: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     try:
@@ -742,17 +748,17 @@ def scan(
         if format in [OutputFormat.HTML, OutputFormat.ALL]:
             render_html(graph, out)
     except Exception as e:
-        typer.secho(f"Error rendering output: {e}", fg=typer.colors.RED)
+        _say(f"Error rendering output: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
-    typer.echo(f"Scan coverage: {coverage_summary(graph.coverage)}")
+    _say(f"Scan coverage: {coverage_summary(graph.coverage)}")
     if path is not None:
         source = f"{path}@{ref}" if ref else path
-        typer.echo(f"Scanned {source} and output to {out}")
+        _say(f"Scanned {source} and output to {out}")
     else:
-        typer.echo(f"Scanned resolved inputs and output to {out}")
+        _say(f"Scanned resolved inputs and output to {out}")
     if require_complete and (graph.coverage is None or graph.coverage.gaps):
-        typer.secho(
+        _say(
             "Error scanning source: coverage is incomplete or unavailable",
             fg=typer.colors.RED,
         )
@@ -778,26 +784,26 @@ def diff(
         base_graph = read_graph(Path(base) / "boundaries.json")
         head_graph = read_graph(Path(head) / "boundaries.json")
     except (OSError, RecursionError, ValueError) as exc:
-        typer.secho(f"Error loading scan output: {exc}", fg=typer.colors.RED)
+        _say(f"Error loading scan output: {exc}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     try:
         risk_report = _compute_and_write_diff(base_graph, head_graph, out)
     except Exception as e:
-        typer.secho(f"Error writing diff output: {e}", fg=typer.colors.RED)
+        _say(f"Error writing diff output: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     # Scans of different versions differ where the infrastructure does not.
     problems = mismatches(base_graph.generator, head_graph.generator)
     for problem in problems:
         if require_same_version:
-            typer.secho(f"Error: {problem}", fg=typer.colors.RED)
+            _say(f"Error: {problem}", fg=typer.colors.RED)
         else:
-            typer.secho(f"Warning: {problem}", fg=typer.colors.YELLOW, err=True)
+            _say(f"Warning: {problem}", fg=typer.colors.YELLOW, err=True)
     if problems and require_same_version:
         raise typer.Exit(code=1)
 
-    typer.echo(
+    _say(
         f"Diffed {base} vs {head} and output to {out} "
         f"(risk score={risk_report['summary']['total_score']}, "
         f"max severity={risk_report['summary']['max_severity']})"
@@ -838,7 +844,7 @@ def pr_diff(
 ):
     """Diff PR-style refs directly from git (e.g. main vs HEAD)."""
     if not os.path.exists(repo):
-        typer.secho(f"Error: Path {repo} does not exist", fg=typer.colors.RED)
+        _say(f"Error: Path {repo} does not exist", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     try:
@@ -869,10 +875,10 @@ def pr_diff(
 
         risk_report = _compute_and_write_diff(base_graph, head_graph, out)
     except Exception as e:
-        typer.secho(f"Error running pr-diff: {e}", fg=typer.colors.RED)
+        _say(f"Error running pr-diff: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
-    typer.echo(
+    _say(
         f"Diffed {resolved_base} vs {resolved_head} and output to {out} "
         f"(risk score={risk_report['summary']['total_score']}, "
         f"max severity={risk_report['summary']['max_severity']})"
@@ -934,7 +940,7 @@ def explain(
 ):
     """Explain the diff in risk-oriented terms."""
     if not os.path.exists(diff):
-        typer.secho(f"Error: {diff} not found", fg=typer.colors.RED)
+        _say(f"Error: {diff} not found", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     try:
@@ -946,33 +952,33 @@ def explain(
             diff_data.get("risk"), risk_report
         )
     except (OSError, RecursionError, ValueError) as e:
-        typer.secho(f"Error explaining diff: {e}", fg=typer.colors.RED)
+        _say(f"Error explaining diff: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     findings = risk_report["findings"]
-    typer.echo("Risk-oriented explanation:")
+    _say("Risk-oriented explanation:")
     if findings:
         for finding in findings[:10]:
             severity = str(finding.get("severity", "low")).upper()
             score = finding.get("score", 0)
             reason = f": {finding['reason']}" if finding.get("reason") else ""
             if finding.get("kind") == "edge":
-                typer.echo(
+                _say(
                     f"[{severity} score={score}] "
                     f"{finding.get('from_node')} -> {finding.get('to_node')} "
                     f"({finding.get('edge_type')}){reason}"
                 )
             elif finding.get("kind") == "node":
-                typer.echo(
+                _say(
                     f"[{severity} score={score}] "
                     f"{finding.get('id')} ({finding.get('node_type')}){reason}"
                 )
             else:
-                typer.echo(f"[{severity} score={score}] {finding.get('id')}{reason}")
+                _say(f"[{severity} score={score}] {finding.get('id')}{reason}")
     else:
-        typer.echo("No risk findings.")
+        _say("No risk findings.")
     if context_missing and findings:
-        typer.echo(
+        _say(
             "Note: scored from the diff file alone. A privilege, datastore, or "
             "exposure that the change does not touch is not counted, so a score "
             "can be lower than in diff.md. Supply --base-snapshot and "
@@ -996,10 +1002,10 @@ def policy(
 ):
     """Check diff against policy."""
     if not os.path.exists(diff):
-        typer.secho(f"Error: {diff} not found", fg=typer.colors.RED)
+        _say(f"Error: {diff} not found", fg=typer.colors.RED)
         raise typer.Exit(code=1)
     if not os.path.exists(policy):
-        typer.secho(f"Error: {policy} not found", fg=typer.colors.RED)
+        _say(f"Error: {policy} not found", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     try:
@@ -1025,7 +1031,7 @@ def policy(
             )
         diff_data = _diff_payload(diff_obj, risk_report)
     except (OSError, RecursionError, ValueError) as exc:
-        typer.secho(f"Error checking policy: {exc}", fg=typer.colors.RED)
+        _say(f"Error checking policy: {exc}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     notices: list[dict[str, Any]] = []
@@ -1055,12 +1061,12 @@ def policy(
             write_review(report, diff_obj, risk_report, violations, notices, exceptions)
     except Exception as e:
         operation = "running OPA policy" if rego else "checking policy"
-        typer.secho(f"Error {operation}: {e}", fg=typer.colors.RED)
+        _say(f"Error {operation}: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
     # An exception stays visible in every decision it takes part in.
     for item in exceptions:
-        typer.secho(exception_line(item), fg=typer.colors.YELLOW)
+        _say(exception_line(item), fg=typer.colors.YELLOW)
 
     if violations:
         for violation in violations:
@@ -1068,20 +1074,20 @@ def policy(
             score = int(violation.get("score", 0))
             message = violation.get("message", "Policy violation")
             if rego:
-                typer.secho(f"Violation: {message}", fg=typer.colors.RED)
+                _say(f"Violation: {message}", fg=typer.colors.RED)
             else:
-                typer.secho(
+                _say(
                     f"Violation [{severity} score={score}] {message} (rule {violation['rule']})",
                     fg=typer.colors.RED,
                 )
         raise typer.Exit(code=1)
 
     if rego:
-        typer.secho("No policy violations (OPA)", fg=typer.colors.GREEN)
+        _say("No policy violations (OPA)", fg=typer.colors.GREEN)
         return
 
     summary = risk_report.get("summary", {})
-    typer.secho(
+    _say(
         "No policy violations "
         f"(risk score={summary.get('total_score', 0)}, "
         f"max severity={summary.get('max_severity', 'low')})",
