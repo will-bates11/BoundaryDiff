@@ -7,9 +7,9 @@ Terraform role of that name where the scan declares exactly one.
 
 The annotation asks for the identity, and the cloud side decides. The trust
 policy of a role that the scan declares is compared with the service account.
-The IAM binding of a Google service account and the federated credential of an
-Azure identity are not in anything that a scan reads, so such a relationship
-can be reported and not work.
+So are the IAM bindings of a Google service account and the federated
+credentials of an Azure identity. An identity that the scan holds none of keeps
+the relationship, which can then be reported and not work.
 
 An aws_eks_pod_identity_association gives a service account a role without an
 annotation. Terraform declares it, so its relationship is in the Terraform
@@ -28,11 +28,13 @@ from boundarydiff.model.environment import (
     IAM_ROLE_PREFIX,
     split_environment,
 )
+from boundarydiff.parsers.identity_bindings import GOOGLE_EMAIL, Binding, lets_in
 from boundarydiff.parsers.web_identity import trusts
 
 SERVICE_ACCOUNT_PREFIX = "identity:sa:"
 UNRESOLVED = "k8s.service_account_identity_unresolved"
 AMBIGUOUS = "k8s.service_account_role_ambiguous"
+UNMODELED = "terraform.resource_type_unmodeled"
 UNREADABLE = "k8s.service_account_trust_unresolved"
 ASSOCIATION_UNRESOLVED = "terraform.service_account_unresolved"
 ASSOCIATION_AMBIGUOUS = "terraform.service_account_ambiguous"
@@ -78,7 +80,7 @@ ANNOTATIONS = (
     Annotation(
         "iam.gke.io/gcp-service-account",
         GOOGLE_ACCOUNT_PREFIX,
-        re.compile(r"([a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9.-]*\.gserviceaccount\.com)"),
+        re.compile(rf"({GOOGLE_EMAIL})"),
     ),
     Annotation(
         "azure.workload.identity/client-id",
@@ -132,6 +134,12 @@ def _account(node_id: str) -> tuple[str, str]:
     return namespace, name
 
 
+def _known(namespace: str) -> str | None:
+    # A manifest without a namespace gets one when it is applied, so nothing
+    # is said about an account that seems to be in this one.
+    return None if namespace == DEFAULT_NAMESPACE else namespace
+
+
 def _users(kubernetes: BoundaryGraph) -> dict[str, set[str]]:
     """The service accounts of each workload that mounts no token of its own."""
     users: dict[str, set[str]] = {}
@@ -153,7 +161,8 @@ def match_declared_roles(
 
     A declared role whose trust policy does not let the service account in is
     not related to it. The node of the service account records the role instead.
-    A trust policy that cannot be read keeps the relationship, with a gap.
+    A trust policy that cannot be read keeps the relationship, with a gap. The
+    bindings of Google and Azure identities are treated the same way.
     """
     declared: dict[str, list[str]] = {}
     for node in terraform.nodes:
@@ -194,7 +203,7 @@ def match_declared_roles(
         node.id: (node.metadata or {}).get("policy_statements")
         for node in terraform.nodes
     }
-    # (service account, role) that the trust policy does not let in.
+    # (service account, identity) that the identity does not let in.
     refused: set[tuple[str, str]] = set()
     for edge in kubernetes.edges:
         role_id = replaced.get(edge.to_node)
@@ -205,10 +214,7 @@ def match_declared_roles(
         ):
             continue
         namespace, name = _account(edge.from_node)
-        # A manifest without a namespace gets one when it is applied, so
-        # nothing is said about an account that seems to be in this one.
-        known = None if namespace == DEFAULT_NAMESPACE else namespace
-        trusted = trusts(statements[role_id], known, name)
+        trusted = trusts(statements[role_id], _known(namespace), name)
         if trusted is False:
             refused.add((edge.from_node, role_id))
         elif trusted is None:
@@ -220,6 +226,31 @@ def match_declared_roles(
                     item.resource_name or "",
                     f"Whether the trust policy of the role {role_name} allows "
                     f"the service account {namespace}/{name} cannot be read",
+                )
+                for item in edge.evidence
+            )
+    bindings: dict[str, list[Binding]] = {}
+    for binding in terraform.bindings:
+        bindings.setdefault(binding.identity, []).append(binding)
+    for edge in kubernetes.edges:
+        if not edge.to_node.startswith(
+            (GOOGLE_ACCOUNT_PREFIX, AZURE_IDENTITY_PREFIX)
+        ) or not edge.from_node.startswith(SERVICE_ACCOUNT_PREFIX):
+            continue
+        namespace, name = _account(edge.from_node)
+        # Those of an identity that is not known can be of this one.
+        own = [*bindings.get(edge.to_node, ()), *bindings.get("", ())]
+        admitted = lets_in(own, edge.to_node, _known(namespace), name)
+        if admitted is False:
+            refused.add((edge.from_node, edge.to_node))
+        elif admitted is None:
+            gaps.extend(
+                CoverageGap(
+                    UNREADABLE,
+                    item.file,
+                    item.resource_name or "",
+                    f"Whether {edge.to_node} lets the service account "
+                    f"{namespace}/{name} in cannot be read from its bindings",
                 )
                 for item in edge.evidence
             )
@@ -255,6 +286,48 @@ def match_declared_roles(
         ],
         edges=[edge for edge in related if works(edge)],
         coverage=_with_gaps(kubernetes, gaps),
+    )
+
+
+def settle_bindings(
+    kubernetes: BoundaryGraph, terraform: BoundaryGraph
+) -> BoundaryGraph:
+    """The Terraform scan without the gaps of the bindings that the graph shows.
+
+    A binding shows where each service account that it lets in is annotated
+    with the identity, which gives the relationship. Any other one grants
+    something that is in no relationship, and stays a coverage gap.
+    """
+    asking: dict[str, list[tuple[str | None, str]]] = {}
+    for edge in kubernetes.edges:
+        if edge.from_node.startswith(SERVICE_ACCOUNT_PREFIX):
+            namespace, name = _account(edge.from_node)
+            asking.setdefault(edge.to_node, []).append((_known(namespace), name))
+    settled = {
+        (binding.file, binding.resource)
+        for binding in terraform.bindings
+        if binding.settled
+        and all(
+            any(
+                item.is_account(*account)
+                for account in asking.get(binding.identity, ())
+            )
+            for item in binding.admitted
+        )
+    }
+    if not settled or terraform.coverage is None:
+        return terraform
+    return replace(
+        terraform,
+        coverage=replace(
+            terraform.coverage,
+            gaps=tuple(
+                gap
+                for gap in terraform.coverage.gaps
+                if gap.code != UNMODELED or (gap.file, gap.resource) not in settled
+            ),
+            unmodeled_resources=terraform.coverage.unmodeled_resources - len(settled),
+        ),
     )
 
 
@@ -345,4 +418,5 @@ def relate_cloud_identities(
     # The trust policy that lets an annotated account in is another statement
     # than the one for an association, so the annotations are settled first.
     matched = match_declared_roles(kubernetes, terraform)
-    return list(match_associations(matched, terraform))
+    settled = settle_bindings(kubernetes=matched, terraform=terraform)
+    return list(match_associations(matched, settled))

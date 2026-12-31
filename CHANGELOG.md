@@ -9,6 +9,15 @@ and such changes are called out below.
 
 ### Added
 
+- The IAM bindings of a Google service account, and in a plan the federated
+  credentials of an Azure identity, are compared with the ServiceAccounts that
+  are annotated with it. One that they do not let in is not related to the
+  identity, which its node records in `not_trusted_by`. A binding that cannot
+  be read keeps the relationship and records
+  `k8s.service_account_trust_unresolved`. An identity without a binding in the
+  scan is related as before. The first diff across this upgrade reports the
+  relationships that do not work as removed. See
+  [Kubernetes workloads](README.md#kubernetes-workloads).
 - `aws_eks_addon` is evaluated in a source scan and with `--terraform-plan`:
   an add-on that has a `service_account_role_arn` or a
   `pod_identity_association` block is the workload `workload:eks_addon:<name>`

@@ -80,6 +80,7 @@ from boundarydiff.parsers.iam_policy import (
     read_policy_document,
     unread_policies_hash,
 )
+from boundarydiff.parsers.identity_bindings import Binding, source_bindings
 from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.resource_policy import (
     ACCESS_TYPES,
@@ -2010,7 +2011,9 @@ def parse_terraform_files(
     reserved: set[str] = set()
     elsewhere = buckets_by_name(modules)
     access = ResourceAccess()
+    bindings: list[Binding] = []
     for scope in sorted(modules):
+        bindings += source_bindings(modules[scope], named_values(modules[scope]))
         nodes, module_edges, module_gaps, declarations, count, granted = _parse_module(
             modules[scope], scope, frozenset(reserved), elsewhere, access
         )
@@ -2058,4 +2061,5 @@ def parse_terraform_files(
         coverage=ScanCoverage.collect(
             inputs, gaps, ("terraform-source",) if inputs else (), unmodeled
         ),
+        bindings=bindings,
     )

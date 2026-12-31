@@ -48,6 +48,10 @@ rules may change before 1.0.
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
   - `aws_eks_pod_identity_association`, which gives a ServiceAccount a role,
     and the roles that an `aws_eks_addon` gives its service accounts
+  - `google_service_account_iam_member`, `google_service_account_iam_binding`,
+    `google_service_account_iam_policy`, and, in a plan,
+    `azurerm_federated_identity_credential`, compared with the annotated
+    ServiceAccounts of the scan and nothing else
   - `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
     `aws_redshift_cluster`, `aws_elasticache_cluster`,
     `aws_elasticache_replication_group`, `aws_docdb_cluster`,
@@ -2249,9 +2253,8 @@ of a CronJob, or the Pod itself.
     `<kind> uses ServiceAccount <name>, annotated with <annotation>`, and
     none to the service account.
   - Whether a declared role trusts the service account is checked, as the
-    next item describes. Whether a Google service account or an Azure
-    identity does is not, so that relationship says what the manifests ask
-    for.
+    next item describes, and so are the bindings of a Google service account
+    and of an Azure identity, as the item after it does.
   - With `--terraform-plan` and `--rendered-kubernetes` the role is matched
     in the same way, against the roles of the plan by the name that the plan
     holds for each.
@@ -2279,6 +2282,43 @@ of a CronJob, or the Pod itself.
     a relationship can be reported and not work.
   - A policy that lets every service account in is the privilege flag
     `wildcard_subject` of the role.
+- **Bindings of an annotated Google or Azure identity.** The identity decides
+  here as well. The scan compares its bindings with each service account that
+  is annotated with it:
+  - A Google service account lets in the member
+    `serviceAccount:<project>.svc.id.goog[<namespace>/<name>]`, or a
+    `principal://` or `principalSet://` of the workload identity pool of a
+    cluster, of `roles/iam.workloadIdentityUser`. The member is read from
+    `google_service_account_iam_member`, `google_service_account_iam_binding`,
+    and `google_service_account_iam_policy`, in a source scan and with
+    `--terraform-plan`. The account can be written out or be a reference to a
+    `google_service_account` whose `account_id` and `project` are known.
+  - An Azure identity lets in the `subject` of an
+    `azurerm_federated_identity_credential`. It is read with
+    `--terraform-plan` alone, and only for an
+    `azurerm_user_assigned_identity` that exists, because Azure assigns the
+    client ID that the annotation names when it creates the identity.
+  - An identity whose bindings in the scan name other service accounts of a
+    cluster, and not this one, gives no relationship. The node of the service
+    account records it in `not_trusted_by`.
+  - An identity without such a binding in the scan keeps the relationship,
+    because its bindings can be in another repository. Bindings of one
+    identity in several places are not known to be complete: a scan that has
+    some of them does not see what the others let in.
+  - A binding that may name the service account and is not written out, such
+    as one with a variable or of a custom role, keeps the relationship and
+    records `k8s.service_account_trust_unresolved`.
+  - A Google binding is not a coverage gap when each service account
+    that it lets in is related to the identity. One that lets in anyone else,
+    or that has a condition, stays a `terraform.resource_type_unmodeled` gap,
+    since what it grants is not in the graph.
+  - The project of the member and the issuer of the credential are not
+    compared with the cluster. What the identity itself is granted in Google
+    Cloud or Azure is not read.
+  - On AKS the label `azure.workload.identity/use: "true"` makes a cluster
+    hand a pod its token. The scan does not ask for it, because a pod can
+    mount such a token without the label. A pod that does neither is
+    related to the identity and cannot use it.
 - **EKS Pod Identity.** An `aws_eks_pod_identity_association` gives the
   service account that it names an `assumes_identity` relationship to its
   `role_arn`, and to its `target_role_arn` when it has one, with the reason
@@ -3431,11 +3471,10 @@ Detection:
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,
   for its own service account or another one.
-- Whether a Google service account or an Azure identity trusts an annotated
-  service account is not checked, because no Google or Azure resource is
-  read ([#89](https://github.com/will-bates11/BoundaryDiff/issues/89)). Such
-  a relationship can be reported and not work. For an IAM role the OIDC
-  provider is not compared with the cluster, so a role that trusts the same
+- An annotated Google service account or Azure identity that has no binding
+  in the scan is related to the service account, so such a relationship can
+  be reported and not work. A new Azure identity is always such a one. The
+  cluster is not compared for any cloud, so an identity that trusts the same
   service account of another cluster is related too.
 - The service accounts of an `aws_eks_addon` are not matched with those of the
   manifests. The add-on itself is related to its roles (see

@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 
 from boundarydiff.diff.diff import edge_key
@@ -68,6 +69,13 @@ from boundarydiff.parsers.iam_policy import (
     managed_policy_statements,
     policy_metadata,
     unread_policies_hash,
+)
+from boundarydiff.parsers.identity_bindings import (
+    AZURE_IDENTITY,
+    BINDING_TYPES,
+    GOOGLE_ACCOUNT,
+    PlannedResource,
+    plan_bindings,
 )
 from boundarydiff.parsers.plan_documents import Known, PlanDocuments, marked
 from boundarydiff.parsers.plan_references import (
@@ -190,6 +198,34 @@ def _resources(root: dict, configuration: object = None) -> list[tuple[dict, Mod
             )
         )
     return result
+
+
+def _known_value(resource: dict, change: dict, argument: str) -> object:
+    """An argument of a planned resource, or None if it is withheld."""
+    values = resource.get("values")
+    masks = (
+        change.get("after_unknown"),
+        change.get("after_sensitive"),
+        resource.get("sensitive_values"),
+    )
+    if not isinstance(values, dict) or any(
+        marked(mask.get(argument) if isinstance(mask, dict) else mask) for mask in masks
+    ):
+        return None
+    return values.get(argument)
+
+
+def _referred(
+    references: PlanReferences,
+    address: str,
+    expressions: dict | None,
+    argument: str,
+    resource_type: str,
+) -> str:
+    """The address of the resource that an unknown argument refers to, or ""."""
+    target = Target((resource_type,), frozenset({"email", "id", "name"}))
+    found = references.follow(address, (expressions or {}).get(argument), target)
+    return found.address if found else ""
 
 
 def _known_values(
@@ -1206,6 +1242,8 @@ def parse_terraform_plan(
                 module,
                 lambda: _expressions(_configured(module.written, kind, name)),
             )
+    # What says who a Google or an Azure identity lets in.
+    bound: list[PlannedResource] = []
     for resource, module in resources:
         if resource.get("mode") == "data":
             continue
@@ -1221,6 +1259,20 @@ def parse_terraform_plan(
         if address in addresses:
             raise ValueError("Duplicate Terraform planned resource address")
         addresses.add(address)
+        if resource_type in (*BINDING_TYPES, GOOGLE_ACCOUNT, AZURE_IDENTITY):
+            bound.append(
+                PlannedResource(
+                    address,
+                    resource_type,
+                    partial(_known_value, resource, changes.get(address, {})),
+                    partial(
+                        _referred,
+                        references,
+                        address,
+                        _expressions(_configured(module.written, resource_type, name)),
+                    ),
+                )
+            )
         if resource_type not in PLAN_TYPES:
             unmodeled += 1
             if resource_type.startswith(("aws_iam_", "aws_vpc_security_group_")):
@@ -2116,4 +2168,5 @@ def parse_terraform_plan(
         list(nodes.values()),
         list({edge_key(edge): edge for edge in edges}.values()),
         coverage=coverage,
+        bindings=plan_bindings(path.name, bound),
     )

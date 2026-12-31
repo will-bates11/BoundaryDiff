@@ -301,7 +301,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `policy_statements` | IAM role, IAM policy, bucket or table with a policy | The statements of that document as written, or as a plan holds them, when the scan can read them. Absent for a bucket with several policies. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
 | `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
-| `not_trusted_by` | ServiceAccount | The node IDs of the declared roles that its annotation names and whose trust policy does not let it in, as a sorted array. Absent when there are none. |
+| `not_trusted_by` | ServiceAccount | The node IDs of the identities that its annotations name and that do not let it in, by the trust policy of a declared role or by the bindings of a Google or an Azure identity, as a sorted array. Absent when there are none. |
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
@@ -339,7 +339,7 @@ Terraform input, `scan` for the two together.
 | `k8s.route_service_unresolved` | The Service that a route backend names is not in the scan input. |
 | `k8s.service_account_identity_unresolved` | An annotation of a ServiceAccount that gives it a cloud identity does not name one. |
 | `k8s.service_account_role_ambiguous` | Several declared IAM roles carry the name that an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names. |
-| `k8s.service_account_trust_unresolved` | The trust policy of a declared role that an annotation of a ServiceAccount names cannot be read, so it is not known whether it lets the ServiceAccount in. |
+| `k8s.service_account_trust_unresolved` | The trust policy of a declared role, or a binding of a Google or an Azure identity, that an annotation of a ServiceAccount names cannot be read, so it is not known whether the identity lets the ServiceAccount in. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.collection_policy_unresolved` | A network or data access policy of OpenSearch Serverless names no collection that is declared in its directory, or with a plan none that is in the plan. Also recorded for a data access policy that is not written out, may name a collection of the scan, or has a principal, a permission, or a rule that cannot be read, and for a VPC endpoint of a network policy that cannot be resolved. |

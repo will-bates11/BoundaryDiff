@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from boundarydiff.model.coverage import ScanCoverage
 from boundarydiff.model.generator import Generator
@@ -103,3 +103,6 @@ class BoundaryGraph:
     # mounted its token. They are not part of the graph: they tell which pods
     # have an identity that the cloud gives the account by other means.
     unmounted: List[Edge] = field(default_factory=list, compare=False)
+    # Who the Google and Azure identities of a Terraform scan let in. Not part
+    # of the graph either: it is compared with the annotations of a cluster.
+    bindings: List[Any] = field(default_factory=list, compare=False)
