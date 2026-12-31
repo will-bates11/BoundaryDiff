@@ -187,6 +187,7 @@ def test_removing_the_only_egress_policy_is_a_medium_finding(tmp_path):
         "node_type=workload",
         "network_isolation_removed=egress",
         "changed=network_isolation",
+        "changed=network_peers",
     ]
 
 
@@ -206,7 +207,9 @@ def test_isolation_that_another_policy_still_provides_is_not_a_change(tmp_path):
     head = _graph(tmp_path / "head", DEFAULT_DENY)
     assert _isolation(base) == _isolation(head)
     finding, _ = _node_finding(base, head)
-    assert finding is None
+    # The rule that is gone admitted a peer, which is no wider access.
+    assert finding["score"] == 1
+    assert finding["signals"] == ["node_type=workload", "changed=network_peers"]
 
 
 def test_gaining_isolation_is_not_an_isolation_finding(tmp_path):
@@ -214,8 +217,14 @@ def test_gaining_isolation_is_not_an_isolation_finding(tmp_path):
     head = _graph(tmp_path / "head", DB_ONLY_WEB)
     finding, _ = _node_finding(base, head)
     assert finding["score"] == 1
-    assert finding["reason"] == "node modified: network_isolation changed"
-    assert finding["signals"] == ["node_type=workload", "changed=network_isolation"]
+    assert finding["reason"] == (
+        "node modified: network_isolation, network_peers changed"
+    )
+    assert finding["signals"] == [
+        "node_type=workload",
+        "changed=network_isolation",
+        "changed=network_peers",
+    ]
 
 
 def test_a_new_unrestricted_workload_is_not_an_isolation_finding(tmp_path):

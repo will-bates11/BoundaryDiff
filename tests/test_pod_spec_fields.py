@@ -20,6 +20,11 @@ APP = "workload:shop:app"
 ACCOUNT = "identity:sa:shop:runner"
 CONTAINERS = [{"name": "app", "image": "example.invalid/app:1"}]
 ISOLATED = {"ingress": "isolated", "egress": "isolated"}
+# What a workload records that is isolated by a policy without a rule.
+CLOSED = {
+    "network_isolation": ISOLATED,
+    "network_peers": {"ingress": [], "egress": []},
+}
 UNKNOWN = {"ingress": "unknown", "egress": "unknown"}
 OPEN = {"ingress": "unrestricted", "egress": "unrestricted"}
 UNSET = object()
@@ -113,7 +118,7 @@ def test_selected_pod_on_the_host_network_is_not_isolated(tmp_path, kind):
 def test_selected_pod_on_the_pod_network_is_isolated(tmp_path, kind, fields):
     graph = _scan(tmp_path, _workload(kind, **fields), _policy({"app": "app"}))
 
-    assert _node(graph).metadata == {"network_isolation": ISOLATED}
+    assert _node(graph).metadata == CLOSED
 
 
 def test_host_network_pod_that_no_policy_selects_is_unrestricted(tmp_path):
@@ -125,7 +130,7 @@ def test_host_network_pod_that_no_policy_selects_is_unrestricted(tmp_path):
     )
 
     assert _node(graph).metadata == {"host_network": True, "network_isolation": OPEN}
-    assert _node(graph, "workload:shop:web").metadata == {"network_isolation": ISOLATED}
+    assert _node(graph, "workload:shop:web").metadata == CLOSED
 
 
 def test_host_network_changes_only_the_directions_a_policy_isolates(tmp_path):
@@ -172,10 +177,8 @@ def test_service_in_front_of_host_network_pods_is_not_isolated(tmp_path):
         "host_network": True,
         "network_isolation": UNKNOWN,
     }
-    assert _node(graph, "workload:shop:other").metadata == {
-        "network_isolation": ISOLATED
-    }
-    assert _node(graph, "workload:shop:web").metadata == {"network_isolation": ISOLATED}
+    assert _node(graph, "workload:shop:other").metadata == CLOSED
+    assert _node(graph, "workload:shop:web").metadata == CLOSED
 
 
 def test_service_in_another_namespace_is_not_in_front_of_the_pods(tmp_path):
@@ -213,9 +216,7 @@ def test_service_is_related_through_template_labels_only(tmp_path):
     )
 
     assert _node(graph).metadata == {"host_network": True, "network_isolation": UNKNOWN}
-    assert _node(graph, "workload:shop:front").metadata == {
-        "network_isolation": ISOLATED
-    }
+    assert _node(graph, "workload:shop:front").metadata == CLOSED
 
 
 def _risk(tmp_path, base_docs, head_docs):
@@ -245,6 +246,7 @@ def test_moving_an_isolated_workload_to_the_host_network_is_a_finding(tmp_path):
         "network_isolation_removed=egress",
         "changed=host_network",
         "changed=network_isolation",
+        "changed=network_peers",
     ]
 
 

@@ -1,5 +1,7 @@
+import json
 import warnings
 from dataclasses import dataclass
+from hashlib import sha256
 from ipaddress import collapse_addresses, ip_network
 from typing import Any
 
@@ -25,6 +27,9 @@ NAMESPACE_PEER_PREFIX = "endpoint:namespace:"
 PODS_PEER_PREFIX = "endpoint:pods:"
 # Whether the operator of a selector expression takes values.
 OPERATORS = {"In": True, "NotIn": True, "Exists": False, "DoesNotExist": False}
+# The longest record of what the policies of one direction select, as compact
+# JSON. A longer one is written as its digest.
+MAX_RECORD_LENGTH = 16384
 # The selectors of a peer: one for its namespaces and one for their pods.
 Selectors = tuple[dict, dict]
 
@@ -257,6 +262,65 @@ class OutsidePeers:
         return found
 
 
+def peer_records(namespaces: Any, pods: Any) -> list[dict]:
+    """The selectors of a peer in the form of a workload record, the same for
+    every way of writing them. A peer that names its namespaces is one record
+    for each, as it is one node for each."""
+
+    def written(selector: Any) -> list:
+        return [
+            [key, operator, list(values)]
+            for key, operator, values in _requirements(selector)
+        ]
+
+    names = _named_namespaces(namespaces)
+    scopes = (
+        [written(namespaces)]
+        if names is None
+        else [[[NAMESPACE_NAME_LABEL, "In", [name]]] for name in names]
+    )
+    return [{"namespaces": scope, "pods": written(pods)} for scope in scopes]
+
+
+def admitted_records(
+    namespaces: Any, pods: Any, ports: list[str], outside: OutsidePeers
+) -> list[dict]:
+    """A peer that a rule admits, for the record of a workload. in_scan says
+    that the peer selects, or may select, a workload of the scan. It has no
+    node of its own then."""
+    records = []
+    for record in peer_records(namespaces, pods):
+        scope = {
+            "matchExpressions": [
+                {
+                    "key": key,
+                    "operator": operator,
+                    **({"values": values} if values else {}),
+                }
+                for key, operator, values in record["namespaces"]
+            ]
+        }
+        records.append(
+            {**record, "ports": ports, "in_scan": not outside.of(scope, pods)}
+        )
+    return records
+
+
+def bounded_record(entries: list[dict]) -> list[dict] | str:
+    """The entries, or their digest where they are too long to be written on
+    every workload that they apply to."""
+    text = json.dumps(entries, separators=(",", ":"), sort_keys=True)
+    if len(text) <= MAX_RECORD_LENGTH:
+        return entries
+    return "sha256:" + sha256(text.encode("utf-8")).hexdigest()
+
+
+def sorted_records(entries: list[dict]) -> list[dict]:
+    """Each entry once, in an order that the input does not decide."""
+    by_text = {json.dumps(entry): entry for entry in entries}
+    return [by_text[text] for text in sorted(by_text)]
+
+
 def _covers(selector: dict, text: str, labels: dict[str, str], complete: bool) -> bool:
     return (
         selector_text(selector) == text or _matches(labels, selector, complete) is True
@@ -389,6 +453,46 @@ def isolation_states(
             for workload_id in selected:
                 states[workload_id][direction] = "isolated"
     return states
+
+
+def _port_text(port: dict) -> str:
+    protocol = str(port.get("protocol", "TCP"))
+    if port.get("port") is None:
+        return protocol
+    end = port.get("endPort")
+    return f"{protocol} {port['port']}" + ("" if end is None else f"-{end}")
+
+
+def policy_peers(
+    policy: dict, workloads: list[Workload], outside: OutsidePeers
+) -> dict[str, dict[str, list[dict]]]:
+    """The selectors that a NetworkPolicy admits, for each workload that it
+    selects, by direction. An address range is a node and has no record. The
+    policy is one that network_policy_graph has read."""
+    spec = policy["doc"]["spec"]
+    of_direction: dict[str, list[dict]] = {}
+    for direction, key in (("ingress", "from"), ("egress", "to")):
+        if direction.capitalize() not in _policy_types(spec):
+            continue
+        records = of_direction[direction] = []
+        for rule in spec.get(direction, []):
+            ports = sorted({_port_text(port) for port in rule.get("ports", [])})
+            for peer in rule.get(key) or [{}]:
+                if "ipBlock" in peer:
+                    continue
+                if not peer:
+                    records.append(
+                        {"namespaces": [], "pods": [], "ports": ports, "in_scan": False}
+                    )
+                    continue
+                named = {"matchLabels": {NAMESPACE_NAME_LABEL: policy["namespace"]}}
+                records += admitted_records(
+                    peer.get("namespaceSelector", named),
+                    peer.get("podSelector", {}),
+                    ports,
+                    outside,
+                )
+    return {target: of_direction for target in _targets(policy, workloads)[0]}
 
 
 def network_policy_graph(

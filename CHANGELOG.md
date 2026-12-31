@@ -15,9 +15,26 @@ and such changes are called out below.
 - The privilege flag `wildcard_subject`, for a role whose trust policy lets
   every service account of a cluster assume it. A role that gains it scores
   higher.
+- Workloads that a NetworkPolicy isolates record the selectors that are
+  admitted as `network_peers`. A diff reports a selector that is widened to
+  pods outside the scan (`network_peers_widened`), also where the
+  relationships stay the same. See
+  [What the policies of a workload select](README.md#what-the-policies-of-a-workload-select).
+- Workloads that a cluster-wide `Deny` covers in part record its rules as
+  `cluster_network_rules`. A diff reports a `Deny` that is narrowed, or that an
+  `Allow` is put in front of (`cluster_network_deny_narrowed`).
 
 ### Changed
 
+- The first diff across this upgrade reports each isolated workload, and each
+  workload that a cluster-wide `Deny` covers in part, as a modified node with a
+  score of 1. Regenerate both sides with one version.
+- A `Pass` of the admin tier in front of a `Deny` of every pod gives
+  `cluster_network_deny` the state `all_pods` where the baseline tier denies
+  every pod too. It was `some`.
+- A new relationship with pods outside the scan that the policies of the
+  workload admitted before, because a selector was narrowed, has a score of 1
+  and the signal `access_not_widened`.
 - The trust policy of a declared role is compared with the service accounts
   that are annotated with the role. A service account that the policy does not
   let in has no `assumes_identity` relationship to the role any more. Its node

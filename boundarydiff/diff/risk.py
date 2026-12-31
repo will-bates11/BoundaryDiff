@@ -5,6 +5,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 from boundarydiff.diff.diff import Diff
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
+from boundarydiff.diff.network_peers import admits_no_more, denies_kept
 from boundarydiff.diff.privilege_reach import aggregated_flags, identity_flags
 from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
@@ -13,6 +14,7 @@ from boundarydiff.model.boundary import (
     Edge,
     EdgeType,
     ExposureState,
+    NetworkRule,
     Node,
     NodeType,
 )
@@ -116,6 +118,8 @@ ROLE_PARTS = frozenset({"rules"})
 POLICY_PARTS = frozenset({"policy_sha256", "policy_statements", "privileges"})
 # Score of a modified Role or ClusterRole whose change adds no grant.
 NOT_WIDENED_SCORE = 1
+# The nodes of a scan that stand for pods outside it.
+OUTSIDE_PEER_PREFIXES = ("endpoint:namespace:", "endpoint:pods:")
 # Added to a node that was a datastore and no longer is. The type comes from
 # the scanned source, so the change under review is what says so, and every
 # later call to the node scores lower for it.
@@ -420,6 +424,92 @@ def lost_cluster_deny(previous: Node | None, node: Node) -> List[Tuple[str, str,
     return lost
 
 
+def _network_record(node: Node | None, part: str, direction: str) -> Any:
+    """What a scan recorded of the policies of one direction: entries, or the
+    digest of a record that was too long. None for anything else."""
+    record = (node.metadata or {}).get(part) if node else None
+    value = record.get(direction) if isinstance(record, dict) else None
+    if isinstance(value, list):
+        return value
+    return value if isinstance(value, str) and value.startswith("sha256:") else None
+
+
+def widened_peers(previous: Node | None, node: Node) -> List[str]:
+    """Directions in which the policies of a workload are not shown to admit
+    only pods that they admitted before.
+
+    A workload that was not isolated was open to every peer, and one that is
+    no longer isolated is reported for that. Behind a cluster-wide Deny of
+    every pod nothing is admitted. A base without the record is an artifact of
+    an earlier version, or had such a Deny, and says nothing.
+    """
+    widened = []
+    for direction in ISOLATION_LOSS_SCORE:
+        before = _network_record(previous, "network_peers", direction)
+        if (
+            before is not None
+            and isolation_state(previous, direction) == "isolated"
+            and isolation_state(node, direction) == "isolated"
+            and _cluster_deny(node, direction) != "all_pods"
+            and not admits_no_more(
+                before,
+                _network_record(node, "network_peers", direction),
+                shown_elsewhere=True,
+            )
+        ):
+            widened.append(direction)
+    return widened
+
+
+def narrowed_cluster_deny(previous: Node | None, node: Node) -> List[str]:
+    """Directions in which a cluster-wide Deny covers some pods on both sides
+    and is not shown to cover all of those that it covered before."""
+    narrowed = []
+    for direction in CLUSTER_DENY_STEP_SCORE:
+        before = _network_record(previous, "cluster_network_rules", direction)
+        if (
+            before is not None
+            and _cluster_deny(previous, direction) == "some"
+            and _cluster_deny(node, direction) == "some"
+            and not denies_kept(
+                before, _network_record(node, "cluster_network_rules", direction)
+            )
+        ):
+            narrowed.append(direction)
+    return narrowed
+
+
+def admitted_before(edge: Edge, previous: Node | None, node: Node | None) -> bool:
+    """Whether a new relationship with pods outside the scan is access that
+    the policies of the workload granted before.
+
+    A selector that is narrowed until it takes no workload of the scan gets a
+    node for the pods that are left. The records say that nothing was added:
+    every selector of the head is covered by one of the base, and no
+    cluster-wide Deny that kept them out covers less.
+    """
+    if edge.network_rule is None or previous is None or node is None:
+        return False
+    direction = edge.network_rule.value
+    peer = edge.from_node if direction == "ingress" else edge.to_node
+    if not peer.startswith(OUTSIDE_PEER_PREFIXES):
+        return False
+    before = _network_record(previous, "network_peers", direction)
+    denied = _cluster_deny(previous, direction)
+    return (
+        before is not None
+        and isolation_state(previous, direction) == "isolated"
+        and isolation_state(node, direction) == "isolated"
+        and admits_no_more(before, _network_record(node, "network_peers", direction))
+        and (
+            denied == "none"
+            or denied in CLUSTER_DENY_RANK
+            and direction not in {item[0] for item in lost_cluster_deny(previous, node)}
+            and direction not in narrowed_cluster_deny(previous, node)
+        )
+    )
+
+
 def isolation_state(node: Node | None, direction: str) -> str:
     """isolated or unrestricted, and unknown for anything else an artifact holds."""
     state = _network_isolation(node).get(direction)
@@ -673,6 +763,14 @@ def score_node(
             score += CLUSTER_DENY_STEP_SCORE[direction]
             signals.append(f"cluster_network_deny_removed={direction}")
 
+    for direction in widened_peers(previous, node):
+        score += CLUSTER_DENY_STEP_SCORE[direction]
+        signals.append(f"network_peers_widened={direction}")
+
+    for direction in narrowed_cluster_deny(previous, node):
+        score += CLUSTER_DENY_STEP_SCORE[direction]
+        signals.append(f"cluster_network_deny_narrowed={direction}")
+
     if previous is None:
         for direction, _ in unreplaced_isolation(node, removed)[0]:
             score += ISOLATION_LOSS_SCORE[direction]
@@ -738,6 +836,27 @@ def excluded_inputs_finding(diff: Diff) -> Dict[str, Any] | None:
         "removed_inputs": list(removed),
         "excluded_inputs": list(added),
     }
+
+
+def _network_change_reason(widened: List[str], narrowed: List[str]) -> str:
+    parts = []
+    if widened:
+        parts.append(
+            "Network policy peers widened: "
+            + ", ".join(
+                f"{direction} admits pods that the base did not show as admitted"
+                for direction in widened
+            )
+        )
+    if narrowed:
+        parts.append(
+            "Cluster-wide network deny changed: "
+            + ", ".join(
+                f"{direction} is not shown to deny what the base denied"
+                for direction in narrowed
+            )
+        )
+    return "; ".join(parts)
 
 
 def _empty_summary() -> Dict[str, Any]:
@@ -832,7 +951,12 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         score, signals = score_edge(
             edge, node_lookup, reach, previous_nodes, boundaries
         )
-        if already_granted(edge):
+        subject = (
+            edge.to_node if edge.network_rule is NetworkRule.INGRESS else edge.from_node
+        )
+        if already_granted(edge) or admitted_before(
+            edge, previous_nodes.get(subject), node_lookup.get(subject)
+        ):
             score, signals = NOT_WIDENED_SCORE, [signals[0], "access_not_widened"]
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
         findings.append(
@@ -867,6 +991,10 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             reason = "Cluster-wide network deny reduced: " + ", ".join(
                 f"{direction} was {before} and is now {after}"
                 for direction, before, after in lost_cluster_deny(previous, node)
+            )
+        elif widened_peers(previous, node) or narrowed_cluster_deny(previous, node):
+            reason = _network_change_reason(
+                widened_peers(previous, node), narrowed_cluster_deny(previous, node)
             )
         elif unreplaced:
             reason = (

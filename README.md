@@ -2460,8 +2460,8 @@ so that the relationship exists and a diff shows it:
   Naming one more namespace therefore shows as a new relationship.
 - Any other peer gets its node only if it selects no workload of the scan at
   all. A selector that selects one records the relationships to the
-  workloads it selects and nothing else, as before
-  ([#73](https://github.com/will-bates11/BoundaryDiff/issues/73)).
+  workloads it selects, and is recorded on the workload that admits it (see
+  [What the policies of a workload select](#what-the-policies-of-a-workload-select)).
 - A peer that may select a workload, because the manifests do not show the
   labels that decide it, stays a `k8s.network_policy_unresolved` gap and
   gets no node for the namespace of that workload.
@@ -2490,6 +2490,45 @@ so that the relationship exists and a diff shows it:
 - A snapshot of a version before 0.40.0 holds none of these nodes. The first
   diff across the upgrade reports each as a new node with a new
   relationship, so regenerate both sides with one version.
+
+#### What the policies of a workload select
+
+The relationships of a policy show the workloads of the scan that a selector
+takes, and not the pods that it takes elsewhere. Changing `team=ops` to
+`team in (ops,partners)`, or to the selector of every namespace, can leave
+them all as they are. Each workload that is `isolated` in a direction
+therefore records the selectors that are admitted in it, as `network_peers`:
+those of its NetworkPolicies and of the `Allow` rules of the admin tier, with
+their ports.
+
+- A diff reports a selector that the base is not shown to have admitted, with
+  the signal `network_peers_widened` and 3 points for ingress or 1 for
+  egress. A widened ingress is a medium finding. The reason is
+  `Network policy peers widened: ingress admits pods that the base did not
+  show as admitted`.
+- A selector is no wider when one selector of the base takes everything that
+  it takes, on the same ports or more: it asks for the same labels and more,
+  or for fewer values. Anything else is reported, such as a selector that two
+  of the base cover only together, or one that names other labels for the same
+  pods. The scan does not know the pods of a cluster, so it says that the
+  access is not shown to be the same, not that it is wider.
+- A change that only narrows or removes a selector modifies the workload with
+  a score of 1. A selector that is narrowed until it selects no workload of
+  the scan gets a node, and its relationship then has a score of 1 and the
+  signal `access_not_widened`.
+- A peer that has a node of its own is recorded and not reported again: its
+  relationship is the finding. An address range is not recorded, since it
+  always has a node.
+- What an earlier `Deny` of the admin tier takes from a selector is not
+  subtracted, except that a direction in which a `Deny` covers every pod has
+  no record.
+- The record of a direction is limited to 16384 characters, so that the size
+  of an artifact is bounded by its number of workloads. A longer one is
+  replaced by its SHA-256 digest, and any change of it is reported.
+- A snapshot of a version before 0.48.0 has no record. Compared as the base it
+  shows no widened selector, and the first diff across the upgrade reports
+  each isolated workload as a modified node with a score of 1. Compared as the
+  head it reads as wider, so regenerate both sides with one version.
 
 ### Cluster-wide network policies
 
@@ -2563,7 +2602,7 @@ workload that a `Deny` of either tier applies to records
 
 | State | Meaning |
 | --- | --- |
-| `all_pods` | A `Deny` for every pod on all ports is read before any rule that may admit a pod or hand one on. |
+| `all_pods` | A `Deny` for every pod on all ports is read before any rule that may admit a pod. |
 | `some` | A `Deny` applies that covers less: it is limited to ports, names some pods or an address range, or comes after an `Allow` or a `Pass`. |
 | `unknown` | A `Deny` may apply. Its policy may select the pods, or a NetworkPolicy may, which would end the baseline tier for them. |
 | `none` | No `Deny` applies in this direction. A workload with `none` in both directions does not carry the record. |
@@ -2572,17 +2611,20 @@ workload that a `Deny` of either tier applies to records
   whose two selectors are empty. A rule that names every namespace of the
   scan one by one is `some`, since a cluster holds pods that the manifests
   do not.
-- The state is a lower bound. Any `Allow` or `Pass` before the `Deny` of
-  every pod gives `some`, whatever its peers and ports are, and so does one
-  in another policy of the same priority, since each is read as if it came
-  first. A rule after that `Deny` changes nothing.
+- The state is a lower bound. Any `Allow` before the `Deny` of every pod
+  gives `some`, whatever its peers and ports are, and so does one in another
+  policy of the same priority, since each is read as if it came first. A rule
+  after that `Deny` changes nothing.
+- A `Pass` of the admin tier leads to the baseline tier where no NetworkPolicy
+  selects the workload. The state is then `all_pods` only if the baseline
+  tier denies every pod as well. Before 0.48.0 it was `some`.
 - The admin tier is read first, by priority, then the baseline tier. A
   baseline `Deny` is not read for a direction in which a NetworkPolicy
   selects the workload. A `Deny` of the admin tier is recorded whatever a
   NetworkPolicy selects.
 - A policy that may select the workload counts for what it could do: with a
   `Deny` it gives `unknown` where nothing else is established, and with an
-  `Allow` or a `Pass` it keeps a later `Deny` of every pod at `some`. A
+  `Allow` it keeps a later `Deny` of every pod at `some`. A
   baseline policy with a `Deny` whose subject depends on labels the
   manifests do not show is a `k8s.network_policy_unresolved` gap, as it is
   for the admin tier.
@@ -2607,9 +2649,23 @@ workload that a `Deny` of either tier applies to records
   it loses nothing, so the first diff across the upgrade reports each
   workload under a `Deny` as a modified node with a score of 1. Compared as
   the head, it reads as `none`.
-- A narrowing that stays within `some` does not change the record, and what
-  a partial deny leaves open is not a relationship
-  ([#72](https://github.com/will-bates11/BoundaryDiff/issues/72)).
+- Where the state is `some`, the workload also records the rules up to the
+  last `Deny` as `cluster_network_rules`, in the order in which they are read.
+  A diff reports a change after which they are not shown to deny everything
+  that they denied before: a `Deny` that names fewer peers or ports, or an
+  `Allow` that is put or widened in front of one. The signal is
+  `cluster_network_deny_narrowed`, with 3 points for ingress and 1 for egress,
+  so a narrowed deny of ingress is a medium finding. Everything that a `Deny`
+  of the base denied has to be taken by one `Deny` of the head. Selectors,
+  ports, the limit of the record, and snapshots of earlier versions are
+  handled as for
+  [the selectors of a workload](#what-the-policies-of-a-workload-select).
+- An `Allow` of the baseline tier is in that record and is not a
+  relationship. It applies only until a NetworkPolicy selects the pod, and
+  the workload is `unrestricted`, so a relationship to the few peers that are
+  named would read as less access than there is.
+- The rules are not recorded for a direction in which a policy only may select
+  the workload. The scan has a gap for that policy.
 
 Each of these makes the scan incomplete:
 
@@ -2914,21 +2970,16 @@ Detection:
   isolate nor what they allow, and only the kinds listed under
   [Policies of other kinds](#policies-of-other-kinds) are recognized.
 - A peer of a `NetworkPolicy`, or of a cluster-wide policy, that selects a
-  workload of the scan records the workloads it selects and not the pods it
-  takes outside the scan, unless it names its namespaces. Widening such a
-  selector, or replacing it with the selector of every namespace, can leave
-  the relationships as they are
-  ([#73](https://github.com/will-bates11/BoundaryDiff/issues/73)). See
-  [Network policy peers outside the scan](#network-policy-peers-outside-the-scan).
+  workload of the scan has relationships to the workloads it selects and not
+  to the pods it takes outside the scan. The selector is recorded on the
+  workload, and a diff compares it by its labels alone (see
+  [What the policies of a workload select](#what-the-policies-of-a-workload-select)).
 - A resource of another project that only restricts traffic, such as an
   Istio `AuthorizationPolicy` or an OpenShift `EgressFirewall`, is not read
   and is no coverage gap. What it drops still shows as a relationship.
-- Of the cluster-wide policies of `policy.networking.k8s.io`, what a `Deny`
-  covers on a workload is recorded as `all_pods` or `some`. A `Deny` that is
-  narrowed without leaving `some` does not show in a diff, and what the
-  baseline tier admits in front of a `Deny` is not a relationship
-  ([#72](https://github.com/will-bates11/BoundaryDiff/issues/72)). Ports are not
-  compared, and `nodes` and `domainNames` peers are not evaluated (see
+- Of the cluster-wide policies of `policy.networking.k8s.io`, `nodes` and
+  `domainNames` peers are not evaluated, and what the baseline tier admits in
+  front of a `Deny` is recorded on the workload and is not a relationship (see
   [Cluster-wide network policies](#cluster-wide-network-policies)).
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,

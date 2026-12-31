@@ -1619,7 +1619,8 @@ def test_adding_an_allow_shows_as_a_new_relationship(tmp_path):
         (PROBE, WEB)
     ]
     assert diff.removed_edges == []
-    assert diff.added_nodes == []
+    # The workload records the selector, which takes other pods as well.
+    assert [node.id for node in diff.added_nodes] == [WEB]
 
 
 def test_removing_a_deny_shows_the_relationship_it_blocked(tmp_path):

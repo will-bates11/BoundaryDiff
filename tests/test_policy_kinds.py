@@ -407,6 +407,7 @@ def test_adding_a_cluster_wide_policy_over_an_isolated_workload_is_a_finding(tmp
         # What a Deny of such a policy covers is not known either.
         "changed=cluster_network_deny",
         "changed=network_isolation",
+        "changed=network_peers",
     ]
 
 
@@ -422,6 +423,7 @@ def test_adding_a_namespaced_policy_over_ingress_isolation_is_a_high_finding(tmp
         "node_type=workload",
         "network_isolation_removed=ingress",
         "changed=network_isolation",
+        "changed=network_peers",
     ]
 
 

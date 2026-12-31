@@ -48,8 +48,11 @@ from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
+    bounded_record,
     isolation_states,
     network_policy_graph,
+    policy_peers,
+    sorted_records,
 )
 from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.rbac_aggregation import (
@@ -1261,12 +1264,19 @@ def _parse_k8s_manifests(
     # NetworkPolicy names, too.
     outside = OutsidePeers(workloads, namespaces)
     policy_graphs = []
+    # Workload -> direction -> the selectors that a policy admits.
+    admitted: dict[str, dict[str, list[dict]]] = {}
     for policy in policies:
         current_file[0] = policy["file"]
         try:
             policy_graphs.append(
                 network_policy_graph(policy, workloads, namespaces, outside)
             )
+            for node_id, peers in policy_peers(policy, workloads, outside).items():
+                for direction, records in peers.items():
+                    admitted.setdefault(node_id, {}).setdefault(direction, []).extend(
+                        records
+                    )
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise ValueError(
                 f"{policy['file']}: invalid NetworkPolicy {policy['name']}"
@@ -1322,10 +1332,32 @@ def _parse_k8s_manifests(
                 for direction, state in isolation.items()
             }
         nodes_by_id[node_id].metadata["network_isolation"] = isolation
+        # What a policy admits says nothing of a workload that is open to
+        # every peer, or that may be, or whose pods a cluster-wide Deny of
+        # every pod closes first.
+        denied = cluster_wide.denies.get(node_id, {})
+        isolated = [
+            direction
+            for direction, state in isolation.items()
+            if state == "isolated" and denied.get(direction) != "all_pods"
+        ]
+        if isolated:
+            by_policy = admitted.get(node_id, {})
+            by_admin = cluster_wide.admitted.get(node_id, {})
+            nodes_by_id[node_id].metadata["network_peers"] = {
+                direction: bounded_record(
+                    sorted_records(
+                        by_policy.get(direction, []) + by_admin.get(direction, [])
+                    )
+                )
+                for direction in isolated
+            }
     # A Deny of a cluster-wide policy selects no NetworkPolicy state, so what
     # it covers is a record of its own.
     for node_id, denies in cluster_wide.denies.items():
         nodes_by_id[node_id].metadata["cluster_network_deny"] = denies
+    for node_id, rules in cluster_wide.rules.items():
+        nodes_by_id[node_id].metadata["cluster_network_rules"] = rules
     for node_id in host_network:
         nodes_by_id[node_id].metadata["host_network"] = True
 

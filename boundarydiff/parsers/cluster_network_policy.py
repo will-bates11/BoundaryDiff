@@ -41,10 +41,15 @@ state per direction, so that a change which removes the default deny of a
 cluster shows in a diff. The state is a lower bound of what is denied:
 
 - all_pods: a Deny for every pod on all ports is read before any rule that
-  may admit a pod or hand one on.
+  may admit a pod. A Pass of the admin tier leads to the baseline tier, so
+  what it takes is denied where that tier denies every pod as well.
 - some: a Deny applies that covers less, or that comes after such a rule.
 - unknown: a Deny may apply. The policy may select the pods, or a
   NetworkPolicy may, which would end the baseline tier for them.
+
+The rules behind the state some are recorded too, with the selectors of
+their peers, so that a Deny that is narrowed without leaving that state shows
+in a diff.
 
 A peer of an Allow rule that selects no workload of the scan is a node that
 stands for its pods, as it is for a NetworkPolicy. An earlier rule decides
@@ -73,8 +78,11 @@ from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
+    admitted_records,
+    bounded_record,
     cidr_peer,
     covers,
+    peer_records,
     selects,
 )
 
@@ -166,6 +174,10 @@ class Evaluation:
     # Workload -> what a Deny of either tier covers in each direction, for
     # the workloads where one applies or may apply.
     denies: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Workload -> the rules in and around a Deny that covers some pods.
+    rules: dict[str, dict[str, list[dict] | str]] = field(default_factory=dict)
+    # Workload -> the peers that an Allow of the admin tier admits.
+    admitted: dict[str, dict[str, list[dict]]] = field(default_factory=dict)
 
 
 def _fields(value: Any, allowed: Iterable[str], what: str) -> dict:
@@ -707,23 +719,39 @@ def _admin_tier(
                 ranged = ranged or any(of_policy[4] for of_policy in read)
 
 
-def _deny_summary(rules: tuple[Rule, ...]) -> tuple[bool, bool, bool]:
-    """Whether the rules of a policy may admit a pod or hand one on before
-    they deny every pod, whether they deny anything, and whether they deny
-    every pod.
+@dataclass(frozen=True)
+class _Summary:
+    """What the rules of a policy do up to a Deny of every pod."""
 
-    A rule that is no Deny may decide for a pod whatever its peers and ports
-    are: an address range may hold the address of any pod.
-    """
-    opens = denies = False
+    # A rule that is no Deny may decide for a pod whatever its peers and
+    # ports are: an address range may hold the address of any pod.
+    allows: bool
+    passes: bool
+    denies: bool
+    every_pod: bool
+
+
+def _summary(rules: tuple[Rule, ...]) -> _Summary:
+    allows = passes = denies = False
     for rule in rules:
-        if rule.action != DENY:
-            opens = True
-        elif not opens and not rule.ports and EVERY_POD in rule.pods:
-            return False, True, True
+        if rule.action == ALLOW:
+            allows = True
+        elif rule.action == PASS:
+            passes = True
+        elif not rule.ports and EVERY_POD in rule.pods:
+            return _Summary(allows, passes, True, True)
         else:
             denies = True
-    return opens, denies, False
+    return _Summary(allows, passes, denies, False)
+
+
+def _of(policy: ClusterPolicy, direction: NetworkRule) -> tuple[Rule, ...]:
+    return policy.ingress if direction is NetworkRule.INGRESS else policy.egress
+
+
+def _order(policy: ClusterPolicy) -> tuple[bool, int]:
+    """Policies of one order may be applied in any."""
+    return policy.tier != ADMIN, policy.priority
 
 
 def _deny_states(
@@ -746,40 +774,44 @@ def _deny_states(
             rule.action == DENY for rule in policy.ingress + policy.egress
         ):
             evaluator.diagnose(policy, INCOMPLETE_SUBJECT)
-    order = sorted({(policy.tier != ADMIN, policy.priority) for policy in policies})
+    order = sorted({_order(policy) for policy in policies})
     states = {}
     for workload in evaluator.workloads:
         of_workload = {}
         for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
             by_policy = isolation[workload.id][direction.value]
-            opened = denied = maybe = False
+            # passed: a Pass of the admin tier may leave a pod to the
+            # baseline tier. closed: the admin tier denies every other pod,
+            # so its later rules decide for none.
+            opened = passed = closed = denied = maybe = False
             state = None
             for baseline, priority in order:
                 if baseline and by_policy == "isolated":
                     break
+                if closed and not baseline:
+                    continue
                 every = opened_here = False
                 for policy in policies:
-                    if (policy.tier != ADMIN, policy.priority) != (baseline, priority):
+                    if _order(policy) != (baseline, priority):
                         continue
                     named, unknown = selected[id(policy)]
                     if workload.id not in named | unknown:
                         continue
-                    opens, denies, all_pods = _deny_summary(
-                        policy.ingress
-                        if direction is NetworkRule.INGRESS
-                        else policy.egress
-                    )
-                    opened_here = opened_here or opens
+                    read = _summary(_of(policy, direction))
+                    opened_here |= read.allows or (baseline and read.passes)
+                    passed |= read.passes and not baseline
                     if workload.id in named and not (
                         baseline and by_policy != "unrestricted"
                     ):
-                        denied = denied or denies
-                        every = every or all_pods
+                        denied = denied or read.denies
+                        every = every or read.every_pod
                     else:
-                        maybe = maybe or denies
+                        maybe = maybe or read.denies
                 if every and not opened and not opened_here:
-                    state = ALL_PODS
-                    break
+                    if baseline or not passed:
+                        state = ALL_PODS
+                        break
+                    closed = True
                 opened = opened or opened_here
             of_workload[direction.value] = state or (
                 SOME if denied else NOT_KNOWN if maybe else NOT_DENIED
@@ -787,6 +819,109 @@ def _deny_states(
         if set(of_workload.values()) != {NOT_DENIED}:
             states[workload.id] = of_workload
     return states
+
+
+def _rule_record(rule: Rule, tier: str, order: list[int]) -> dict:
+    peers: list[dict] = [record for pods in rule.pods for record in peer_records(*pods)]
+    peers += [{"network": network} for network in rule.networks]
+    return {
+        "action": rule.action,
+        "tier": tier.lower(),
+        "order": order,
+        "peers": peers,
+        "ports": list(rule.ports),
+    }
+
+
+def _rule_records(policies: list[ClusterPolicy], direction: NetworkRule) -> list[dict]:
+    """The rules of the policies that apply to a workload, without those that
+    are read after every Deny.
+
+    order holds the position of the group of policies that share a priority,
+    and that of the policy in it. The policies of a group may be applied in
+    any order. The priority itself is not recorded: only the order says what
+    a rule decides.
+    """
+    groups = sorted({_order(policy) for policy in policies})
+    in_group: Counter = Counter()
+    placed = []
+    for policy in sorted(
+        policies, key=lambda item: (_order(item), item.kind, item.name)
+    ):
+        group = groups.index(_order(policy))
+        for rule in _of(policy, direction):
+            placed.append((group, in_group[group], policy.tier, rule))
+        in_group[group] += 1
+    denies = [
+        (group, position, index)
+        for index, (group, position, _, rule) in enumerate(placed)
+        if rule.action == DENY
+    ]
+    return [
+        _rule_record(rule, tier, [group, position])
+        for index, (group, position, tier, rule) in enumerate(placed)
+        if any(
+            group < of_group
+            or group == of_group
+            and (position != of_policy or index <= of_rule)
+            for of_group, of_policy, of_rule in denies
+        )
+    ]
+
+
+def _record_rules(
+    policies: list[ClusterPolicy],
+    evaluator: _Evaluator,
+    isolation: dict[str, dict[str, str]],
+    result: Evaluation,
+) -> None:
+    """Record the rules of each workload that a Deny covers in part."""
+    selected = {id(policy): evaluator.selected(policy.subject) for policy in policies}
+    # Most workloads are the subject of the same policies.
+    read: dict[tuple, list[dict] | str] = {}
+    for workload, states in result.denies.items():
+        for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
+            if states[direction.value] != SOME:
+                continue
+            open_to_baseline = isolation[workload][direction.value] == "unrestricted"
+            applying = [
+                policy
+                for policy in policies
+                if _of(policy, direction) and (policy.tier == ADMIN or open_to_baseline)
+            ]
+            if any(workload in selected[id(policy)][1] for policy in applying):
+                # What comes before a Deny is not known. The scan has a gap
+                # for the policy.
+                continue
+            applying = [
+                policy for policy in applying if workload in selected[id(policy)][0]
+            ]
+            key = (direction, *map(id, applying))
+            if key not in read:
+                read[key] = bounded_record(_rule_records(applying, direction))
+            result.rules.setdefault(workload, {})[direction.value] = read[key]
+
+
+def _record_admitted(
+    policies: list[ClusterPolicy], evaluator: _Evaluator, result: Evaluation
+) -> None:
+    """Record what the Allow rules of the admin tier select, whatever an
+    earlier rule takes from it. A Deny is a record of its own."""
+    for policy in policies:
+        for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
+            records = [
+                record
+                for rule in _of(policy, direction)
+                if rule.action == ALLOW
+                for pods in rule.pods
+                for record in admitted_records(
+                    *pods, list(rule.ports), evaluator.outside
+                )
+            ]
+            for workload in evaluator.selected(policy.subject)[0] if records else ():
+                result.admitted.setdefault(workload, {}).setdefault(
+                    direction.value, []
+                ).extend(records)
 
 
 def evaluate_cluster_policies(
@@ -820,9 +955,11 @@ def evaluate_cluster_policies(
         return result
     evaluator = _Evaluator(subjects, namespace_labels, result, outside)
     result.denies = _deny_states(policies, evaluator, isolation)
+    _record_rules(policies, evaluator, isolation, result)
     admin = [policy for policy in policies if policy.tier == ADMIN]
     evaluator.declare(admin)
     _admin_tier(admin, evaluator, result)
+    _record_admitted(admin, evaluator, result)
     result.nodes = list(evaluator.nodes.values())
     for (file, kind, name), diagnostics in sorted(evaluator.diagnostics.items()):
         for diagnostic in sorted(diagnostics):
