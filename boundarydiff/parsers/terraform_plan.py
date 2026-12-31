@@ -48,6 +48,7 @@ from boundarydiff.parsers.iam_datastores import (
 )
 from boundarydiff.parsers.iam_policy import (
     managed_policy_privileges,
+    managed_policy_statements,
     policy_metadata,
     unread_policies_hash,
 )
@@ -349,6 +350,9 @@ class _PlannedIam:
         # Node ID of each policy whose document can name a bucket or a
         # table -> the evidence of the resource that declares it.
         self.documents: dict[str, list[Evidence]] = {}
+        # Node ID of each AWS managed policy that is attached and known ->
+        # what it allows, and the evidence of what attaches it first.
+        self.managed: dict[str, tuple[list, list[Evidence]]] = {}
         self.edges: dict[tuple, Edge] = {}
 
     def destroy(self, resource_type: object, before: object) -> None:
@@ -822,10 +826,15 @@ class _PlannedIam:
         """
         edges = []
         declarations = Declarations(declared)
-        for node_id, evidence in self.documents.items():
-            found = datastore_grants(
-                self.nodes[node_id].metadata.get("policy_statements"), declarations
-            )
+        documents = [
+            (node_id, self.nodes[node_id].metadata.get("policy_statements"), evidence)
+            for node_id, evidence in self.documents.items()
+        ] + [
+            (node_id, statements, evidence)
+            for node_id, (statements, evidence) in self.managed.items()
+        ]
+        for node_id, statements, evidence in documents:
+            found = datastore_grants(statements, declarations)
             for named in found.named.values():
                 self.name(named)
             edges.extend(grant_edges(node_id, evidence, found))
@@ -867,6 +876,8 @@ class _PlannedIam:
             return False
         for node in named:
             self.name(node)
+        if allowed := managed_policy_statements(policy):
+            self.managed.setdefault(ends["policy"], (allowed, evidence))
         self.edge(
             ends["role"],
             ends["policy"],

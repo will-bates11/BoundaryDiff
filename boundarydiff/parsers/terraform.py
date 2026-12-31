@@ -51,6 +51,7 @@ from boundarydiff.parsers.iam_datastores import (
 from boundarydiff.parsers.iam_policy import (
     data_policy_document,
     managed_policy_privileges,
+    managed_policy_statements,
     policy_metadata,
     read_policy_document,
     unread_policies_hash,
@@ -551,6 +552,9 @@ def _parse_module(
     # Node ID of each policy whose document can name one -> the resource
     # that declares it, as (file, resource name).
     grant_documents: Dict[str, tuple[str, str]] = {}
+    # Node ID of each AWS managed policy that is attached and known -> what
+    # it allows, and the first resource that attaches it.
+    managed_grants: Dict[str, tuple[list, tuple[str, str]]] = {}
 
     # Policy documents are collected first because a resource can reference
     # a data source that is declared in another file of the directory.
@@ -1254,9 +1258,8 @@ def _parse_module(
         role_node_id = role or _resolve_role_node_id(
             follow(source.get("role"), ROLE_DATA), resource_map, named
         )
-        policy_node_id = _resolve_policy_node_id(
-            follow(policy_ref, POLICY_DATA), resource_map, named
-        )
+        policy_ref = follow(policy_ref, POLICY_DATA)
+        policy_node_id = _resolve_policy_node_id(policy_ref, resource_map, named)
         for end, node_id in (("role", role_node_id), ("policy", policy_node_id)):
             if not node_id:
                 record_gap(
@@ -1268,6 +1271,11 @@ def _parse_module(
             return False
         for node_id, node in named.items():
             nodes_by_id.setdefault(node_id, node)
+        allowed = managed_policy_statements(policy_ref)
+        if allowed:
+            managed_grants.setdefault(
+                policy_node_id, (allowed, (source["file"], source["resource_name"]))
+            )
 
         edges.append(
             Edge(
@@ -1403,11 +1411,15 @@ def _parse_module(
     # policy says who may use a role and grants nothing on a datastore.
     grantable = Declarations(granted, reserved)
     for policy_node_id, (file_path, resource_name) in grant_documents.items():
-        found = datastore_grants(
+        # A policy that the directory declares under the name of a managed one
+        # has its node, and what is written out counts.
+        managed_grants[policy_node_id] = (
             nodes_by_id[policy_node_id].metadata.get("policy_statements"),
-            grantable,
-            follow,
+            (file_path, resource_name),
         )
+    for policy_node_id, (statements, owner) in managed_grants.items():
+        file_path, resource_name = owner
+        found = datastore_grants(statements, grantable, follow)
         for node_id, node in found.named.items():
             nodes_by_id.setdefault(node_id, node)
         edges.extend(

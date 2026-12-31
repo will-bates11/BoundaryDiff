@@ -14,6 +14,7 @@ DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\
 JSONENCODE = re.compile(r"\$\{jsonencode\((.*)\)\}", re.S)
 # The partition is often interpolated from a data source.
 AWS_MANAGED = r"arn:(?:aws[\w-]*|\$\{[^{}]*\}):iam::aws:policy/"
+MANAGED_ARN = re.compile(AWS_MANAGED + r"([\w+=,.@/-]+)")
 AWS_MANAGED_ADMIN = re.compile(
     AWS_MANAGED + r"(?:job-function/)?"
     r"(AdministratorAccess|PowerUserAccess|IAMFullAccess)"
@@ -30,6 +31,31 @@ AWS_MANAGED_SERVICE_WILDCARD = re.compile(
     r"|AmazonSSMFullAccess|AmazonECS_FullAccess|AWSCloudFormationFullAccess"
     r"|AWSOrganizationsFullAccess)"
 )
+# What the common AWS managed policies allow on S3 and DynamoDB, by the path and
+# the name in the ARN. Each has a statement without a condition for these
+# actions on every bucket or table, read from the same reference. The actions
+# are shortened to what tells reading from writing. A policy that reads names
+# and configurations alone, such as ViewOnlyAccess, or that reaches only
+# buckets of a certain name is not listed.
+MANAGED_ACCESS: dict[str, tuple[str, ...]] = {
+    "AWSBackupServiceRolePolicyForS3Backup": (
+        "s3:GetObject",
+        "s3:PutBucketNotification",
+    ),
+    "AdministratorAccess": ("*",),
+    "AmazonDynamoDBFullAccess": ("dynamodb:*",),
+    "AmazonDynamoDBFullAccess_v2": ("dynamodb:*",),
+    "AmazonDynamoDBReadOnlyAccess": ("dynamodb:GetItem", "dynamodb:Scan"),
+    "AmazonS3FullAccess": ("s3:*",),
+    "AmazonS3ReadOnlyAccess": ("s3:Get*", "s3:List*"),
+    # Everything but IAM, Organizations and account management.
+    "PowerUserAccess": ("dynamodb:*", "s3:*"),
+    "ReadOnlyAccess": ("dynamodb:Get*", "dynamodb:Scan", "s3:Get*", "s3:List*"),
+    "job-function/DataScientist": ("dynamodb:*", "s3:Get*", "s3:PutObject"),
+    "job-function/DatabaseAdministrator": ("dynamodb:*", "s3:Get*", "s3:PutObject*"),
+    "service-role/AmazonEC2RoleforSSM": ("s3:GetObject", "s3:PutObject"),
+    "service-role/AmazonElasticMapReduceforEC2Role": ("dynamodb:*", "s3:*"),
+}
 # Data source arguments that merge other documents into this one.
 MERGED_DOCUMENT_ARGUMENTS = (
     "source_policy_documents",
@@ -79,6 +105,18 @@ def managed_policy_privileges(arn: str) -> list[str]:
     if AWS_MANAGED_SERVICE_WILDCARD.fullmatch(arn):
         return ["service_wildcard"]
     return []
+
+
+def managed_policy_statements(arn: Any) -> list[dict] | None:
+    """What a known AWS managed policy allows on buckets and tables.
+
+    None for any other value, which says nothing about what it allows.
+    """
+    named = MANAGED_ARN.fullmatch(arn.strip()) if isinstance(arn, str) else None
+    actions = MANAGED_ACCESS.get(named.group(1)) if named else None
+    if actions is None:
+        return None
+    return [{"Effect": "Allow", "Action": list(actions), "Resource": "*"}]
 
 
 def _values(value: Any) -> list:

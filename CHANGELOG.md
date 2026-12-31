@@ -7,8 +7,19 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- The common AWS managed policies, such as `AmazonS3FullAccess`,
+  `ReadOnlyAccess`, and `AdministratorAccess`, are related to the buckets and
+  tables that they reach. Attaching one scores as high as attaching a policy
+  of the scan with the same statements. See
+  [Buckets and tables](README.md#buckets-and-tables).
+
 ### Changed
 
+- The first diff across this upgrade reports the relationships of the managed
+  policies that a role already has as new. Regenerate both sides with one
+  version.
 - An OpenSearch or Elasticsearch domain outside a VPC with fine-grained access
   control (`advanced_security_options`) and without anonymous authentication
   admits `principals`, whatever its access policy says. An open policy made it

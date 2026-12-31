@@ -940,6 +940,25 @@ is not read for this.
 - **`NotResource`.** The statement is related to every declared bucket or
   table of the service that it does not leave out whole, which takes an
   entry that covers the datastore and everything in it.
+- **An AWS managed policy.** The document of one is not in the scan, so what
+  the common ones allow is known by name. When a role is attached to
+  `arn:aws:iam::aws:policy/<name>` with one of the names below, the policy is
+  related like one that is written out with `"*"` as its `Resource`:
+
+  | Managed policy | Buckets | Tables |
+  | --- | --- | --- |
+  | `AdministratorAccess`, `PowerUserAccess`, `job-function/DataScientist`, `job-function/DatabaseAdministrator`, `service-role/AmazonElasticMapReduceforEC2Role` | reads, writes | reads, writes |
+  | `ReadOnlyAccess` | reads | reads |
+  | `AmazonS3FullAccess`, `AWSBackupServiceRolePolicyForS3Backup`, `service-role/AmazonEC2RoleforSSM` | reads, writes | |
+  | `AmazonS3ReadOnlyAccess` | reads | |
+  | `AmazonDynamoDBFullAccess`, `AmazonDynamoDBFullAccess_v2` | | reads, writes |
+  | `AmazonDynamoDBReadOnlyAccess` | | reads |
+
+  Any other managed policy is related to nothing and is no coverage gap. That
+  includes those that read names and configurations alone, such as
+  `ViewOnlyAccess`, and those that reach buckets of a certain name, such as
+  `AmazonAthenaFullAccess`. AWS changes its policies, and the table is from
+  December 2026.
 - **What is not evaluated.** A relationship says what the document allows. A
   `Deny` statement, a `Condition`, a permissions boundary, a service control
   policy, and the resource policy of the bucket or table can take access
@@ -1008,9 +1027,7 @@ is a Rego rule that refuses a policy that is newly allowed to write a
 datastore.
 
 Not related yet: the bucket policy, public access block, and ACL of a bucket
-([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)), AWS
-managed policies such as `AmazonS3FullAccess`
-([#80](https://github.com/will-bates11/BoundaryDiff/issues/80)), and a
+([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)), and a
 bucket or table that another directory declares or a data source looks up
 ([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
 
@@ -3141,9 +3158,9 @@ Detection:
   are not evaluated. Each is a coverage gap, and a bucket that a change
   makes public adds no relationship
   ([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)).
-- An AWS managed policy, such as `AmazonS3FullAccess`, is related to no
-  bucket or table, because its document is not in the scan
-  ([#80](https://github.com/will-bates11/BoundaryDiff/issues/80)).
+- An AWS managed policy is related to buckets and tables by its name, for the
+  policies that [Buckets and tables](#buckets-and-tables) lists. Any other is
+  related to none, without a coverage gap.
 - In source mode a grant is matched against the buckets and tables of the
   directory of the policy. A wildcard does not reach a datastore that
   another directory declares, a literal ARN of one gives a second node by
