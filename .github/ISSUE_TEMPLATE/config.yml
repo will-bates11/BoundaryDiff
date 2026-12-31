@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a vulnerability
-    url: https://github.com/will-bates11/BoundaryDiff/blob/main/SECURITY.md
-    about: Do not open a public issue for a suspected vulnerability. The security policy says how to report one.
+    url: https://github.com/will-bates11/BoundaryDiff/security/advisories/new
+    about: Do not open a public issue for a suspected vulnerability. This form reports it to the maintainer in private.

@@ -7,8 +7,10 @@ are made on the `main` branch.
 
 ## Reporting a vulnerability
 
-Do not open a public issue for a suspected vulnerability. Email
-william.bates11@outlook.com with:
+Do not open a public issue for a suspected vulnerability. Use the
+[Report a vulnerability](https://github.com/will-bates11/BoundaryDiff/security/advisories/new)
+form, which only the maintainer can read. If you cannot use it, email
+william.bates11@outlook.com. Include:
 
 - the commit or version you tested
 - the command line and the smallest input that reproduces the problem

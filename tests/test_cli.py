@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import textwrap
@@ -113,7 +114,10 @@ def test_scan_invalid_format(tmp_path):
     )
 
     assert result.exit_code != 0
-    assert "Invalid value for '--format'" in result.output
+    # On a hosted runner the message is styled, whatever it is written to.
+    assert "Invalid value for '--format'" in re.sub(
+        r"\x1b\[[0-9;]*m", "", result.output
+    )
 
 
 def test_diff_writes_outputs(tmp_path):
