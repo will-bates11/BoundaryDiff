@@ -287,7 +287,7 @@ def test_block_that_is_no_literal_is_unknown_exposure(tmp_path, kind):
     [
         ("bucket", "count = var.on ? 1 : 0", UNKNOWN),
         ("bucket", "count = 1", []),
-        ("bucket", "count = 0", UNKNOWN),
+        ("bucket", "count = 0", PUBLIC),
         ("bucket", "for_each = var.guarded", UNKNOWN),
         ("account", "for_each = var.guarded", UNKNOWN),
         ("account", 'account_id = "210987654321"', UNKNOWN),

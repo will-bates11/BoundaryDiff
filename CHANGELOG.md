@@ -61,6 +61,15 @@ and such changes are called out below.
   where the policy for everyone was not in effect. It scored 1.
 - `data.aws_caller_identity` with another `provider` than the bucket policy is
   a principal that is not known. It was read as the own account.
+- `count` and `for_each` are evaluated in Terraform source. A resource with
+  `count = 0` was in the graph, so switching on a public load balancer or an
+  administrator attachment was no change. A resource that the default of a
+  variable leaves out stays and says so in its relationships, and a change of
+  that default is reported with their full score.
+- The ports of a security group rule are compared by what a local or a default
+  holds. A port that is not known is the new gap
+  `terraform.security_group_ports_unresolved`, and a prefix list or `self`
+  beside another peer is a gap too. Both were dropped without a word.
 
 ### Added
 

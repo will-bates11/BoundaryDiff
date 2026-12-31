@@ -382,6 +382,13 @@ class ResourceAccess:
         # Who is let in, and the evidence and basis of it.
         open_to: dict[Admits, tuple[list[Evidence], str]] = {}
         undecided: list[tuple[Any, Gap]] = []
+
+        def let_in(admits: Admits, evidence: list[Evidence], basis: str) -> None:
+            # The first basis counts. Every resource that opens it is evidence,
+            # because one of them can be left out by a variable.
+            found, first = open_to.get(admits, ([], basis))
+            open_to[admits] = found + evidence, first
+
         doubtful: list[Evidence] = []
         for policy in resource.policies:
             admits, cause = admitted(policy.document, SUBJECT, service)
@@ -396,7 +403,7 @@ class ResourceAccess:
                 # Whom it names is not known either, whatever a block does.
                 self.gaps.append((policy.owner, *gap))
             if admits == Admits.ADDRESSES:
-                open_to.setdefault(admits, (policy.evidence, POLICY_BASIS))
+                let_in(admits, policy.evidence, POLICY_BASIS)
             elif restricted or admits == Admits.PRINCIPALS:
                 continue
             elif admits is None:
@@ -406,7 +413,7 @@ class ResourceAccess:
                 doubtful = doubtful or policy.evidence
                 undecided.append(unread)
             else:
-                open_to.setdefault(admits, (policy.evidence, POLICY_BASIS))
+                let_in(admits, policy.evidence, POLICY_BASIS)
         for acl in resource.acls:
             ignored, unread = self._switch(resource, acl.scope, IGNORE)
             if ignored or acl.public is False:
@@ -419,7 +426,7 @@ class ResourceAccess:
                     else unread
                 )
             else:
-                open_to.setdefault(Admits.ANYONE, (acl.evidence, ACL_BASIS))
+                let_in(Admits.ANYONE, acl.evidence, ACL_BASIS)
         if undecided and Admits.ANYONE not in open_to:
             self.gaps.extend((owner, *gap) for owner, gap in undecided)
             state, admits, found = ExposureState.UNKNOWN, None, (doubtful, "")

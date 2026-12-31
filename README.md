@@ -3394,6 +3394,30 @@ boundarydiff scan --path . --out out --exclude '**/*.tofu' --exclude '**/*.tofu.
 
 A `.tofu` file without such a pair is read in any case.
 
+### Terraform `count` and `for_each`
+
+In source mode one node stands for every instance of a resource. How many
+there are is worked out from literals, locals, and the defaults of variables,
+through comparisons, `&&`, `||`, `!`, conditionals, and the functions
+`length`, `toset`, `tolist`, `tomap`, `keys`, and `values`:
+
+| `count` or `for_each` | In the graph |
+| --- | --- |
+| At least one instance, such as `count = 1` | The resource, as if it were written without. |
+| None, whatever the variables are, such as `count = 0` | Nothing. |
+| None with the default of a variable, such as `count = var.public ? 1 : 0` with the default `false` | The resource, because another value can be given. Its relationships say so, as in `Load balancer is internet-facing (off by default: aws_lb.site)`, and its node has `off by default` in `instances`. |
+| Anything else, such as a variable without a default or an attribute of a data source | The resource, with the text of the expression in `instances` of its node. |
+
+A default that switches a resource on is therefore a change of its
+relationships, with their full score. A change of an expression that is not
+known is a change of the node. A resource without a node of its own, such as
+an attachment, shows its expression on the role, the security group, or the
+datastore that it is about. A `terraform.tfvars` file is not read.
+
+The ports and the protocol of a security group rule are worked out in the same
+way. One that is not known keeps its text in the relationship and is a
+`terraform.security_group_ports_unresolved` gap.
+
 ### Terraform references
 
 In source mode a reference to a security group, role, policy, or instance
@@ -3449,8 +3473,8 @@ by interpolation, a part of a local such as `local.roles["app"]` or
 source that is declared twice with different values, and a local or data
 source whose own value is one of these. A default of a variable is not
 followed, because the caller of a module can override it. It counts for a
-privilege flag alone, as described under [Risk scoring](#risk-scoring). No node
-or relationship is created for such a reference, and the scan is incomplete:
+privilege flag, as described under [Risk scoring](#risk-scoring), for the ports
+of a rule, and for `count` and `for_each`. No node or relationship is created for such a reference, and the scan is incomplete:
 
 | Code | Reported when |
 | --- | --- |

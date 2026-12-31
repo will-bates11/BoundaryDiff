@@ -313,6 +313,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `not_trusted_by` | ServiceAccount | The node IDs of the identities that its annotations name and that do not let it in, by the trust policy of a declared role or by the bindings of a Google or an Azure identity, as a sorted array. Absent when there are none. |
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
+| `instances` | Node of a Terraform resource in source mode | An object from the address of a resource to what decides whether it is there: `off by default`, or its `count` or `for_each` as text when that is not known. Absent otherwise. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
 | `access_policy_sha256` | OpenSearch or Elasticsearch domain, OpenSearch Serverless collection | SHA-256 of the access policy documents that apply to the domain, or of the data access policies that name the collection or may, so that any edit is a change. Absent without a policy. |
 | `network_policy_sha256` | OpenSearch Serverless collection | SHA-256 of the network policies that name the collection or may, so that any edit is a change. Absent without one. |
@@ -376,8 +377,9 @@ Terraform input, `scan` for the two together.
 | `terraform.security_group_cidr_unmodeled` | A security group rule names a CIDR block other than the whole internet. |
 | `terraform.security_group_direction_unresolved` | The direction of a security group rule does not resolve. |
 | `terraform.security_group_dynamic_rule` | A security group has `dynamic` rule blocks, which a source scan cannot expand. |
-| `terraform.security_group_peer_unmodeled` | A security group rule has neither a modeled CIDR block nor a security group as its peer. |
+| `terraform.security_group_peer_unmodeled` | A security group rule has neither a modeled CIDR block nor a security group as its peer, or has a prefix list or itself as a peer beside one. |
 | `terraform.security_group_peer_unresolved` | The peer security group of a rule is absent or does not resolve. |
+| `terraform.security_group_ports_unresolved` | The ports or the protocol of a security group rule are not known from the source. |
 | `terraform.security_group_rule_unmodeled` | A security group rule resource is of a type that a source scan does not read. |
 | `terraform.security_group_target_unresolved` | The security group that a rule belongs to is absent or does not resolve. |
 | `terraform.service_account_ambiguous` | Several environments of the scan have the service account that an `aws_eks_pod_identity_association` names. |

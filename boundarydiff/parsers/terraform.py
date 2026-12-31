@@ -129,6 +129,12 @@ from boundarydiff.parsers.terraform_datastores import (
     public_access_edge,
     setting_values,
 )
+from boundarydiff.parsers.terraform_expansion import (
+    UNKNOWN,
+    Instances,
+    Values,
+    expand,
+)
 from boundarydiff.parsers.terraform_json import NotConfiguration, load_configuration
 from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
 
@@ -511,7 +517,13 @@ def security_group_edges(
     nodes_by_id: dict[str, Node],
     resolve_sg_node: Callable[[Any], str],
     gaps: list[CoverageGap],
+    values: Values | None = None,
 ) -> list[Edge]:
+    """The relationships of security group rules.
+
+    values works out what the source writes behind a name. A plan holds the
+    values themselves, and reports a peer that is not modeled on its own.
+    """
     edges: list[Edge] = []
 
     def evidence_for(rule: Dict[str, Any]) -> List[Evidence]:
@@ -574,8 +586,29 @@ def security_group_edges(
                 "terraform.security_group_peer_unmodeled",
                 "Rule has no modeled CIDR or security-group reference",
             )
-        ports = f"{rule.get('from_port')}-{rule.get('to_port')}"
-        protocol = rule.get("protocol")
+        elif values and any(
+            values.of(rule.get(peer))[0] not in (None, False, [])
+            for peer in ("self", "prefix_list_ids")
+        ):
+            record_gap(
+                rule,
+                "terraform.security_group_peer_unmodeled",
+                "Self references and prefix lists of a rule are not modeled",
+            )
+        opened = [rule.get(part) for part in ("from_port", "to_port", "protocol")]
+        if values:
+            found = [values.of(part)[0] for part in opened]
+            if UNKNOWN in found:
+                record_gap(
+                    rule,
+                    "terraform.security_group_ports_unresolved",
+                    "Ports or protocol of a rule are not known from source",
+                )
+            opened = [
+                written if value is UNKNOWN else value
+                for written, value in zip(opened, found)
+            ]
+        ports, protocol = f"{opened[0]}-{opened[1]}", opened[2]
         public_cidrs = ", ".join(
             sorted(
                 {
@@ -748,6 +781,8 @@ def _parse_module(
     reserved: frozenset[str] = frozenset(),
     elsewhere: Dict[str, list[str]] | None = None,
     access: ResourceAccess | None = None,
+    values: Values | None = None,
+    instances: Instances | None = None,
 ) -> tuple[
     list[Node],
     list[Edge],
@@ -765,7 +800,8 @@ def _parse_module(
     which a statement names without declaring it must not be given. elsewhere
     holds the nodes of the buckets of the whole scan, by the name they carry.
     access takes the policies, ACLs and blocks of buckets and tables, which
-    are evaluated once every directory is read.
+    are evaluated once every directory is read. values works out the ports of
+    a rule, and instances says which resources may not be there.
     """
     access = access or ResourceAccess()
     unmodeled = 0
@@ -933,6 +969,10 @@ def _parse_module(
                                             "ipv6_cidr_blocks": rule.get(
                                                 "ipv6_cidr_blocks"
                                             ),
+                                            "self": rule.get("self"),
+                                            "prefix_list_ids": rule.get(
+                                                "prefix_list_ids"
+                                            ),
                                             "protocol": rule.get("protocol"),
                                             "from_port": rule.get("from_port"),
                                             "to_port": rule.get("to_port"),
@@ -964,6 +1004,8 @@ def _parse_module(
                                     "ipv6_cidr_blocks": resource.get(
                                         "ipv6_cidr_blocks"
                                     ),
+                                    "self": resource.get("self"),
+                                    "prefix_list_ids": resource.get("prefix_list_ids"),
                                     "protocol": resource.get("protocol"),
                                     "from_port": resource.get("from_port"),
                                     "to_port": resource.get("to_port"),
@@ -1372,7 +1414,11 @@ def _parse_module(
             return resolved
         return ""
 
-    edges.extend(security_group_edges(sg_rules, nodes_by_id, resolve_sg_node, gaps))
+    edges.extend(
+        security_group_edges(
+            sg_rules, nodes_by_id, resolve_sg_node, gaps, values or Values([])
+        )
+    )
 
     def declared(ref_value: Any, resource_type: str) -> str:
         """Node ID of the declared resource of a type that a value refers to."""
@@ -2014,6 +2060,8 @@ def _parse_module(
             for message in gap_messages(found)
         )
 
+    if instances:
+        instances.label(edges, nodes_by_id)
     deduped_edges = list(
         {(e.from_node, e.to_node, e.type, e.reason): e for e in edges}.values()
     )
@@ -2128,13 +2176,26 @@ def parse_terraform_files(
     # name. One that is labeled with a name it does not carry must not stand
     # for the bucket or table of that name, so its ID is kept from them.
     reserved: set[str] = set()
+    values = {
+        scope: Values(content for _, content in parsed)
+        for scope, parsed in modules.items()
+    }
+    instances: Dict[str, Instances] = {}
+    for scope, parsed in modules.items():
+        modules[scope], instances[scope] = expand(parsed, values[scope])
     elsewhere = buckets_by_name(modules)
     access = ResourceAccess()
     bindings: list[Binding] = []
     for scope in sorted(modules):
         bindings += source_bindings(modules[scope], named_values(modules[scope]))
         nodes, module_edges, module_gaps, declarations, count, granted = _parse_module(
-            modules[scope], scope, frozenset(reserved), elsewhere, access
+            modules[scope],
+            scope,
+            frozenset(reserved),
+            elsewhere,
+            access,
+            values[scope],
+            instances[scope],
         )
         if not scope:
             reserved.update(item.node_id for item in granted if item.name != item.label)
@@ -2153,12 +2214,25 @@ def parse_terraform_files(
         for node_id, file_path, address in declarations:
             declared.setdefault(node_id, []).append((file_path, address))
 
-    for edge in access.relate(nodes_by_id):
+    exposed = access.relate(nodes_by_id)
+    for uncertain in instances.values():
+        uncertain.label(exposed, nodes_by_id)
+    for edge in exposed:
         edges.setdefault((edge.from_node, edge.to_node, edge.type, edge.reason), edge)
     gaps.extend(
         CoverageGap(code, owner["file"], owner["resource_name"], message)
         for owner, code, message in access.gaps
     )
+
+    for uncertain in instances.values():
+        uncertain.record(
+            nodes_by_id,
+            (
+                (node_id, file_path, address)
+                for node_id, records in declared.items()
+                for file_path, address in records
+            ),
+        )
 
     for node_id, records in declared.items():
         if len(records) > 1:
