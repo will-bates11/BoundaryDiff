@@ -54,6 +54,7 @@ MANAGED_ACCESS: dict[str, tuple[str, ...]] = {
         "dsql:*",
         "dynamodb:*",
         "s3:*",
+        "s3express:*",
         "s3tables:*",
         "s3vectors:*",
         "timestream:*",

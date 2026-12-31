@@ -352,20 +352,22 @@ def access_targets(
     """The datastores of a plan that an argument names: the type, the node ID,
     and the name of each. One outside the plan is known by its name.
     """
-    resource_type = kind.resource_type
-    items = [item for item in granted if item.resource_type == resource_type]
     if isinstance(value, Planned):
         return [
-            (resource_type, item.node_id, item.label)
-            for item in items
+            (item.resource_type, item.node_id, item.label)
+            for item in granted
             if item.label == value.address
         ]
     if not isinstance(value, str):
         return []
-    name = named_datastore(kind, value)
+    resource_type, name = named_datastore(kind, value)
     if not name:
         return []
-    found = [item.node_id for item in items if item.name == name]
+    found = [
+        item.node_id
+        for item in granted
+        if (item.resource_type, item.name) == (resource_type, name)
+    ]
     outside = f"datastore:{resource_type}:{name}"
     if not found and any(item.node_id == outside for item in granted):
         # The ID is that of a planned one with another name.
@@ -1430,7 +1432,7 @@ def parse_terraform_plan(
                 return
             kind = POLICY_OF.get(resource_type, OF_BUCKET)
             argument = kind.argument
-            wanted = Target(kind.resource_type, kind.attributes)
+            wanted = Target(kind.resource_types, kind.attributes)
             named = available(argument, target=wanted)
             if named is not None or not any(
                 _field_marked(mask, argument) for mask in masks

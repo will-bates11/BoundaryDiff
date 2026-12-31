@@ -31,18 +31,18 @@ class Planned:
 
 @dataclass(frozen=True)
 class Target:
-    """What an argument names: a resource type, by one of these attributes."""
+    """What an argument names: one of these types, by one of the attributes."""
 
-    resource_type: str
+    resource_types: tuple[str, ...]
     attributes: frozenset[str]
 
 
 IDENTIFYING = frozenset({"arn", "id", "name"})
-ROLE = Target("aws_iam_role", IDENTIFYING)
-POLICY = Target("aws_iam_policy", IDENTIFYING)
-PROFILE = Target("aws_iam_instance_profile", IDENTIFYING)
+ROLE = Target(("aws_iam_role",), IDENTIFYING)
+POLICY = Target(("aws_iam_policy",), IDENTIFYING)
+PROFILE = Target(("aws_iam_instance_profile",), IDENTIFYING)
 # The name of a group is not its ID.
-GROUP = Target("aws_security_group", frozenset({"id"}))
+GROUP = Target(("aws_security_group",), frozenset({"id"}))
 
 
 # The address of a module below its parent: the name of its call, and the
@@ -209,7 +209,7 @@ class PlanReferences:
         with "${aws_iam_role.app.name}-${uuid()}" only the known name is listed.
         """
         resource_type = self.planned[address][0] if address in self.planned else None
-        if resource_type != target.resource_type:
+        if resource_type not in target.resource_types:
             return None
         attributes = target.attributes if attribute is None else {attribute}
         if not attributes <= target.attributes or not any(

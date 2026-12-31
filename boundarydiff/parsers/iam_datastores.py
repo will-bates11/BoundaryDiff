@@ -2,8 +2,9 @@
 
 An S3 bucket and a DynamoDB table are in no security group: IAM alone decides
 what reaches them. So it is for the clusters of Aurora DSQL, the tables of
-Keyspaces and Timestream, and the buckets of S3 Tables and S3 Vectors, and
-what is said of a bucket or table below holds for each. Each is a datastore
+Keyspaces and Timestream, the directory buckets of S3, and the buckets of S3
+Tables and S3 Vectors, and what is said of a bucket or table below holds for
+each. Each is a datastore
 node, and a policy document is related to the ones that its Allow statements
 name, as reads, as writes, or as both.
 
@@ -64,6 +65,9 @@ class GrantedType:
 
 GRANTED_TYPES: Dict[str, GrantedType] = {
     "aws_s3_bucket": GrantedType("s3", "bucket", "bucket", regional=False),
+    "aws_s3_directory_bucket": GrantedType(
+        "s3express", "bucket", "directory bucket", "bucket/"
+    ),
     "aws_dynamodb_table": GrantedType("dynamodb", "name", "table", "table/"),
     # AWS gives a cluster its identifier, so only a plan can know it.
     "aws_dsql_cluster": GrantedType("dsql", "identifier", "cluster", "cluster/"),
@@ -93,6 +97,7 @@ GRANTED_TYPES: Dict[str, GrantedType] = {
 # The one of them whose name no other has, in any account or region. A table of
 # a name can exist in each, and two directories can be two of those.
 BUCKET = "aws_s3_bucket"
+DIRECTORY_BUCKET = "aws_s3_directory_bucket"
 # The attributes of a bucket or table that are an ARN of it or of a part
 # of it.
 ARN_ATTRIBUTES = ("arn", "stream_arn", "vector_bucket_arn")
@@ -178,8 +183,9 @@ SERVICE_READS = {
     "timestream": ("preparequery", "select", "unload"),
 }
 # The start of the name of an action that reads and writes. What a connection
-# may do is up to the database.
-SERVICE_CONNECTS = {"dsql": ("dbconnect",)}
+# may do is up to the database, and a session with a directory bucket reads
+# and writes its objects.
+SERVICE_CONNECTS = {"dsql": ("dbconnect",), "s3express": ("createsession",)}
 
 # Stand-ins for the parts of a Resource that are not text. None of them is a
 # character of an ARN, and a Resource that holds one is not read.

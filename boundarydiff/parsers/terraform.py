@@ -1629,29 +1629,35 @@ def _parse_module(
             )
 
     looked_up = looked_up_names(parsed, follow)
-    labels = {item.node_id: item.label for item in granted}
+    declared = {item.node_id: item for item in granted}
 
     def access_targets(kind: PolicyOf, value: Any) -> list[tuple[str, str, str]]:
         """The datastores that an argument names."""
-        resource_type = kind.resource_type
         value = passed_on(follow(value), related)
         if not isinstance(value, str):
             return []
         text = value.strip()
-        node_id = _resolve_ref(text, resource_map)
-        found = (
-            [node_id]
-            if node_id.startswith(f"datastore:{resource_type}:")
-            # The name alone is no ARN.
-            else None if kind.by_arn else written_names.get((resource_type, text))
-        )
-        if found:
-            return [(resource_type, node_id, labels[node_id]) for node_id in found]
+        found = []
+        if _resolve_ref(text, resource_map) in declared:
+            found = [_resolve_ref(text, resource_map)]
+        elif not kind.by_arn:
+            # The same expression as the name. A name is no ARN.
+            for resource_type in kind.resource_types:
+                found += written_names.get((resource_type, text), [])
+        items = [declared[node_id] for node_id in found]
+        if items:
+            return [
+                (item.resource_type, item.node_id, item.label)
+                for item in items
+                if item.resource_type in kind.resource_types
+            ]
         lookup = DATA_LOOKUP.fullmatch(text)
-        if lookup and lookup.group(1) == resource_type:
+        name: Any
+        if lookup and lookup.group(1) in kind.resource_types:
+            resource_type = lookup.group(1)
             name = looked_up.get((resource_type, lookup.group(2)))
         else:
-            name = named_datastore(kind, text)
+            resource_type, name = named_datastore(kind, text)
         if not isinstance(name, str) or not NAME.fullmatch(name):
             return []
         found = [
@@ -1662,7 +1668,7 @@ def _parse_module(
         if resource_type == BUCKET:
             found = found or (elsewhere or {}).get(name, [])
         outside = f"datastore:{resource_type}:{name}"
-        if not found and (outside in labels or outside in reserved):
+        if not found and (outside in declared or outside in reserved):
             # The ID is that of a declared one with another name.
             return []
         return [(resource_type, node_id, name) for node_id in found or [outside]]

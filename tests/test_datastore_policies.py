@@ -539,3 +539,131 @@ def test_plan_of_a_table_policy_that_takes_the_bucket_through_a_namespace(tmp_pa
     assert gaps(known) == []
     assert related(circle) == []
     assert [code for code, _ in gaps(circle)] == [UNAVAILABLE]
+
+
+# A bucket policy on a directory bucket.
+
+HOT = 'resource "aws_s3_directory_bucket" "x" {\n  bucket = "hot--use1-az4--x-s3"\n}\n'
+DIRECTORY = "datastore:aws_s3_directory_bucket"
+SESSION = {
+    "Effect": "Allow",
+    "Principal": {"AWS": ACCOUNT},
+    "Action": "s3express:CreateSession",
+    "Resource": "*",
+}
+
+
+def bucket_policy(target, **changes):
+    text = json.dumps({"Statement": [{**SESSION, **changes}]})
+    return (
+        f'resource "aws_s3_bucket_policy" "p" {{\n  bucket = {target}\n'
+        f"  policy = jsonencode({text})\n}}\n"
+    )
+
+
+def access(node_id):
+    return [(WHO, node_id, "reads"), (WHO, node_id, "writes")]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "aws_s3_directory_bucket.x.bucket",
+        "aws_s3_directory_bucket.x.id",
+        '"hot--use1-az4--x-s3"',
+    ],
+)
+def test_policy_of_a_directory_bucket(tmp_path, target):
+    graph = source(tmp_path, HOT + bucket_policy(target))
+
+    assert related(graph) == access(f"{DIRECTORY}:x")
+    assert gaps(graph) == []
+
+
+def test_policy_of_a_directory_bucket_by_the_same_expression(tmp_path):
+    text = HOT.replace('"hot--use1-az4--x-s3"', "var.hot")
+    graph = source(tmp_path, text + bucket_policy("var.hot"))
+
+    assert related(graph) == access(f"{DIRECTORY}:x")
+
+
+def test_policy_of_a_directory_bucket_outside_the_scan(tmp_path):
+    name = "cold--use1-az4--x-s3"
+    graph = source(tmp_path, HOT + bucket_policy(f'"{name}"'))
+
+    assert related(graph) == access(f"{DIRECTORY}:{name}")
+    assert gaps(graph) == []
+
+
+def test_policy_of_a_directory_bucket_is_never_public(tmp_path):
+    # Its public access is blocked, and the setting cannot be changed.
+    policies = bucket_policy("aws_s3_directory_bucket.x.id", Principal="*")
+    graph = source(tmp_path, HOT + policies)
+
+    assert related(graph) == []
+    assert gaps(graph) == []
+
+
+def test_action_of_a_bucket_does_not_reach_a_directory_bucket(tmp_path):
+    text = bucket_policy("aws_s3_directory_bucket.x.id", Action="s3:GetObject")
+    graph = source(tmp_path, HOT + text)
+
+    assert related(graph) == []
+
+
+@pytest.mark.parametrize("kind", ["acl", "public_access_block"])
+def test_what_a_directory_bucket_does_not_take(tmp_path, kind):
+    text = (
+        f'resource "aws_s3_bucket_{kind}" "p" {{\n'
+        "  bucket = aws_s3_directory_bucket.x.id\n}\n"
+    )
+    graph = source(tmp_path, HOT + text)
+
+    assert related(graph) == []
+    assert gaps(graph) == [(UNRESOLVED, TARGET)]
+
+
+def test_plan_of_the_policy_of_a_directory_bucket(tmp_path):
+    kind, name = "aws_s3_directory_bucket", "hot--use1-az4--x-s3"
+    values = {"policy": json.dumps({"Statement": [SESSION]})}
+    new = planned(kind, "x", {}, ("bucket", "id"))
+    exists = planned(kind, "x", {"bucket": name})
+    refers = planned(
+        "aws_s3_bucket_policy", "p", values, ("bucket",), {"bucket": f"{kind}.x.id"}
+    )
+    names = planned("aws_s3_bucket_policy", "p", {**values, "bucket": name})
+
+    for index, items in enumerate(((new, refers), (exists, names))):
+        graph = plan(tmp_path / str(index), *items)
+        assert related(graph) == access(f"{DIRECTORY}:x")
+        assert gaps(graph) == []
+    outside = plan(tmp_path / "outside", names)
+    assert related(outside) == access(f"{DIRECTORY}:{name}")
+
+
+def test_bucket_whose_name_ends_like_that_of_a_directory_bucket(tmp_path):
+    text = bucket_policy('"archive-x-s3"', Action="s3:GetObject")
+    graph = source(tmp_path, text)
+
+    assert related(graph) == [(WHO, "datastore:aws_s3_bucket:archive-x-s3", "reads")]
+
+
+def test_acl_by_the_name_of_a_directory_bucket(tmp_path):
+    text = (
+        'resource "aws_s3_bucket_acl" "p" {\n'
+        '  bucket = "hot--use1-az4--x-s3"\n  acl = "public-read"\n}\n'
+    )
+    graph = source(tmp_path, HOT + text)
+
+    # AWS refuses it. The directory bucket is not shown as public for it.
+    assert [edge.to_node for edge in graph.edges] == [
+        "datastore:aws_s3_bucket:hot--use1-az4--x-s3"
+    ]
+
+
+@pytest.mark.parametrize("kind", BY_ARN)
+def test_plan_of_datastores_of_two_types_with_one_name(tmp_path, kind):
+    table = planned("aws_dynamodb_table", "orders", {"name": "shop"})
+    graph = plan(tmp_path, table, planned_policy(kind, CASES[kind].literal))
+
+    assert related(graph) == both(kind, "shop")

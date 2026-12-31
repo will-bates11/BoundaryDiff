@@ -83,7 +83,8 @@ rules may change before 1.0.
   - `aws_s3_bucket` and `aws_dynamodb_table`, typed as datastores, with the
     IAM policies whose statements allow reading or writing them (see
     [Buckets and tables](#buckets-and-tables))
-  - `aws_dsql_cluster`, `aws_keyspaces_table`, `aws_timestreamwrite_table`,
+  - `aws_s3_directory_bucket`, `aws_dsql_cluster`, `aws_keyspaces_table`,
+    `aws_timestreamwrite_table`,
     `aws_s3tables_table_bucket`, and `aws_s3vectors_vector_bucket`, typed as
     datastores and related to IAM policies in the same way
   - `aws_s3_bucket_policy`, `aws_s3_bucket_acl`,
@@ -864,7 +865,8 @@ it is on the internet:
 
 An S3 bucket and a DynamoDB table are datastores that no security group is
 around. IAM alone reaches them, as it does Aurora DSQL clusters, Keyspaces and
-Timestream tables, S3 table buckets, and S3 vector buckets.
+Timestream tables, S3 directory buckets, S3 table buckets, and S3 vector
+buckets.
 [Buckets and tables](#buckets-and-tables) describes how a policy is related
 to them.
 
@@ -879,8 +881,7 @@ These AWS types are not datastore nodes:
   group. Their mount targets are typed, and the file systems themselves are
   counted. Their file system policies are not evaluated.
 - `aws_qldb_ledger` is counted, because AWS has withdrawn the documentation of
-  the service and its actions cannot be checked. `aws_s3_directory_bucket` is
-  counted too ([#96](https://github.com/will-bates11/BoundaryDiff/issues/96)).
+  the service and its actions cannot be checked.
 
 The image list cannot know every datastore, so a workload of any kind or a
 Service can declare what it is with an annotation in its own `metadata`:
@@ -968,6 +969,7 @@ where it names S3 or DynamoDB:
 | Type | Service of the actions | Name in the ARN |
 | --- | --- | --- |
 | `aws_s3_bucket` | `s3` | `bucket` |
+| `aws_s3_directory_bucket` | `s3express` | `bucket` |
 | `aws_dynamodb_table` | `dynamodb` | `name` |
 | `aws_dsql_cluster` | `dsql` | `identifier`, which AWS gives and only a plan of an existing cluster knows |
 | `aws_keyspaces_table` | `cassandra` | `keyspace_name` and `table_name` |
@@ -997,7 +999,9 @@ is not read for this.
   starts with `Select` for Keyspaces, and with `Select`, `PrepareQuery`, or
   `Unload` for Timestream. `dsql:DbConnect` and `dsql:DbConnectAdmin` open a
   connection and count as both, because the database decides what the role
-  that connects may do. Every other action
+  that connects may do. `s3express:CreateSession` counts as both too: the
+  session reads and writes the objects of a directory bucket, unless a
+  `Condition` on `s3express:SessionMode` limits it, which is not evaluated. Every other action
   writes, which includes deleting, tagging, and changing the configuration
   or the policy of the datastore, so an action that the list does not know
   is not shown as less than it is. A wildcard counts for everything it can
@@ -1205,6 +1209,10 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   `data.aws_caller_identity` are not related and are no gap: letting the own
   account in leaves the decision to its IAM policies. A `Condition` does not
   remove a relationship.
+- **Directory buckets.** An `aws_s3_bucket_policy` also applies to an
+  `aws_s3_directory_bucket`, by a reference or by a name that ends with
+  `--x-s3`. AWS blocks all public access to one, and that cannot be changed,
+  so it is never public.
 - **Other datastores.** `aws_dynamodb_resource_policy`,
   `aws_dsql_cluster_policy`, `aws_s3tables_table_bucket_policy`,
   `aws_s3tables_table_policy`, and `aws_s3vectors_vector_bucket_policy` are
@@ -3349,8 +3357,7 @@ Detection:
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
-  S3 directory buckets ([#96](https://github.com/will-bates11/BoundaryDiff/issues/96))
-  and QLDB ledgers are counted as not modeled.
+  QLDB ledgers are counted as not modeled.
 - A database proxy or a VPC endpoint is typed as a datastore without a
   relationship to the datastore behind it.
 - An OpenSearch Serverless collection is not related to the principals of its

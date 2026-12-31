@@ -44,6 +44,7 @@ from boundarydiff.parsers.domain_access import (
 )
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
+    DIRECTORY_BUCKET,
     GRANTED_TYPES,
     NAME,
     access_kinds,
@@ -61,7 +62,7 @@ TABLE_BUCKET = "aws_s3tables_table_bucket"
 class PolicyOf:
     """What a resource that applies to a datastore says about which one."""
 
-    resource_type: str
+    resource_types: tuple[str, ...]
     # The argument that names the datastore, by its ARN or by its name.
     argument: str
     # The attributes of the datastore that are such a value.
@@ -74,27 +75,33 @@ class PolicyOf:
         return self.argument.endswith("_arn")
 
 
-OF_BUCKET = PolicyOf(BUCKET, "bucket", frozenset({"bucket", "id"}))
+OF_BUCKET = PolicyOf((BUCKET,), "bucket", frozenset({"bucket", "id"}))
 # The resources that hold the policy of a datastore.
 POLICY_OF = {
-    "aws_s3_bucket_policy": OF_BUCKET,
-    "aws_dynamodb_resource_policy": PolicyOf(TABLE, "resource_arn", frozenset({"arn"})),
+    "aws_s3_bucket_policy": PolicyOf(
+        (BUCKET, DIRECTORY_BUCKET), "bucket", OF_BUCKET.attributes
+    ),
+    "aws_dynamodb_resource_policy": PolicyOf(
+        (TABLE,), "resource_arn", frozenset({"arn"})
+    ),
     "aws_dsql_cluster_policy": PolicyOf(
-        "aws_dsql_cluster", "identifier", frozenset({"identifier"})
+        ("aws_dsql_cluster",), "identifier", frozenset({"identifier"})
     ),
     "aws_s3tables_table_bucket_policy": PolicyOf(
-        TABLE_BUCKET, "table_bucket_arn", frozenset({"arn"}), "resource_policy"
+        (TABLE_BUCKET,), "table_bucket_arn", frozenset({"arn"}), "resource_policy"
     ),
     # The policy of one table. The bucket that the table is in is the node.
     "aws_s3tables_table_policy": PolicyOf(
-        TABLE_BUCKET, "table_bucket_arn", frozenset({"arn"}), "resource_policy"
+        (TABLE_BUCKET,), "table_bucket_arn", frozenset({"arn"}), "resource_policy"
     ),
     "aws_s3vectors_vector_bucket_policy": PolicyOf(
-        "aws_s3vectors_vector_bucket",
+        ("aws_s3vectors_vector_bucket",),
         "vector_bucket_arn",
         frozenset({"vector_bucket_arn"}),
     ),
 }
+# The name of every directory bucket ends with this, and that of no other.
+DIRECTORY_SUFFIX = "--x-s3"
 ACCESS_TYPES = frozenset({ACL, BLOCK, ACCOUNT_BLOCK, *POLICY_OF})
 
 RESTRICT = "restrict_public_buckets"
@@ -144,19 +151,25 @@ Gap = tuple[str, str]
 Resolved = tuple[str, Node | None, str]
 
 
-def named_datastore(target: PolicyOf, text: str) -> str:
-    """The name of the datastore that a value names, or ""."""
-    name = text
+def named_datastore(target: PolicyOf, text: str) -> tuple[str, str]:
+    """The type and the name of the datastore that a value names. The name is
+    empty where it names none."""
+    resource_type = target.resource_types[0]
     if target.by_arn:
-        kind = GRANTED_TYPES[target.resource_type]
+        name = ""
+        kind = GRANTED_TYPES[resource_type]
         parts = text.split(":", 5)
-        if len(parts) < 6 or (parts[0], parts[2]) != ("arn", kind.service):
-            return ""
-        resource = parts[5]
-        if not resource.startswith(kind.prefix):
-            return ""
-        name = resource[len(kind.prefix) : kind.end(resource)]
-    return name if NAME.fullmatch(name) else ""
+        if len(parts) == 6 and (parts[0], parts[2]) == ("arn", kind.service):
+            resource = parts[5]
+            if resource.startswith(kind.prefix):
+                name = resource[len(kind.prefix) : kind.end(resource)]
+    else:
+        name = text
+        if DIRECTORY_BUCKET in target.resource_types and name.endswith(
+            DIRECTORY_SUFFIX
+        ):
+            resource_type = DIRECTORY_BUCKET
+    return resource_type, name if NAME.fullmatch(name) else ""
 
 
 def outside_principal(value: Any) -> Resolved:

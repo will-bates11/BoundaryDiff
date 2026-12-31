@@ -33,6 +33,12 @@ STORES = {
         "timestream:Select",
         "timestream:WriteRecords",
     ),
+    "aws_s3_directory_bucket": (
+        {"bucket": "shop--use1-az4--x-s3"},
+        f"arn:aws:s3express:{REGION}:bucket/shop--use1-az4--x-s3",
+        "s3express:GetBucketPolicy",
+        "s3express:PutBucketPolicy",
+    ),
     "aws_s3tables_table_bucket": (
         {"name": "shop"},
         f"arn:aws:s3tables:{REGION}:bucket/shop",
@@ -171,6 +177,36 @@ def test_actions_of_a_dsql_cluster(tmp_path, action, kinds):
     )
 
     assert grants(graph) == of("aws_dsql_cluster", *kinds)
+
+
+@pytest.mark.parametrize(
+    "action, kinds",
+    [
+        # The session reads and writes the objects. Whether it may do both is
+        # a condition, which is not evaluated.
+        ("s3express:CreateSession", ["reads", "writes"]),
+        ("s3express:Create*", ["reads", "writes"]),
+        ("s3express:DeleteBucket", ["writes"]),
+        ("s3express:ListAllMyDirectoryBuckets", ["reads"]),
+        ("s3:*", []),
+        ("s3:GetObject", []),
+    ],
+)
+def test_actions_of_a_directory_bucket(tmp_path, action, kinds):
+    kind = "aws_s3_directory_bucket"
+    graph = source(tmp_path, store(kind) + grant("${" + kind + ".x.arn}", action))
+
+    assert grants(graph) == of(kind, *kinds)
+
+
+def test_directory_bucket_and_bucket_are_apart(tmp_path):
+    kind = "aws_s3_directory_bucket"
+    text = store(kind) + 'resource "aws_s3_bucket" "x" {\n  bucket = "shop"\n}\n'
+    graph = source(tmp_path / "a", text + grant("arn:aws:s3:::*", "s3:GetObject"))
+    session = source(tmp_path / "b", text + grant("*", "s3express:CreateSession"))
+
+    assert grants(graph) == of("aws_s3_bucket", "reads")
+    assert grants(session) == of(kind, "reads", "writes")
 
 
 @pytest.mark.parametrize(

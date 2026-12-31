@@ -9,6 +9,13 @@ and such changes are called out below.
 
 ### Added
 
+- `aws_s3_directory_bucket` is a datastore, and the IAM policies that allow
+  reading or writing one are related to it, in a source scan and with
+  `--terraform-plan`. It was counted. An `aws_s3_bucket_policy` on one is
+  read, which was a `terraform.resource_policy_unresolved` coverage gap or
+  gave a node of the type `aws_s3_bucket`. The first diff across this upgrade
+  reports each directory bucket as new, with the grants on it. See
+  [Buckets and tables](README.md#buckets-and-tables).
 - `aws_dsql_cluster_policy`, `aws_s3tables_table_bucket_policy`,
   `aws_s3tables_table_policy`, and `aws_s3vectors_vector_bucket_policy` are
   read like the policy of a DynamoDB table, in a source scan and with
