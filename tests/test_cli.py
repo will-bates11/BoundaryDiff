@@ -3,8 +3,10 @@ import re
 import shutil
 import subprocess
 import textwrap
+from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from boundarydiff.cli import app
@@ -404,3 +406,19 @@ def test_explain_reports_an_empty_diff(tmp_path):
     result = runner.invoke(app, ["explain", "--diff", str(out / "diff.json")])
     assert result.exit_code == 0
     assert "No risk findings." in result.output
+
+
+def test_readme_names_every_option():
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    commands = typer.main.get_command(app).commands
+    options = {
+        option
+        for command in commands.values()
+        for parameter in command.params
+        for option in parameter.opts
+        if option.startswith("--")
+    }
+    assert {"--path", "--format"} <= options
+    assert not {
+        option for option in options if not re.search(rf"{option}(?![\w-])", readme)
+    }

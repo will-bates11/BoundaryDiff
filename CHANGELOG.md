@@ -7,6 +7,14 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- The documentation again matches the tool. The README named the exposure of a
+  Gateway API route as always unknown, and said that S3 bucket policies and
+  every type of a provider other than AWS are not evaluated. It did not
+  describe `scan --format`. The format reference lacked the node IDs of
+  what a condition of a resource policy names.
+
 ## 0.51.1 - 2026-12-31
 
 ### Fixed

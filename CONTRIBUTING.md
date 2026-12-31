@@ -55,7 +55,7 @@ missing or is another release.
 | --- | --- | --- |
 | Linux, x86-64 and arm64 | `opa_linux_amd64_static`, `opa_linux_arm64_static` | `make install-opa` and `make verify-wheel-opa` run the same two scripts. |
 | macOS, x86-64 and arm64 | `opa_darwin_amd64`, `opa_darwin_arm64_static` | The `make` targets work here too. |
-| Windows, x86-64 | `opa_windows_amd64.exe` | Six tests are skipped: they need symbolic links, POSIX file modes, or a colon in a directory name. |
+| Windows, x86-64 | `opa_windows_amd64.exe` | Tests that need POSIX file modes or a colon in a directory name are skipped, and those that need symbolic links where the account cannot create one. |
 
 On a platform without a pinned binary, put OPA 1.23.3 on your PATH. When OPA
 is unavailable, run `python scripts/verify_wheel.py` without the option: the

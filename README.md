@@ -39,7 +39,9 @@ rules may change before 1.0.
     Service a datastore or not one
 - Terraform and OpenTofu (`.tf`, `.tofu`, and the JSON syntax in `.tf.json` and
   `.tofu.json`)
-  - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`
+  - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`, and,
+    in a plan, `aws_vpc_security_group_ingress_rule` and
+    `aws_vpc_security_group_egress_rule`
   - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
     `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`
   - The `managed_policy_arns`, `inline_policy`, and `permissions_boundary`
@@ -111,14 +113,13 @@ rules may change before 1.0.
 ## Quickstart
 
 BoundaryDiff requires Python 3.12 or later. It is not published on PyPI, so
-install it from a clone. The `--ref` option and the `pr-diff` command need `git`
-on `PATH`. Rego policies need an `opa` executable; the test suite pins OPA 1.23.3.
-The [Docker image](#docker) has both.
+install a release from its tag, or a clone with `pip install .`. The `--ref`
+option and the `pr-diff` command need `git` on `PATH`. Rego policies
+need an `opa` executable; the test suite pins OPA 1.23.3. The
+[Docker image](#docker) has both.
 
 ```bash
-git clone https://github.com/will-bates11/BoundaryDiff.git
-cd BoundaryDiff
-pip install .
+pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.51.1"
 
 boundarydiff scan --path /path/to/repo --out /output/dir
 # Scan a specific git ref snapshot:
@@ -126,7 +127,8 @@ boundarydiff scan --path /path/to/repo --ref origin/main --out /output/main
 
 boundarydiff diff --base /base/dir --head /head/dir --out /diff/dir
 
-# Git-aware PR diff (auto-detects refs in CI when possible):
+# Git-aware PR diff. Without --base-ref and --head-ref it takes them from the
+# environment of GitHub Actions or GitLab CI, else the main branch and HEAD:
 boundarydiff pr-diff --repo /path/to/repo --out /diff/dir
 
 boundarydiff policy --diff /diff/dir/diff.json --policy /path/to/policy.yaml
@@ -352,6 +354,11 @@ zero, except for NetworkPolicy isolation as described below.
   removes a workload from its namespace that was isolated in that direction.
   This covers a workload that is renamed away from the NetworkPolicy that
   selected it.
+- A workload whose network policies are not shown to admit the same pods or
+  fewer gains 3 for ingress and 1 for egress, and so does one on which a
+  cluster-wide `Deny` covers less than before. See
+  [What the policies of a workload select](#what-the-policies-of-a-workload-select)
+  and [What a cluster-wide Deny covers](#what-a-cluster-wide-deny-covers).
 - A role or policy node with a privilege flag gains 3, and so does a grant
   relationship that leads to one. A grant gains another 3 when its subject is
   everyone (`system:unauthenticated`, `system:anonymous`,
@@ -366,6 +373,28 @@ zero, except for NetworkPolicy isolation as described below.
 - Inputs that the head no longer reads while files are new under an excluded
   path score 5, as one finding for the diff that names no node. See
   [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path).
+
+Each finding lists its signals in `diff.json` and in the Markdown reports. A
+score is capped at 10. Severity is `critical` from 9, `high` from 6,
+`medium` from 3, and `low` below that. The total is the sum of all findings.
+
+A source is public when the relationship carries `public` exposure evidence.
+A relationship without exposure evidence has a public source only when it
+starts at `endpoint:public`, `endpoint:cidr:0.0.0.0/0`, or
+`endpoint:cidr:::/0`. Those are the nodes that a scan creates for the internet
+and for every address, and an artifact of an older version records their
+relationships without exposure. No name makes a source public: a call from a
+workload named `public-holidays-api` is an ordinary call. An endpoint node
+that no relationship gives exposure evidence for is public by the same three
+IDs only.
+
+A destination is sensitive when its node type is `datastore`, in the head or
+in the base side of a node that the change modifies, when it is a security
+group that a datastore is in or an IAM policy that allows reading or writing
+one, or when its name
+matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
+`mysql`, `mongo`, `mongodb`, `sql`, `s3`, `bucket`, `secret`, `secrets`, or
+`kms`.
 
 The finding of a modified node says what changed:
 
@@ -579,28 +608,6 @@ rejects the diff file, because it cannot reproduce the scores recorded in it.
 Matching the selectors of very many aggregated ClusterRoles is bounded. Past
 one million label lookups, each remaining aggregated role is taken to select
 every ClusterRole in the scan.
-
-Each finding lists its signals in `diff.json` and in the Markdown reports.
-- A score is capped at 10. Severity is `critical` from 9, `high` from 6,
-  `medium` from 3, and `low` below that. The total is the sum of all findings.
-
-A source is public when the relationship carries `public` exposure evidence.
-A relationship without exposure evidence has a public source only when it
-starts at `endpoint:public`, `endpoint:cidr:0.0.0.0/0`, or
-`endpoint:cidr:::/0`. Those are the nodes that a scan creates for the internet
-and for every address, and an artifact of an older version records their
-relationships without exposure. No name makes a source public: a call from a
-workload named `public-holidays-api` is an ordinary call. An endpoint node
-that no relationship gives exposure evidence for is public by the same three
-IDs only.
-
-A destination is sensitive when its node type is `datastore`, in the head or
-in the base side of a node that the change modifies, when it is a security
-group that a datastore is in or an IAM policy that allows reading or writing
-one, or when its name
-matches one of `db`, `database`, `redis`, `rds`, `postgres`, `postgresql`,
-`mysql`, `mongo`, `mongodb`, `sql`, `s3`, `bucket`, `secret`, `secrets`, or
-`kms`.
 
 #### Datastores
 
@@ -1326,6 +1333,10 @@ node IDs above. A name is a convention and not evidence, so prefer the
 
 ## Example Output Files
 
+`scan` writes `boundaries.json`. Its `--format` option selects one other form of
+the graph in place of it, `dot`, `html`, or `md`, or all four with `all`. `diff`,
+`explain`, and `policy` read the JSON form alone.
+
 - `boundaries.json`: machine-readable boundary graph
 - `boundaries.dot`: Graphviz/DOT graph
 - `boundaries.html`: standalone SVG graph and expandable relationship evidence
@@ -1365,9 +1376,12 @@ The Terraform input must be a `terraform show -json` plan of format 1.x with
 The resolved scope covers AWS security groups, inline rules, standalone
 ingress and egress rules, world CIDRs, load-balancer scheme, the
 [datastore types](#datastores) with their security groups and public access,
-and IAM roles, policies, attachments, and workload roles (see
-[IAM in a plan](#iam-in-a-plan)). Provider security group IDs can establish
-relationships within the supplied plan, including child modules. A role,
+[buckets and tables](#buckets-and-tables) with the policies that reach them and
+[their own](#bucket-policies-and-acls), IAM roles, policies, attachments, and
+workload roles (see [IAM in a plan](#iam-in-a-plan)), and the bindings of an
+annotated Google or Azure identity (see
+[Kubernetes workloads](#kubernetes-workloads)). Provider security group IDs can
+establish relationships within the supplied plan, including child modules. A role,
 policy, or security group that is unknown until apply is followed to the
 resource that it refers to; see
 [Values that are unknown until apply](#values-that-are-unknown-until-apply).
@@ -2075,10 +2089,11 @@ Emitted ingress relationships can carry optional `exposure` with a `state` of
 `public`, `private` or `unknown` and a `basis` describing the declaration.
 For example, a world-CIDR ingress rule is public and an explicit internal scheme
 under a recognized AWS ALB Ingress class is private. A hostname or unrecognized
-controller leaves Ingress exposure unknown, and the exposure of a Gateway API
-route is always unknown (see [Gateway API](#gateway-api)). A Terraform load balancer that is
-not internal is related to `endpoint:public` with public exposure, and an
-internal one to `endpoint:private` with private exposure. In source mode an
+controller leaves Ingress exposure unknown. The exposure of a Gateway API route
+is that of its Gateway (see
+[Where a Gateway is reached from](#where-a-gateway-is-reached-from)). A
+Terraform load balancer that is not internal is related to `endpoint:public`
+with public exposure, and an internal one to `endpoint:private` with private exposure. In source mode an
 unset `internal` argument is internet-facing, which is the provider default,
 and a value that is not a literal boolean is unknown exposure and a coverage
 gap. A load balancer of type `gateway` is never internet-facing and is
@@ -2157,7 +2172,7 @@ for pass and block decisions, including blocks caused by incomplete coverage.
 
 Rego policies use OPA with Rego v1 syntax and must define `data.boundarydiff.deny`
 as a collection of strings. The input is the diff in the format that
-[docs/formats.md](docs/formats.md) describes, and
+[docs/formats.md](docs/formats.md) describes.
 [examples/policies/no_public_db.rego](examples/policies/no_public_db.rego)
 shows a rule on node types and exposure, and
 [examples/policies/no_new_datastore_grant.rego](examples/policies/no_new_datastore_grant.rego)
@@ -2191,6 +2206,16 @@ To block known gaps and unavailable coverage, add this rule to a YAML policy:
 rules:
   - type: require_complete_coverage
 ```
+
+The rule checks both sides and permits explicitly empty scans. Use trusted base
+and head snapshots when gating changes. A snapshot pair makes it possible to
+verify both the change set and coverage, and to evaluate a legacy diff against
+newly generated coverage. Coverage describes the analysis of the supplied files
+and is limited to what the scan can identify in them.
+
+The [labeled drift corpus](tests/drift_cases/README.md) specifies expected graph
+changes, coverage, and policy outcomes. It runs through the CLI in the
+installed-wheel validation suite.
 
 ### Kubernetes workloads
 
@@ -2289,7 +2314,8 @@ of a CronJob, or the Pod itself.
   - A Google service account lets in the member
     `serviceAccount:<project>.svc.id.goog[<namespace>/<name>]`, or a
     `principal://` or `principalSet://` of the workload identity pool of a
-    cluster, of `roles/iam.workloadIdentityUser`. The member is read from
+    cluster, of `roles/iam.workloadIdentityUser` or
+    `roles/iam.serviceAccountTokenCreator`. The member is read from
     `google_service_account_iam_member`, `google_service_account_iam_binding`,
     and `google_service_account_iam_policy`, in a source scan and with
     `--terraform-plan`. The account can be written out or be a reference to a
@@ -2309,9 +2335,10 @@ of a CronJob, or the Pod itself.
   - A binding that may name the service account and is not written out, such
     as one with a variable or of a custom role, keeps the relationship and
     records `k8s.service_account_trust_unresolved`.
-  - A Google binding is not a coverage gap when each service account
-    that it lets in is related to the identity. One that lets in anyone else,
-    or that has a condition, stays a `terraform.resource_type_unmodeled` gap,
+  - A Google binding of `roles/iam.workloadIdentityUser` is not a coverage gap
+    when each service account that it lets in is related to the identity. One
+    that lets in anyone else, that has a condition, or that is of another
+    role stays a `terraform.resource_type_unmodeled` gap,
     since what it grants is not in the graph.
   - The project of the member and the issuer of the credential are not
     compared with the cluster. What the identity itself is granted in Google
@@ -3352,24 +3379,29 @@ Security-group references that do not resolve are reported with the
 ### Terraform resource types
 
 Source mode evaluates exactly the resource types listed under
-[Current Scope](#current-scope), and reads `aws_iam_policy_document` data
-sources. With `--terraform-plan` the same types are evaluated, and
-`aws_vpc_security_group_ingress_rule` and
-`aws_vpc_security_group_egress_rule` as well. A managed
-resource of any other type adds nothing to the graph. What it does to coverage
+[Current Scope](#current-scope). It reads `aws_iam_policy_document` data
+sources, and what `aws_iam_role`, `aws_iam_policy`, `aws_s3_bucket`,
+`aws_dynamodb_table`, `google_service_account`, and `google_iam_policy` data
+sources state where a resource refers to one. With `--terraform-plan` the same
+types are evaluated, and those that Current Scope names for a plan alone. A
+managed resource of any other type adds nothing to the graph. What it does to coverage
 depends on the type:
 
 - A type that can grant access or expose an endpoint is a coverage gap,
   `terraform.resource_type_unmodeled`, and the scan is incomplete.
   - For AWS this is a maintained list: other IAM resources, network ACLs,
-    default security groups, classic load balancers, API Gateway, Lambda
-    function URLs and permissions, CloudFront distributions, EKS clusters,
-    node groups, and access entries, launch templates, and the resource
-    policies of S3, KMS, SQS, SNS, ECR, and Secrets Manager.
-  - No type of another provider is evaluated. Every type of the `kubernetes`,
-    `kubectl`, and `helm` providers is a gap, and so is a type whose name
-    contains a word for an access rule, a grant, or an endpoint, such as
-    `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
+    default security groups, Network Firewall, classic load balancers, API
+    Gateway, Lambda function URLs and permissions, CloudFront distributions,
+    EKS clusters, node groups, and access entries, launch templates and
+    configurations, KMS grants, and the resource policies of KMS, SQS, SNS,
+    ECR, and Secrets Manager.
+  - Of the other providers only the bindings of a Google service account and
+    the federated credentials of an Azure identity are read, and only for the
+    ServiceAccounts that are annotated with the identity (see
+    [Kubernetes workloads](#kubernetes-workloads)). Every type of the
+    `kubernetes`, `kubectl`, and `helm` providers is a gap, and so is any
+    other type whose name contains a word for an access rule, a grant, or an
+    endpoint, such as `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
     `public_ip`.
 - Any other type does not change the status. Every resource of a type that
   is not evaluated is counted, whether it is a gap or not. The summary shows
@@ -3380,16 +3412,6 @@ The lists are in `boundarydiff/parsers/terraform_types.py`. They are a judgment
 about which types matter: a relevant type that is missing from them is counted
 without a gap, so complete coverage means that no listed type was skipped, not
 that every resource was evaluated.
-
-The rule checks both sides and permits explicitly empty scans. Use trusted base
-and head snapshots when gating changes. A snapshot pair makes it possible to
-verify both the change set and coverage, and to evaluate a legacy diff against
-newly generated coverage. Coverage is limited to what source-mode analyzers
-can identify. It describes analysis of the supplied files.
-
-The [labeled drift corpus](tests/drift_cases/README.md) specifies expected graph
-changes, coverage, and policy outcomes. It runs through the CLI in the
-installed-wheel validation suite.
 
 ## CI Snippet
 
@@ -3433,8 +3455,8 @@ later.
 ## Known limitations
 
 BoundaryDiff reports what it can establish from the supplied files. The gaps
-below are known and tracked. Several of them let a change that widens access
-pass the example policy, so treat a passing result as "no modeled regression",
+below are known. Several of them let a change that widens access pass the
+example policy, so treat a passing result as "no modeled regression",
 not as proof that nothing was exposed.
 
 Detection:

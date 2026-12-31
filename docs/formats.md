@@ -132,9 +132,9 @@ The scan of one Service of type `LoadBalancer` in namespace `shop`:
 
 | Value | Stands for |
 | --- | --- |
-| `workload` | Something that runs: a Kubernetes workload or Service, an EC2 instance, a Lambda function, an ECS task definition. |
-| `datastore` | Something that holds data: a database, cache, or warehouse resource, or a Kubernetes workload declared a datastore with the `boundarydiff/datastore` annotation. |
-| `identity` | Something that acts: a ServiceAccount, an RBAC user or group, an IAM role or instance profile. |
+| `workload` | Something that runs: a Kubernetes workload or Service, an EC2 instance, a Lambda function, an ECS task definition, an EKS add-on. |
+| `datastore` | Something that holds data, or a way into it: a database, cache, warehouse, message broker, file system, bucket, or table, a proxy or VPC endpoint in front of one, or a Kubernetes workload or Service that is one by its image or by the `boundarydiff/datastore` annotation. |
+| `identity` | Something that acts: a ServiceAccount, an RBAC user or group, an IAM role or instance profile, a Google service account, an Azure identity, or an AWS account, organization, VPC, or other principal that a resource policy lets in. |
 | `boundary` | Something that grants or limits access: a Role or ClusterRole, an IAM policy, a security group. |
 | `endpoint` | Somewhere traffic comes from or goes to: the internet, a private network, a hostname, a CIDR block, a load balancer. |
 
@@ -149,7 +149,7 @@ A relationship is an entry of `edges`.
 | `type` | string | always | One of the [relationship types](#relationship-types). |
 | `evidence` | array of evidence | always | Where the scanned input declares the relationship. It can be empty. |
 | `reason` | string or null | always | What declares the relationship, as text for a report. |
-| `exposure` | object | on network relationships | Where the source is reached from. `state` is `public`, `private`, or `unknown`, and `basis` is the declaration that decides it, as text. `unknown` means the input does not establish it, which is not the same as private. A Service exposure, a route, a network policy rule, a security group rule, and a load balancer carry it. A grant and an identity assumption do not. |
+| `exposure` | object | on network relationships | Where the source is reached from. `state` is `public`, `private`, or `unknown`, and `basis` is the declaration that decides it, as text. `unknown` means the input does not establish it, which is not the same as private. A Service exposure, a route, a network policy rule, a security group rule, a load balancer, and the public access of a datastore carry it. A grant and an identity assumption do not. |
 | `network_rule` | string | when a network rule declares the relationship | `ingress` or `egress`. A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy rule, or a security group rule. |
 | `admits` | string | on a relationship with public exposure whose target has an access policy that the scan evaluated | Who that policy lets in: `anyone`, `addresses` (requests from the source addresses that the policy lists), or `principals` (requests that an IAM principal signed, or that log in to a domain with fine-grained access control). Set for an OpenSearch or Elasticsearch domain outside a VPC, and for a public OpenSearch Serverless collection, which always admits `principals`, and for an S3 bucket whose policy or ACL is public, which admits `anyone` or `addresses`. The `restricted_access` setting of `no_new_public_ingress` decides what the rule does with `addresses` and `principals`. |
 | `from_boundary` | null | always | Reserved. No version has written a value. |
@@ -167,7 +167,7 @@ file is no change.
 | `reads` | A policy allows actions that read a datastore: an IAM policy, the policy of a bucket or a table, or a data access policy of OpenSearch Serverless. |
 | `writes` | Such a policy allows actions that change the datastore: any action that does not only read. |
 | `assumes_identity` | The source runs as the target identity: a workload and its ServiceAccount, a function and its IAM role. |
-| `crosses_boundary` | A grant or a network permission: a RoleBinding, an IAM policy attachment, a NetworkPolicy rule, a security group rule, a load balancer scheme. |
+| `crosses_boundary` | A grant or a network permission: a RoleBinding, an IAM policy attachment, a rule of a NetworkPolicy or of a cluster-wide policy, a security group rule, a security group that a datastore is in, a load balancer scheme, the public access of a datastore. |
 
 ### Evidence
 
@@ -242,6 +242,10 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:iam_role:<name>` | `identity` | An `aws_iam_role` by its resource label, or a role that the input names without declaring it, by its name: in a role ARN of the Terraform source, or in an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount. |
 | `identity:aws_account:<id>` | `identity` | An AWS account that the policy of a bucket or table lets in. |
 | `identity:aws_principal:<arn>` | `identity` | Any other AWS principal that such a policy names, such as a user. |
+| `identity:aws_organization:<id>` | `identity` | An AWS organization that a condition of such a policy limits every principal to. |
+| `identity:aws_vpc:<id>` | `identity` | A VPC that such a condition names. |
+| `identity:aws_vpc_endpoint:<id>` | `identity` | A VPC endpoint that such a condition names. |
+| `identity:aws_resource:<arn>` | `identity` | An AWS resource that such a condition names as the source of a request. |
 | `identity:iam_profile:<name>` | `identity` | An `aws_iam_instance_profile`. |
 | `boundary:iam_policy:<name>` | `boundary` | An `aws_iam_policy`, or a managed policy that the input names by ARN. |
 | `boundary:iam_policy_inline:<label>` | `boundary` | An `aws_iam_role_policy`, by its resource label. |

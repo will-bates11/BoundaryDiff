@@ -26,7 +26,8 @@ controls. These inputs are treated as untrusted:
 
 - scanned Kubernetes manifests and Terraform files, including the contents of a
   selected Git ref
-- Terraform plan JSON and rendered Kubernetes manifests
+- Terraform plan JSON, the configuration directory given with it, and rendered
+  Kubernetes manifests
 - `boundaries.json` and `diff.json` artifacts passed to `diff`, `explain`, and
   `policy`
 

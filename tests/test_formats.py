@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import tomllib
 from pathlib import Path
 
 import fastjsonschema
@@ -38,6 +39,7 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.generator import _TOKEN, Generator, generator_to_dict
+from boundarydiff.parsers.resource_policy import LIMITED_TO
 from boundarydiff.policy.opa import check_policy_opa
 from boundarydiff.render.json import (
     coverage_to_dict,
@@ -586,6 +588,11 @@ def _anchors(text):
     return found
 
 
+def test_reference_lists_what_a_condition_of_a_resource_policy_names():
+    for kind in LIMITED_TO.values():
+        assert f"| `identity:{kind}:<" in REFERENCE, kind
+
+
 def test_links_of_the_reference_resolve():
     links = re.findall(r"\]\(([^)#]*)(?:#([^)]+))?\)", REFERENCE)
     assert len(links) >= 20
@@ -978,3 +985,19 @@ def test_example_policy_still_matches_on_names(opa):
         "Violation: Public endpoint 'endpoint:public' connects to database "
         "'workload:shop:user-db'"
     ]
+
+
+def test_documents_name_the_version_of_the_package():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = project["project"]["version"]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert re.findall(r"alpha software \(([^)]*)\)", readme) == [version]
+    for path in [
+        ROOT / "README.md",
+        ROOT / "examples" / "ci" / "github-action.yml",
+        ROOT / "examples" / "ci" / "gitlab-ci.yml",
+    ]:
+        named = re.findall(
+            r"BoundaryDiff@v([0-9.]+[0-9])", path.read_text(encoding="utf-8")
+        )
+        assert named == [version], path.name
