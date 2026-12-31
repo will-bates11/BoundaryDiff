@@ -371,6 +371,16 @@ class Instances:
     # and what decides it.
     shown: list[tuple[str, str, str]] = field(default_factory=list)
 
+    def _left_out(self, edge: Edge) -> tuple[set, list[set[str]]]:
+        places = {(item.file, item.resource_name) for item in edge.evidence}
+        return places, [self.off.get(place, set()) for place in places]
+
+    def leaves_out(self, edge: Edge) -> bool:
+        """Whether the default of a variable leaves out all that a
+        relationship comes from."""
+        _, left_out = self._left_out(edge)
+        return bool(left_out) and all(left_out)
+
     def label(self, edges: Iterable[Edge], nodes: Mapping[str, Node]) -> None:
         """Say on a relationship that the default of a variable leaves out all
         that it comes from. It is another one once the default lets it in.
@@ -379,9 +389,8 @@ class Instances:
         that is there is not taken for one that is not.
         """
         for edge in edges:
-            places = {(item.file, item.resource_name) for item in edge.evidence}
-            left_out = [self.off.get(place, set()) for place in places]
-            if left_out and all(left_out):
+            places, left_out = self._left_out(edge)
+            if self.leaves_out(edge):
                 addresses = ", ".join(sorted(set().union(*left_out)))
                 edge.reason = f"{edge.reason} ({OFF}: {addresses})"
             owner = self._owner(edge, nodes)

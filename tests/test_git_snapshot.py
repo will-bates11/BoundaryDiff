@@ -345,3 +345,93 @@ def test_reading_a_commit_gives_no_deprecation_warning_of_its_own(repo, tmp_path
 
 def test_snapshot_listing_does_not_ask_pathlib_for_reserved_names():
     assert not hasattr(cli, "PureWindowsPath")
+
+
+# A directory below the top of the repository.
+
+GROUP = 'resource "aws_security_group" "{}" {{\n  name = "{}"\n}}\n'
+
+
+def _scanned(path, out, *options):
+    result = CliRunner().invoke(
+        app, ["scan", "--path", str(path), "--out", str(out), *options]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads((out / "boundaries.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def nested(repo):
+    _commit(
+        repo,
+        "base",
+        {
+            "infra/a.tf": GROUP.format("a", "a"),
+            "infra/prod/b.tf": GROUP.format("b", "b"),
+            "infra-old/c.tf": GROUP.format("c", "c"),
+            "other/d.tf": GROUP.format("d", "d"),
+        },
+    )
+    return repo
+
+
+@pytest.mark.parametrize("name", ["infra", "infra/prod", "."])
+def test_commit_of_a_subdirectory_is_that_subdirectory(nested, tmp_path, name):
+    work = _scanned(nested / name, tmp_path / "work")
+    commit = _scanned(nested / name, tmp_path / "commit", "--ref", "HEAD")
+    assert commit["nodes"] == work["nodes"]
+    assert commit["edges"] == work["edges"]
+    assert commit["coverage"] == work["coverage"]
+
+
+def test_exclusion_of_a_subdirectory_starts_at_it(nested, tmp_path):
+    options = ("--exclude", "prod")
+    work = _scanned(nested / "infra", tmp_path / "work", *options)
+    commit = _scanned(nested / "infra", tmp_path / "commit", "--ref", "HEAD", *options)
+    assert commit["coverage"] == work["coverage"]
+    assert commit["coverage"]["excluded"] == ["prod/"]
+
+
+def test_pr_diff_of_a_subdirectory(nested, tmp_path):
+    _commit(nested, "head", {"other/e.tf": GROUP.format("e", "e")})
+    _commit(nested, "head", {"infra/f.tf": GROUP.format("f", "f")})
+    out = tmp_path / "diff"
+    arguments = ["--base-ref", "HEAD~2", "--head-ref", "HEAD", "--out", str(out)]
+    result = CliRunner().invoke(
+        app, ["pr-diff", "--repo", str(nested / "infra"), *arguments]
+    )
+    assert result.exit_code == 0, result.output
+    diff = json.loads((out / "diff.json").read_text(encoding="utf-8"))
+    assert [node["id"] for node in diff["added_nodes"]] == ["boundary:f"]
+
+
+def test_subdirectory_that_a_commit_does_not_have_is_empty(nested, tmp_path):
+    _commit(nested, "head", {"new/f.tf": GROUP.format("f", "f")})
+    old = _scanned(nested / "new", tmp_path / "old", "--ref", "HEAD~1")
+    assert old["nodes"] == [] and old["coverage"]["status"] == "empty"
+
+
+@pytest.mark.parametrize("mode", ["100644", "120000"])
+def test_subdirectory_that_was_a_file_is_refused(nested, tmp_path, mode):
+    _git(nested, "rm", "-r", "-q", "infra")
+    blob = _git(nested, "hash-object", "-w", "--stdin", data=b"other").decode()
+    _git(nested, "update-index", "--add", "--cacheinfo", mode, blob.strip(), "infra")
+    _git(nested, "commit", "-m", "a file in its place")
+    (nested / "infra").mkdir(exist_ok=True)
+    result = CliRunner().invoke(
+        app,
+        ["scan", "--path", str(nested / "infra"), "--ref", "HEAD"]
+        + ["--out", str(tmp_path / "out")],
+    )
+    assert result.exit_code == 1
+    assert "not a directory" in result.output
+
+
+def test_subdirectory_with_a_name_that_is_a_pattern(repo, tmp_path):
+    files = {
+        "[ab]é/a.tf": GROUP.format("a", "a"),
+        "a/b.tf": GROUP.format("b", "b"),
+    }
+    _commit(repo, "base", files)
+    commit = _scanned(repo / "[ab]é", tmp_path / "out", "--ref", "HEAD")
+    assert [node["id"] for node in commit["nodes"]] == ["boundary:a"]

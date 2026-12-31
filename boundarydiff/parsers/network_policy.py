@@ -436,6 +436,18 @@ def _workload_peers(
     return result
 
 
+def range_state(network: Any) -> ExposureState:
+    """How far away the addresses of a range can be."""
+    if network.prefixlen == 0:
+        return ExposureState.PUBLIC
+    if any(
+        network.version == pool.version and network.subnet_of(pool)
+        for pool in PRIVATE_RANGES
+    ):
+        return ExposureState.PRIVATE
+    return ExposureState.UNKNOWN
+
+
 def cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
     network = ip_network(block["cidr"])
     excluded = [ip_network(cidr) for cidr in block.get("except", [])]
@@ -453,19 +465,10 @@ def cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
     description = scope
     if exclusions:
         description += " except " + ", ".join(map(str, exclusions))
-    if network.prefixlen == 0:
-        state = ExposureState.PUBLIC
-    elif any(
-        network.version == pool.version and network.subnet_of(pool)
-        for pool in PRIVATE_RANGES
-    ):
-        state = ExposureState.PRIVATE
-    else:
-        state = ExposureState.UNKNOWN
     return (
         Node(f"endpoint:cidr:{scope}", NodeType.ENDPOINT, scope),
         description,
-        Exposure(state, f"NetworkPolicy ipBlock {description}"),
+        Exposure(range_state(network), f"NetworkPolicy ipBlock {description}"),
     )
 
 

@@ -44,9 +44,12 @@ rules may change before 1.0.
     Service a datastore or not one
 - Terraform and OpenTofu (`.tf`, `.tofu`, and the JSON syntax in `.tf.json` and
   `.tofu.json`)
-  - `aws_security_group`, `aws_security_group_rule`, `aws_lb`, `aws_alb`, and,
-    in a plan, `aws_vpc_security_group_ingress_rule` and
-    `aws_vpc_security_group_egress_rule`
+  - `aws_security_group`, `aws_security_group_rule`,
+    `aws_vpc_security_group_ingress_rule`,
+    `aws_vpc_security_group_egress_rule`, `aws_lb`, `aws_alb`
+  - Which security groups an instance, a load balancer, or a function is in
+  - Of `aws_default_security_group`, `aws_eks_cluster`, and
+    `aws_lambda_function_url`, what is open to the internet
   - `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
     `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`
   - The `managed_policy_arns`, `inline_policy`, and `permissions_boundary`
@@ -1768,6 +1771,13 @@ object database. The snapshot is the committed content: `.gitattributes`
 settings such as `export-ignore`, `export-subst`, and end-of-line conversion do
 not apply. A commit that contains a symbolic link is rejected unless the link
 is [excluded](#excluding-paths), and submodule contents are not scanned.
+
+`--path` and `--repo` can name a directory below the top of the repository, as
+in `scan --path infra --ref origin/main`. Only the files that the commit has in
+that directory are read, and paths and node IDs start at it, as in a scan of
+the working tree. What the rest of the commit holds does not matter. A commit
+without the directory is an empty snapshot, and one that has a file or a link
+in its place is rejected.
 
 A commit is also rejected, with `Git snapshot contains an unsupported path`,
 when a file in it has a path that Windows cannot hold because of a name: a
@@ -3716,6 +3726,65 @@ The ports and the protocol of a security group rule are worked out in the same
 way. One that is not known keeps its text in the relationship and is a
 `terraform.security_group_ports_unresolved` gap.
 
+### Terraform security groups
+
+Each rule of a security group is a relationship between the group and its
+peer, with the ports and the protocol. In source mode and in a plan the rules
+are the `ingress` and `egress` blocks of `aws_security_group`, and the
+resources `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`,
+and `aws_vpc_security_group_egress_rule`.
+
+The address ranges of a rule are joined first, for IPv4 and IPv6 apart, so
+`["0.0.0.0/1", "128.0.0.0/1"]` is `0.0.0.0/0`:
+
+| Range | Peer | Exposure of an ingress rule |
+| --- | --- | --- |
+| `0.0.0.0/0` or `::/0` | `endpoint:public` | public |
+| Within `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or `fc00::/7` | `endpoint:cidr:<range>` | private |
+| Any other | `endpoint:cidr:<range>` | unknown |
+
+- In source mode a range can stand behind a local. The default of a variable
+  is related as well, and the rule stays a
+  `terraform.security_group_cidr_unmodeled` coverage gap, because another
+  value can be given. So does a rule with a range that is not known.
+- Rules that an expression gives, such as `ingress = var.rules`, or a
+  `dynamic` block, are a `terraform.security_group_dynamic_rule` gap. The rest
+  of the file is read.
+- A rule whose own group does not resolve is a
+  `terraform.security_group_target_unresolved` gap. When it lets in every
+  address it is public ingress all the same, to a node such as
+  `boundary:unresolved_security_group:aws_security_group_rule.ssh`.
+
+An `aws_instance`, an `aws_lb` or `aws_alb`, and the `vpc_config` of an
+`aws_lambda_function` list security groups. A relationship with the reason
+`Resource is in security group` leads from each group to the resource. A group
+that the scan does not hold is a
+`terraform.workload_security_group_unresolved` gap.
+
+An instance in a group that lets in every address is reached from the internet
+when it has a public address, and neither the rule nor the instance shows that
+alone. So such an instance is related to `endpoint:public`:
+
+| `associate_public_ip_address` | Exposure |
+| --- | --- |
+| `true` | public |
+| Not set, so that the subnet decides, or not known | unknown |
+| `false` | No relationship |
+
+A load balancer has its exposure from its scheme, and a function has no
+address, so neither is related to the internet by its groups.
+
+Of three more types only what is open to the internet is read, and each stays a
+`terraform.resource_type_unmodeled` gap:
+
+- An `aws_default_security_group` has its rules related like those of any
+  other group, to a node such as `boundary:default_security_group:main`.
+- An `aws_eks_cluster` is public when its endpoint is and its
+  `public_access_cidrs` hold every address. Both are so when the configuration
+  does not say otherwise.
+- An `aws_lambda_function_url` is public when its `authorization_type` is
+  `NONE`.
+
 ### Terraform references
 
 In source mode a reference to a security group, role, policy, or instance
@@ -3819,8 +3888,13 @@ depends on the type:
     default security groups, Network Firewall, classic load balancers, API
     Gateway, Lambda function URLs and permissions, CloudFront distributions,
     EKS clusters, node groups, and access entries, launch templates and
-    configurations, KMS grants, and the resource policies of KMS, SQS, SNS,
-    ECR, and Secrets Manager.
+    configurations, KMS grants, load balancer listeners and their rules,
+    security groups attached to a network interface, IAM Identity Center
+    assignments and permission sets, policy attachments of an organization,
+    the roles of a Cognito identity pool, Lake Formation permissions, shares
+    of Resource Access Manager, S3 access points, and the resource policies of
+    KMS, SQS, SNS, ECR, Secrets Manager, EFS, Glue, Backup, EventBridge, and
+    Lambda layers.
   - Of the other providers only the bindings of a Google service account and
     the federated credentials of an Azure identity are read, and only for the
     ServiceAccounts that are annotated with the identity (see
@@ -3828,7 +3902,13 @@ depends on the type:
     `kubernetes`, `kubectl`, and `helm` providers is a gap, and so is any
     other type whose name contains a word for an access rule, a grant, or an
     endpoint, such as `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
-    `public_ip`.
+    `public_ip`. `azurerm_role_definition`, `google_bigquery_dataset_access`,
+    and `google_service_account_key` are gaps too.
+- A resource of any other type is the same gap when it writes a `policy` or an
+  `access_policy`, as `aws_kms_key`, `aws_sqs_queue`, and `aws_vpc_endpoint`
+  can. In a plan the configuration decides, because AWS gives some resources a
+  policy that nobody wrote. The lifecycle policy of an ECR repository grants
+  nothing and is no gap.
 - Any other type does not change the status. Every resource of a type that
   is not evaluated is counted, whether it is a gap or not, and so is every
   Kubernetes resource of a kind that is not. The summary shows the count, as in `complete (4 inputs, 0 gaps, 37 resources not modeled)`, and
@@ -3989,6 +4069,10 @@ Detection:
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
   QLDB ledgers are counted as not modeled.
+- An instance that lists no security group is in the default group of its VPC,
+  which is not related to it. A public address that an instance gets from
+  `aws_eip` or from its subnet is not followed, and neither are the network
+  interfaces and launch templates that give it groups.
 - A database proxy or a VPC endpoint is typed as a datastore without a
   relationship to the datastore behind it.
 - The relationship of a principal to an OpenSearch Serverless collection says

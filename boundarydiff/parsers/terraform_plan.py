@@ -53,6 +53,16 @@ from boundarydiff.parsers.domain_access import (
     planned_document,
     policies_hash,
 )
+from boundarydiff.parsers.group_members import (
+    ADDRESS_ARGUMENT,
+    GROUPS_OF,
+    UNRESOLVED_MESSAGE,
+    Member,
+    address_metadata,
+    has_address,
+    member_edges,
+)
+from boundarydiff.parsers.group_members import UNRESOLVED as MEMBER_UNRESOLVED
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
@@ -79,6 +89,15 @@ from boundarydiff.parsers.identity_bindings import (
     PlannedResource,
     plan_bindings,
 )
+from boundarydiff.parsers.open_endpoints import (
+    BASES,
+    CLUSTER_BLOCK,
+    CLUSTER_RANGES,
+    DEFAULT_GROUP_PREFIX,
+    is_open,
+    open_edge,
+)
+from boundarydiff.parsers.open_endpoints import DEFAULT_GROUP as DEFAULT_GROUP_TYPE
 from boundarydiff.parsers.plan_documents import Known, PlanDocuments, marked
 from boundarydiff.parsers.plan_references import (
     GROUP,
@@ -135,8 +154,18 @@ from boundarydiff.parsers.terraform_datastores import (
     membership_edge,
     public_access_edge,
 )
-from boundarydiff.parsers.terraform_types import PLAN_TYPES, access_relevant
+from boundarydiff.parsers.terraform_types import (
+    PARTIAL_TYPES,
+    PLAN_TYPES,
+    POLICY_ARGUMENTS,
+    unevaluated,
+    writes_policy,
+)
 
+MEMBER_PREFIXES = {
+    "aws_instance": "workload:ec2:",
+    "aws_lambda_function": "workload:lambda:",
+}
 RULE_TYPES = {
     "aws_security_group_rule": None,
     "aws_vpc_security_group_ingress_rule": "ingress",
@@ -274,6 +303,10 @@ def _expressions(configured: dict) -> dict | None:
     """
     expressions = configured.get("expressions", {}) if configured else None
     return expressions if isinstance(expressions, dict) else None
+
+
+def _as_expressions(written: object) -> dict | None:
+    return written if isinstance(written, dict) else None
 
 
 def _unwritten(expressions: dict | None, field: str) -> bool:
@@ -1183,6 +1216,8 @@ def parse_terraform_plan(
     lb_edges: list[Edge] = []
     # (node ID, address, evidence, provider IDs of its security groups)
     memberships: list[tuple[str, str, list[Evidence], list]] = []
+    # The same for what is no datastore, and whether it has a public address.
+    members: list[tuple[str, str, Evidence, list, bool | None]] = []
     unmodeled = 0
     if data.get("complete") is False or data.get("deferred_changes"):
         gaps.append(
@@ -1248,6 +1283,28 @@ def parse_terraform_plan(
                 module,
                 lambda: _expressions(_configured(module.written, kind, name)),
             )
+
+    def planned_policy(resource: dict, change: dict, module: Module) -> bool:
+        """Whether a resource of an unevaluated type writes an access policy.
+
+        AWS gives some resources a policy that nobody wrote, and a plan shows
+        it. So the configuration decides, where the plan holds it.
+        """
+        kind = resource["type"]
+        expressions = _expressions(_configured(module.written, kind, resource["name"]))
+        if expressions is not None:
+            written = {
+                name: not _unwritten(expressions, name) for name in POLICY_ARGUMENTS
+            }
+            return writes_policy(kind, written)
+        values = resource.get("values")
+        planned = {
+            name: _mark(change.get("after_unknown", {}), name) is True
+            or (isinstance(values, dict) and values.get(name))
+            for name in POLICY_ARGUMENTS
+        }
+        return writes_policy(kind, planned)
+
     # What says who a Google or an Azure identity lets in.
     bound: list[PlannedResource] = []
     for resource, module in resources:
@@ -1287,13 +1344,15 @@ def parse_terraform_plan(
                     "terraform.plan_resource_unmodeled",
                     "This resource type is not evaluated in a plan",
                 )
-            elif access_relevant(resource_type):
-                record_gap(
-                    address,
-                    "terraform.resource_type_unmodeled",
-                    "This resource type can grant access or expose an endpoint and is not evaluated",
+            else:
+                message = unevaluated(
+                    resource_type,
+                    planned_policy(resource, changes.get(address, {}), module),
                 )
-            continue
+                if message:
+                    record_gap(address, "terraform.resource_type_unmodeled", message)
+            if resource_type not in PARTIAL_TYPES:
+                continue
 
         change = changes.get(address, {})
         values = resource.get("values")
@@ -1501,6 +1560,119 @@ def parse_terraform_plan(
                 and not any(withheld)
                 and _unwritten(expressions, field)
             )
+
+        def listed_groups(
+            holder: dict,
+            holder_masks: Sequence[object],
+            argument: str,
+            field: str,
+            holder_expressions: object,
+        ) -> tuple[list, bool]:
+            """The security groups that an argument lists, and whether they
+            are known. field is its name in a message, and holder_expressions
+            what the configuration writes for the block that holds it."""
+            if any(_field_marked(mask, argument) for mask in holder_masks):
+                unknown, *sensitive = holder_masks
+                others = _others(holder.get(argument), _mark(unknown, argument))
+                found = None
+                if (
+                    (others is not None or _mark(unknown, argument) is True)
+                    and isinstance(holder_expressions, dict)
+                    and not any(_field_marked(mask, argument) for mask in sensitive)
+                ):
+                    found = references.follow(
+                        address, holder_expressions.get(argument), GROUP
+                    )
+                message = f"Planned field {field} is unknown or sensitive"
+                if found:
+                    message = _open_list(field, found)
+                if not found or (others is None and not lists_one(*field.split("."))):
+                    record_gap(address, "terraform.plan_value_unavailable", message)
+                return [found, *(others or [])] if found else [], False
+            listed = holder.get(argument)
+            if listed is not None and not _string_list(listed):
+                record_gap(
+                    address,
+                    "terraform.plan_value_unmodeled",
+                    f"Planned field {field} is not a list of IDs",
+                )
+                return [], False
+            return listed or [], True
+
+        def member_groups() -> list:
+            """The security groups that this resource is in."""
+            block, arguments = GROUPS_OF[resource_type]
+            if not block:
+                found: list = []
+                for argument in arguments:
+                    if _field_marked(masks[0], argument) and filled_in(argument):
+                        # The default group, which nothing here is in.
+                        continue
+                    found += listed_groups(
+                        values, masks, argument, argument, expressions
+                    )[0]
+                    if found:
+                        # AWS repeats the groups of an instance by their names.
+                        break
+                return found
+            if any(_mark(mask, block) is True for mask in masks):
+                record_gap(
+                    address,
+                    "terraform.plan_value_unavailable",
+                    f"Planned field {block} is unknown or sensitive",
+                )
+                return []
+            blocks = values.get(block)
+            written = (expressions or {}).get(block)
+            return [
+                group
+                for index, holder in enumerate(blocks or [])
+                if isinstance(blocks, list) and isinstance(holder, dict)
+                for argument in arguments
+                for group in listed_groups(
+                    holder,
+                    [_entry(_mark(mask, block), index) for mask in masks],
+                    argument,
+                    f"{block}.{argument}",
+                    (
+                        written[index]
+                        if isinstance(written, list) and len(written) == len(blocks)
+                        else None
+                    ),
+                )[0]
+            ]
+
+        def planned_open() -> bool:
+            """Whether this resource says that everyone reaches it."""
+            if not any(
+                _field_marked(mask, name)
+                for mask in masks
+                for name in ("authorization_type", CLUSTER_BLOCK)
+            ):
+                return is_open(resource_type, values)
+            # The provider fills in the ranges of a new cluster that writes
+            # none, and nothing else in the block may be unknown.
+            unknown, *sensitive = masks
+            entry = _entry(_mark(unknown, CLUSTER_BLOCK), 0)
+            blocks = values.get(CLUSTER_BLOCK)
+            written = (expressions or {}).get(CLUSTER_BLOCK)
+            if (
+                any(_field_marked(mask, CLUSTER_BLOCK) for mask in sensitive)
+                or not isinstance(entry, dict)
+                or _field_marked(entry, "endpoint_public_access")
+                or not isinstance(blocks, list)
+                or not blocks
+                or not isinstance(blocks[0], dict)
+            ):
+                return False
+            if _field_marked(entry, CLUSTER_RANGES) and not (
+                created
+                and isinstance(written, list)
+                and len(written) == 1
+                and _unwritten(_as_expressions(written[0]), CLUSTER_RANGES)
+            ):
+                return False
+            return is_open(resource_type, values)
 
         def planned_setting(setting: PublicSetting) -> ExposureState | None:
             """Whether a setting puts this datastore on the internet."""
@@ -1722,13 +1894,44 @@ def parse_terraform_plan(
                 from_files,
                 from_blocks,
             )
-        elif resource_type == "aws_security_group":
-            node_id = f"boundary:{label}"
+            if resource_type in GROUPS_OF:
+                node_id = f"{MEMBER_PREFIXES[resource_type]}{label}"
+                given = None
+                if resource_type == "aws_instance":
+                    given = available(ADDRESS_ARGUMENT, diagnostic=False)
+                    if _field_marked(masks[0], ADDRESS_ARGUMENT) and not filled_in(
+                        ADDRESS_ARGUMENT
+                    ):
+                        given = WITHHELD
+                    nodes[node_id].metadata.update(address_metadata(given))
+                members.append(
+                    (
+                        node_id,
+                        address,
+                        evidence[0],
+                        member_groups(),
+                        resource_type == "aws_instance" and has_address(given),
+                    )
+                )
+        elif resource_type in BASES:
+            if planned_open():
+                lb_edges.append(open_edge(resource_type, label, label, evidence, nodes))
+        elif resource_type in ("aws_security_group", DEFAULT_GROUP_TYPE):
+            prefix = (
+                DEFAULT_GROUP_PREFIX
+                if resource_type == DEFAULT_GROUP_TYPE
+                else "boundary:"
+            )
+            node_id = f"{prefix}{label}"
             nodes[node_id] = Node(node_id, NodeType.BOUNDARY, label, {}, evidence)
             groups_by_address[address] = node_id
             provider_id = available("id", diagnostic=False)
             if isinstance(provider_id, str) and provider_id:
                 ids.setdefault(provider_id, set()).add(node_id)
+            # An instance outside a VPC of its own lists its groups by name.
+            group_name = available("name", diagnostic=False)
+            if isinstance(group_name, str) and group_name:
+                ids.setdefault(group_name, set()).add(node_id)
             for direction in ("ingress", "egress"):
                 if _mark(masks[0], direction) is True and filled_in(direction):
                     # A dynamic block shows as a rule with unknown fields, so
@@ -1783,6 +1986,7 @@ def parse_terraform_plan(
                 node_id, NodeType.ENDPOINT, label, {"declared_scheme": scheme}, evidence
             )
             lb_edges.append(load_balancer_edge(node_id, scheme, evidence, nodes))
+            members.append((node_id, address, evidence[0], member_groups(), False))
         elif resource_type in COLLECTION_TYPES:
 
             def withheld(field: str) -> tuple[str, str] | None:
@@ -1963,44 +2167,13 @@ def parse_terraform_plan(
                 if state == ExposureState.PUBLIC and filled_in(field):
                     # Nothing fills in the groups of a cache outside a VPC.
                     continue
-                if any(_field_marked(mask, kind.groups) for mask in holder_masks):
-                    unknown, *sensitive = holder_masks
-                    others = _others(
-                        holder.get(kind.groups), _mark(unknown, kind.groups)
-                    )
-                    found = None
-                    if (
-                        (others is not None or _mark(unknown, kind.groups) is True)
-                        and isinstance(holder_expressions, dict)
-                        and not any(
-                            _field_marked(mask, kind.groups) for mask in sensitive
-                        )
-                    ):
-                        found = references.follow(
-                            address, holder_expressions.get(kind.groups), GROUP
-                        )
-                    message = f"Planned field {field} is unknown or sensitive"
-                    if found:
-                        group_ids += [found, *(others or [])]
-                        message = _open_list(field, found)
-                    if not found or (
-                        others is None and not lists_one(*field.split("."))
-                    ):
-                        record_gap(address, "terraform.plan_value_unavailable", message)
-                    known = False
-                elif (listed := holder.get(kind.groups)) is None:
-                    continue
-                elif not _string_list(listed):
-                    record_gap(
-                        address,
-                        "terraform.plan_value_unmodeled",
-                        f"Planned field {field} is not a list of IDs",
-                    )
-                    known = False
-                else:
-                    group_ids.extend(listed)
+                ids_of, is_known = listed_groups(
+                    holder, holder_masks, kind.groups, field, holder_expressions
+                )
+                group_ids += ids_of
+                known = known and is_known
             if kind.group_names and values.get(GROUP_NAMES_ARGUMENT):
-                # A name matches no group of the plan, which has only IDs.
+                # These are groups of ElastiCache, which the plan does not relate.
                 group_ids.append("")
             if group_ids:
                 memberships.append((node_id, address, evidence, group_ids))
@@ -2142,6 +2315,15 @@ def parse_terraform_plan(
         record_gap(owner, code, message)
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
+    found_members = []
+    for node_id, address, place, group_ids, public_address in members:
+        groups = [resolve_group(group_id) for group_id in group_ids]
+        if not all(groups):
+            record_gap(address, MEMBER_UNRESOLVED, UNRESOLVED_MESSAGE)
+        found_members.append(
+            Member(node_id, place, tuple(filter(None, groups)), public_address)
+        )
+    edges.extend(member_edges(found_members, edges))
     edges.extend(iam.relate())
     edges.extend(iam.grant(granted))
     for node_id, address, evidence, group_ids in memberships:

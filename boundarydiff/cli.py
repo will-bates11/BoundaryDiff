@@ -304,12 +304,27 @@ def _reserved_on_windows(part: str) -> bool:
     return part.partition(".")[0].rstrip(" ").upper() in WINDOWS_DEVICE_NAMES
 
 
+def _snapshot_prefix(repo_path: str) -> bytes:
+    """Where a directory is in its repository, as "infra/prod/", or b"" for
+    the top. The name is read as bytes, because it can hold anything."""
+    result = _run_git(repo_path, ["rev-parse", "--show-prefix"], text=False)
+    if result.returncode != 0:
+        raise RuntimeError("Git snapshot export failed")
+    return result.stdout.removesuffix(b"\n")
+
+
 def _snapshot_entries(
     repo_path: str, commit: str, exclusions: PathExclusions = NO_EXCLUSIONS
 ) -> Tuple[List[Tuple[str, str]], List[str], List[str]]:
-    """List the regular files of a commit as (object ID, relative path), the
-    paths that the exclusions take out of it, and the files under those paths
-    that a scan would have read."""
+    """List the regular files that a commit holds below a directory as
+    (object ID, path from that directory), the paths that the exclusions take
+    out of it, and the files under those paths that a scan would have read.
+
+    A commit without the directory holds no file of it."""
+    prefix = _snapshot_prefix(repo_path)
+    # Without its last slash the path also names a file or a link that the
+    # commit has in place of the directory, and that is refused below.
+    below = [os.fsdecode(prefix.removesuffix(b"/"))] if prefix else []
     listing = subprocess.run(
         [
             "git",
@@ -321,6 +336,8 @@ def _snapshot_entries(
             "--long",
             "--full-tree",
             commit,
+            "--",
+            *below,
         ],
         capture_output=True,
         timeout=30,
@@ -342,6 +359,9 @@ def _snapshot_entries(
         if kind == "commit":
             # A submodule has no content in this repository to scan.
             continue
+        if not raw_path.startswith(prefix):
+            raise ValueError("The scanned path is not a directory in this commit")
+        raw_path = raw_path.removeprefix(prefix)
         try:
             name = raw_path.decode("utf-8")
         except UnicodeDecodeError as exc:

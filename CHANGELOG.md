@@ -58,6 +58,29 @@ and such changes are called out below.
   `no_new_public_ingress` blocks by default. Any other exposure kind that is
   not read is an endpoint of its own. `DomainMapping`, `TCPIngress`,
   `UDPIngress`, `RouteGroup`, and `MultiNetworkPolicy` are coverage gaps.
+- An EC2 instance, a load balancer, and a Lambda function are related to their
+  security groups, and an instance with a public address in a group that is open
+  to the internet to `endpoint:public`. Moving an instance into such a group was
+  no finding. A group that the scan does not hold is a
+  `terraform.workload_security_group_unresolved` coverage gap, which
+  `require_complete_coverage` blocks. **Existing diffs change:** the first diff
+  between a base artifact of an older version and a new scan reports these
+  relationships once.
+- Every literal address range of a security group rule is a relationship, and
+  ranges that touch are joined, so `0.0.0.0/1` with `128.0.0.0/1` is public
+  ingress. Ranges behind a local are read.
+- A source scan reads `aws_vpc_security_group_ingress_rule` and
+  `aws_vpc_security_group_egress_rule`, which were coverage gaps. The code
+  `terraform.security_group_rule_unmodeled` is gone.
+- A rule that lets in every address is public ingress even when its security
+  group does not resolve. So are the open rules of an
+  `aws_default_security_group`, an `aws_eks_cluster` with an open endpoint, and
+  an `aws_lambda_function_url` without authorization, which stay coverage gaps.
+- More Terraform types that grant access are coverage gaps, among them IAM
+  Identity Center assignments, load balancer listeners, S3 access points, and
+  Lake Formation permissions. So is a resource of a type that is not evaluated
+  when it writes a `policy` or an `access_policy`, such as an `aws_kms_key`.
+  `require_complete_coverage` blocks them.
 - `coverage.unmodeled_resources` counts Kubernetes resources of kinds that are
   not evaluated as well.
 - Kubernetes manifests in `.json` files are read. Other JSON files are passed
@@ -84,6 +107,16 @@ and such changes are called out below.
 - The items of a `List` and of typed lists such as `ClusterRoleBindingList` are
   read. A `List` was a coverage gap, and a typed list was passed over without
   one.
+
+### Fixed
+
+- `scan --ref` and `pr-diff` of a directory below the top of a repository read
+  that directory of the commit. They read the whole commit, so a comparison
+  with a scan of the working tree showed everything outside the directory as a
+  change.
+- A security group whose rules come from an expression, such as
+  `ingress = var.rules`, no longer ends a source scan. It is a
+  `terraform.security_group_dynamic_rule` coverage gap.
 
 ## 0.52.0 - 2026-12-31
 

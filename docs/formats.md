@@ -334,6 +334,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
 | `instances` | Node of a Terraform resource in source mode | An object from the address of a resource to what decides whether it is there: `off by default`, or its `count` or `for_each` as text when that is not known. Absent otherwise. |
+| `public_address` | Node of an `aws_instance` | `public` when the instance asks for a public address, `unknown` when the scan cannot tell what it asks for. Left out when it asks for none or leaves it to the subnet. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
 | `access_policy_sha256` | OpenSearch or Elasticsearch domain, OpenSearch Serverless collection | SHA-256 of the access policy documents that apply to the domain, or of the data access policies that name the collection or may, so that any edit is a change. Absent without a policy. |
 | `network_policy_sha256` | OpenSearch Serverless collection | SHA-256 of the network policies that name the collection or may, so that any edit is a change. Absent without one. |
@@ -399,18 +400,18 @@ Terraform input, `scan` for the two together.
 | `terraform.plan_value_unmodeled` | A planned field has a value of a type that the scan does not read. |
 | `terraform.plan_values_unavailable` | A planned resource has no values, and the plan does not list them as unknown until apply. |
 | `terraform.resource_policy_unresolved` | The policy of a bucket, a table, or another datastore that IAM alone reaches, or a principal in it, is not written out, or the datastore of a policy, an ACL, or a public access block is not known. |
-| `terraform.resource_type_unmodeled` | A resource of a type that can grant access or expose an endpoint is not evaluated. |
-| `terraform.security_group_cidr_unmodeled` | A security group rule names a CIDR block other than the whole internet. |
+| `terraform.resource_type_unmodeled` | A resource of a type that can grant access or expose an endpoint is not evaluated, or a resource of another type that is not evaluated writes an access policy. |
+| `terraform.security_group_cidr_unmodeled` | A CIDR block of a security group rule is not known from the scanned input, or only from the default of a variable. |
 | `terraform.security_group_direction_unresolved` | The direction of a security group rule does not resolve. |
-| `terraform.security_group_dynamic_rule` | A security group has `dynamic` rule blocks, which a source scan cannot expand. |
+| `terraform.security_group_dynamic_rule` | A security group has rules that a `dynamic` block or an expression gives, which a source scan cannot expand. |
 | `terraform.security_group_peer_unmodeled` | A security group rule has neither a modeled CIDR block nor a security group as its peer, or has a prefix list or itself as a peer beside one. |
 | `terraform.security_group_peer_unresolved` | The peer security group of a rule is absent or does not resolve. |
 | `terraform.security_group_ports_unresolved` | The ports or the protocol of a security group rule are not known from the source. |
-| `terraform.security_group_rule_unmodeled` | A security group rule resource is of a type that a source scan does not read. |
 | `terraform.security_group_target_unresolved` | The security group that a rule belongs to is absent or does not resolve. |
 | `terraform.service_account_ambiguous` | Several environments of the scan have the service account that an `aws_eks_pod_identity_association` names. |
 | `terraform.service_account_unresolved` | The namespace or the service account of an `aws_eks_pod_identity_association` is not a literal, or is not a name that a cluster accepts. |
 | `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload, or a role of an `aws_eks_pod_identity_association` or an `aws_eks_addon`, does not resolve. |
+| `terraform.workload_security_group_unresolved` | A security group of an EC2 instance, a load balancer, or a Lambda function is not declared in the scanned input. |
 
 [Scan coverage](../README.md#scan-coverage) and the sections after it describe
 when each part of the input is evaluated.

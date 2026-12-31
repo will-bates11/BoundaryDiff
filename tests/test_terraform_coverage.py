@@ -94,7 +94,6 @@ def test_require_complete_refuses_unevaluated_access_resources(tmp_path):
     "resource_type",
     [
         # Network access rules.
-        "aws_default_security_group",
         "aws_network_acl",
         "aws_network_acl_rule",
         # Endpoints that can be reachable from the internet.
@@ -145,7 +144,6 @@ def test_access_relevant_unmodeled_type_is_a_coverage_gap(tmp_path, resource_typ
         "aws_cloudwatch_log_group",
         "aws_sqs_queue",
         "aws_s3_bucket_versioning",
-        "aws_lb_listener",
         "aws_lb_target_group",
         "aws_autoscaling_policy",
         "aws_route53_record",
@@ -225,15 +223,6 @@ def test_evaluated_types_are_not_counted_as_unmodeled(tmp_path):
 
     assert graph.coverage.gaps == ()
     assert graph.coverage.unmodeled_resources == 0
-
-
-def test_rule_resources_with_their_own_gap_are_not_reported_twice(tmp_path):
-    graph = _terraform(tmp_path, _resource("aws_vpc_security_group_ingress_rule"))
-
-    assert sorted(gap.code for gap in graph.coverage.gaps) == [
-        "terraform.security_group_rule_unmodeled"
-    ]
-    assert graph.coverage.unmodeled_resources == 1
 
 
 def test_data_sources_are_not_counted(tmp_path):
@@ -563,3 +552,122 @@ def test_plan_with_only_evaluated_types_counts_nothing(tmp_path):
 
     assert graph.coverage.gaps == ()
     assert graph.coverage.unmodeled_resources == 0
+
+
+# Policies that a resource writes, and other types that grant access.
+
+EVERYONE = (
+    'jsonencode({ Statement = [{ Effect = "Allow", Principal = "*", Action = "*" }] })'
+)
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "argument"),
+    [
+        ("aws_kms_key", "policy"),
+        ("aws_sqs_queue", "policy"),
+        ("aws_sns_topic", "policy"),
+        ("aws_secretsmanager_secret", "policy"),
+        ("aws_vpc_endpoint", "policy"),
+        ("example_store", "access_policy"),
+    ],
+)
+def test_policy_that_a_resource_writes_is_a_gap(tmp_path, resource_type, argument):
+    def resource(value):
+        body = f"  {argument} = {value}\n" if value else ""
+        return f'resource "{resource_type}" "x" {{\n  name = "x"\n{body}}}\n'
+
+    named = [("main.tf", f"{resource_type}.x")]
+    assert _gaps(_terraform(tmp_path / "a", resource(EVERYONE))) == named
+    assert _gaps(_terraform(tmp_path / "b", resource("var.policy"))) == named
+    for nothing in ("", "null", '""'):
+        graph = _terraform(tmp_path / f"c{nothing.strip(chr(34))}", resource(nothing))
+        assert graph.coverage.gaps == () and graph.coverage.unmodeled_resources == 1
+
+
+def test_policy_block_is_a_policy(tmp_path):
+    graph = _terraform(
+        tmp_path,
+        'resource "azurerm_key_vault" "v" {\n  access_policy {\n    object_id = "a"\n  }\n}\n',
+    )
+    assert _gaps(graph) == [("main.tf", "azurerm_key_vault.v")]
+
+
+def test_lifecycle_policy_grants_nothing(tmp_path):
+    graph = _terraform(
+        tmp_path, 'resource "aws_ecr_lifecycle_policy" "p" {\n  policy = "{}"\n}\n'
+    )
+    assert graph.coverage.gaps == ()
+
+
+@pytest.mark.parametrize(
+    "resource_type",
+    [
+        "aws_ssoadmin_managed_policy_attachment",
+        "aws_ssoadmin_customer_managed_policy_attachment",
+        "aws_ssoadmin_account_assignment",
+        "aws_ssoadmin_permission_set_inline_policy",
+        "aws_lb_listener",
+        "aws_lb_listener_rule",
+        "aws_network_interface_sg_attachment",
+        "aws_s3_access_point",
+        "aws_s3control_access_point_policy",
+        "aws_ecr_registry_policy",
+        "aws_lambda_layer_version_permission",
+        "aws_cloudwatch_event_permission",
+        "aws_efs_file_system_policy",
+        "aws_glue_resource_policy",
+        "aws_backup_vault_policy",
+        "aws_ram_principal_association",
+        "aws_lakeformation_permissions",
+        "aws_organizations_policy_attachment",
+        "aws_cognito_identity_pool_roles_attachment",
+        "azurerm_role_definition",
+        "google_bigquery_dataset_access",
+        "google_service_account_key",
+    ],
+)
+def test_type_that_grants_access_is_a_gap(tmp_path, resource_type):
+    graph = _terraform(tmp_path, _resource(resource_type))
+    assert _gaps(graph) == [("main.tf", f"{resource_type}.x")]
+
+
+@pytest.mark.parametrize(
+    ("expressions", "values", "unknown", "is_gap"),
+    [
+        ({"policy": {"constant_value": "{}"}}, {"policy": "{}"}, {}, True),
+        ({"policy": {"references": ["data.x"]}}, {}, {"policy": True}, True),
+        # AWS gives a key a policy, and nobody wrote it.
+        ({}, {"policy": "{}"}, {}, False),
+        ({}, {}, {"policy": True}, False),
+        ({"policy": {"constant_value": ""}}, {"policy": ""}, {}, False),
+        # The plan does not say what the configuration writes.
+        (None, {"policy": "{}"}, {}, True),
+        (None, {}, {"policy": True}, True),
+        (None, {"policy": ""}, {}, False),
+        (None, None, {}, False),
+    ],
+)
+def test_planned_policy_that_a_resource_writes(
+    tmp_path, expressions, values, unknown, is_gap
+):
+    head = {"address": "aws_kms_key.x", "mode": "managed", "type": "aws_kms_key"}
+    head["name"] = "x"
+    configured = {"resources": [{**head, "expressions": expressions}]}
+    data = {
+        "format_version": "1.2",
+        "planned_values": {"root_module": {"resources": [{**head, "values": values}]}},
+        "resource_changes": [
+            {**head, "change": {"actions": ["update"], "after_unknown": unknown}}
+        ],
+        **(
+            {}
+            if expressions is None
+            else {"configuration": {"root_module": configured}}
+        ),
+    }
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    graph = parse_terraform_plan(path)
+    assert _gaps(graph) == ([("plan.json", "aws_kms_key.x")] if is_gap else [])
+    assert graph.coverage.unmodeled_resources == 1

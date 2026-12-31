@@ -1,6 +1,7 @@
 import posixpath
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, Dict, List
 
 import hcl2
@@ -18,6 +19,7 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers import limits
 from boundarydiff.parsers.cloud_identity import (
     ADDON,
     ADDON_BLOCK,
@@ -55,6 +57,16 @@ from boundarydiff.parsers.domain_access import (
     demands_login,
     policies_hash,
 )
+from boundarydiff.parsers.group_members import (
+    ADDRESS_ARGUMENT,
+    GROUPS_OF,
+    UNRESOLVED_MESSAGE,
+    Member,
+    address_metadata,
+    has_address,
+    member_edges,
+)
+from boundarydiff.parsers.group_members import UNRESOLVED as MEMBER_UNRESOLVED
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
@@ -84,6 +96,14 @@ from boundarydiff.parsers.iam_policy import (
     unread_policies_hash,
 )
 from boundarydiff.parsers.identity_bindings import Binding, source_bindings
+from boundarydiff.parsers.network_policy import range_state
+from boundarydiff.parsers.open_endpoints import (
+    BASES,
+    DEFAULT_GROUP_PREFIX,
+    is_open,
+    open_edge,
+)
+from boundarydiff.parsers.open_endpoints import DEFAULT_GROUP as DEFAULT_GROUP_TYPE
 from boundarydiff.parsers.plain import plain
 from boundarydiff.parsers.resource_policy import (
     ACCESS_TYPES,
@@ -109,6 +129,7 @@ from boundarydiff.parsers.resource_policy import (
     with_principals,
 )
 from boundarydiff.parsers.resource_policy import UNRESOLVED as POLICY_UNRESOLVED
+from boundarydiff.parsers.rule_ranges import rule_ranges
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
     PathExclusions,
@@ -137,7 +158,11 @@ from boundarydiff.parsers.terraform_expansion import (
     expand,
 )
 from boundarydiff.parsers.terraform_json import NotConfiguration, load_configuration
-from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
+from boundarydiff.parsers.terraform_types import (
+    SOURCE_TYPES,
+    unevaluated,
+    writes_policy,
+)
 
 HCL_OPTIONS = SerializationOptions(
     strip_string_quotes=True, explicit_blocks=False, with_comments=False
@@ -145,7 +170,6 @@ HCL_OPTIONS = SerializationOptions(
 # Characters that Unicode gives no meaning.
 PRIVATE_USE = range(0xE000, 0xF900)
 
-PUBLIC_CIDRS = {"0.0.0.0/0", "::/0"}
 ROLE_ARN_PATTERN = re.compile(r":role/(.+)$")
 POLICY_ARN_PATTERN = re.compile(r":policy/(.+)$")
 
@@ -508,6 +532,24 @@ def load_balancer_edge(
     )
 
 
+UNRESOLVED_GROUP_PREFIX = "boundary:unresolved_security_group:"
+# What a rule names besides address ranges.
+PEER_ARGUMENTS = frozenset(
+    {
+        "destination_security_group_id",
+        "peer_security_groups",
+        "prefix_list_ids",
+        "referenced_security_group_id",
+        "self",
+        "source_security_group_id",
+    }
+)
+RULE_RESOURCES = {
+    "aws_vpc_security_group_egress_rule": "egress",
+    "aws_vpc_security_group_ingress_rule": "ingress",
+}
+
+
 def security_group_edges(
     sg_rules: list[dict[str, Any]],
     nodes_by_id: dict[str, Node],
@@ -521,6 +563,7 @@ def security_group_edges(
     values themselves, and reports a peer that is not modeled on its own.
     """
     edges: list[Edge] = []
+    named_ranges = 0
 
     def evidence_for(rule: Dict[str, Any]) -> List[Evidence]:
         return [Evidence(file=rule["file"], resource_name=rule["resource_name"])]
@@ -538,6 +581,7 @@ def security_group_edges(
             )
             continue
 
+        ranges = rule_ranges(rule, values)
         sg_node_id = rule.get("security_group_node_id") or resolve_sg_node(
             rule.get("security_group_id")
         )
@@ -547,7 +591,17 @@ def security_group_edges(
                 "terraform.security_group_target_unresolved",
                 "Rule target security group is absent or unresolved",
             )
-            continue
+            if direction != "ingress" or not ranges.is_public:
+                continue
+            # Who is let in is known, whatever the group is. Nothing else of
+            # the rule is related, because it says nothing without the group.
+            label = rule.get("address", rule["resource_name"])
+            sg_node_id = f"{UNRESOLVED_GROUP_PREFIX}{label}"
+            _add_node(nodes_by_id, sg_node_id, NodeType.BOUNDARY, label)
+            rule = {
+                key: value for key, value in rule.items() if key not in PEER_ARGUMENTS
+            }
+            ranges = replace(ranges, others=(), known=True)
 
         peer_refs = []
         peer_refs.extend(_as_list(rule.get("peer_security_groups")))
@@ -567,16 +621,13 @@ def security_group_edges(
                     "A peer security group is absent or unresolved",
                 )
 
-        cidrs = _as_list(rule.get("cidr_blocks")) + _as_list(
-            rule.get("ipv6_cidr_blocks")
-        )
-        if any(not isinstance(cidr, str) or cidr not in PUBLIC_CIDRS for cidr in cidrs):
+        if not ranges.known:
             record_gap(
                 rule,
                 "terraform.security_group_cidr_unmodeled",
-                "Only world CIDRs are modeled for Terraform security groups",
+                "A CIDR block of a rule is not known from the scanned input",
             )
-        if not cidrs and not peer_refs:
+        if not ranges.named and not peer_refs:
             record_gap(
                 rule,
                 "terraform.security_group_peer_unmodeled",
@@ -605,16 +656,39 @@ def security_group_edges(
                 for written, value in zip(opened, found)
             ]
         ports, protocol = f"{opened[0]}-{opened[1]}", opened[2]
-        public_cidrs = ", ".join(
-            sorted(
-                {
-                    cidr
-                    for key in ("cidr_blocks", "ipv6_cidr_blocks")
-                    for cidr in _as_list(rule.get(key))
-                    if isinstance(cidr, str) and cidr in PUBLIC_CIDRS
-                }
+        public_cidrs = ", ".join(ranges.public)
+        named_ranges += len(ranges.others)
+        if named_ranges > limits.MAX_RELATIONSHIPS:
+            raise limits.TooManyRelationships(
+                {"file": rule["file"], "name": rule["resource_name"]},
+                "security group rule",
+                limits.MAX_RELATIONSHIPS,
             )
-        )
+        for network in ranges.others:
+            range_node = f"endpoint:cidr:{network}"
+            _add_node(nodes_by_id, range_node, NodeType.ENDPOINT, str(network))
+            ends = (
+                (range_node, sg_node_id)
+                if direction == "ingress"
+                else (sg_node_id, range_node)
+            )
+            edges.append(
+                Edge(
+                    from_node=ends[0],
+                    to_node=ends[1],
+                    type=EdgeType.CROSSES_BOUNDARY,
+                    evidence=evidence_for(rule),
+                    reason=f"{direction.capitalize()} rule ports {ports} protocol {protocol}",
+                    exposure=(
+                        Exposure(
+                            range_state(network), f"Terraform ingress range {network}"
+                        )
+                        if direction == "ingress"
+                        else None
+                    ),
+                    network_rule=NetworkRule(direction),
+                )
+            )
         if direction == "ingress":
             for source_node in peer_nodes:
                 edges.append(
@@ -817,6 +891,9 @@ def _parse_module(
 
     # Secondary processing structures
     sg_rules: List[Dict[str, Any]] = []
+    # What can be in a security group: its node, its type, its file, and its
+    # body.
+    grouped: List[tuple[str, str, str, Dict[str, Any]]] = []
     datastores: List[Dict[str, Any]] = []
     domain_policies: List[Dict[str, Any]] = []
     collection_names: Dict[str, Any] = {}
@@ -906,38 +983,51 @@ def _parse_module(
                             raise ValueError("expected a resource body mapping")
                         if resource_type not in SOURCE_TYPES:
                             unmodeled += 1
-                            if access_relevant(resource_type):
+                            message = unevaluated(
+                                resource_type, writes_policy(resource_type, resource)
+                            )
+                            if message:
                                 gaps.append(
                                     CoverageGap(
                                         "terraform.resource_type_unmodeled",
                                         file_path,
                                         f"{resource_type}.{resource_name}",
-                                        "This resource type can grant access or expose an endpoint and is not evaluated",
+                                        message,
                                     )
                                 )
-                        if resource_type in {
-                            "aws_vpc_security_group_ingress_rule",
-                            "aws_vpc_security_group_egress_rule",
-                        }:
-                            gaps.append(
-                                CoverageGap(
-                                    "terraform.security_group_rule_unmodeled",
-                                    file_path,
-                                    f"{resource_type}.{resource_name}",
-                                    "This security-group rule resource is not modeled in source mode",
+                        if resource_type in BASES and is_open(
+                            resource_type, resource, values
+                        ):
+                            edges.append(
+                                open_edge(
+                                    resource_type,
+                                    qualified(resource_name),
+                                    resource_name,
+                                    [Evidence(file_path, resource_name=resource_name)],
+                                    nodes_by_id,
                                 )
                             )
-                        if resource_type == "aws_security_group":
-                            if resource.get("dynamic"):
+                        if resource_type in ("aws_security_group", DEFAULT_GROUP_TYPE):
+                            generated = resource.get("dynamic") or any(
+                                not isinstance(rule, dict)
+                                for direction in ("ingress", "egress")
+                                for rule in _as_list(resource.get(direction))
+                            )
+                            if generated:
                                 gaps.append(
                                     CoverageGap(
                                         "terraform.security_group_dynamic_rule",
                                         file_path,
                                         f"{resource_type}.{resource_name}",
-                                        "Dynamic security-group rules cannot be expanded in source mode",
+                                        "Rules of a security group that a dynamic block or an expression gives cannot be read from source",
                                     )
                                 )
-                            node_id = f"boundary:{qualified(resource_name)}"
+                            prefix = (
+                                DEFAULT_GROUP_PREFIX
+                                if resource_type == DEFAULT_GROUP_TYPE
+                                else "boundary:"
+                            )
+                            node_id = f"{prefix}{qualified(resource_name)}"
                             _add_node(
                                 nodes_by_id, node_id, NodeType.BOUNDARY, resource_name
                             )
@@ -945,6 +1035,8 @@ def _parse_module(
 
                             for direction in ("ingress", "egress"):
                                 for rule in _as_list(resource.get(direction)):
+                                    if not isinstance(rule, dict):
+                                        continue
                                     sg_rules.append(
                                         {
                                             "type": direction,
@@ -1007,6 +1099,34 @@ def _parse_module(
                                     "to_port": resource.get("to_port"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": qualified(
+                                        f"{resource_type}.{resource_name}"
+                                    ),
+                                }
+                            )
+
+                        elif resource_type in RULE_RESOURCES:
+                            # A rule names one peer. One that names a prefix
+                            # list has none of these.
+                            sg_rules.append(
+                                {
+                                    "type": RULE_RESOURCES[resource_type],
+                                    "security_group_id": resource.get(
+                                        "security_group_id"
+                                    ),
+                                    "referenced_security_group_id": resource.get(
+                                        "referenced_security_group_id"
+                                    ),
+                                    "cidr_blocks": resource.get("cidr_ipv4"),
+                                    "ipv6_cidr_blocks": resource.get("cidr_ipv6"),
+                                    "protocol": resource.get("ip_protocol"),
+                                    "from_port": resource.get("from_port"),
+                                    "to_port": resource.get("to_port"),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "address": qualified(
+                                        f"{resource_type}.{resource_name}"
+                                    ),
                                 }
                             )
 
@@ -1217,8 +1337,15 @@ def _parse_module(
 
                         elif resource_type == "aws_instance":
                             node_id = f"workload:ec2:{qualified(resource_name)}"
+                            address = resource.get(ADDRESS_ARGUMENT)
+                            if values:
+                                address = values.of(address)[0]
                             _add_node(
-                                nodes_by_id, node_id, NodeType.WORKLOAD, resource_name
+                                nodes_by_id,
+                                node_id,
+                                NodeType.WORKLOAD,
+                                resource_name,
+                                address_metadata(address),
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
                             workload_role_refs.append(
@@ -1384,6 +1511,10 @@ def _parse_module(
                         declared_node = resource_map.get(
                             f"{resource_type}.{resource_name}"
                         )
+                        if declared_node is not None and resource_type in GROUPS_OF:
+                            grouped.append(
+                                (declared_node, resource_type, file_path, resource)
+                            )
                         if declared_node is not None:
                             nodes_by_id[declared_node].evidence.append(
                                 Evidence(file=file_path, resource_name=resource_name)
@@ -1427,6 +1558,46 @@ def _parse_module(
         if reference is None or reference.group(1) != resource_type:
             return ""
         return resource_map.get(f"{resource_type}.{reference.group(2)}", "")
+
+    def listed_groups(written: Any) -> list:
+        """The entries of an argument, or of the local that stands for it."""
+        if values and isinstance(written, str) and LOCAL.fullmatch(written):
+            held = values.of(written)[0]
+            written = held if isinstance(held, list) else written
+        return [ref for ref in _as_list(written) if ref != ""]
+
+    members = []
+    for node_id, resource_type, file_path, resource in grouped:
+        block, arguments = GROUPS_OF[resource_type]
+        holders = _as_list(resource.get(block)) if block else [resource]
+        refs = [
+            ref
+            for holder in holders
+            if isinstance(holder, dict)
+            for argument in arguments
+            for ref in listed_groups(holder.get(argument))
+        ]
+        found = [resolve_sg_node(ref) for ref in refs]
+        resource_name = nodes_by_id[node_id].name
+        if not all(found) or (block and is_generated(resource, block)):
+            gaps.append(
+                CoverageGap(
+                    MEMBER_UNRESOLVED, file_path, resource_name, UNRESOLVED_MESSAGE
+                )
+            )
+        given = resource.get(ADDRESS_ARGUMENT)
+        members.append(
+            Member(
+                node_id,
+                Evidence(file=file_path, resource_name=resource_name),
+                tuple(filter(None, found)),
+                resource_type == "aws_instance"
+                and has_address(values.of(given)[0] if values else given),
+            )
+        )
+    edges.extend(
+        member_edges(members, edges, instances.leaves_out if instances else None)
+    )
 
     # The policy resources of each domain. One refers to its domain, or
     # writes the name of the domain as the domain itself does.
