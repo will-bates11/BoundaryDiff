@@ -98,6 +98,7 @@ from boundarydiff.parsers.iam_policy import (
     unread_policies_hash,
 )
 from boundarydiff.parsers.identity_bindings import Binding, source_bindings
+from boundarydiff.parsers.moved_resources import MovedBlocks
 from boundarydiff.parsers.network_policy import range_state
 from boundarydiff.parsers.open_endpoints import (
     BASES,
@@ -2423,6 +2424,7 @@ def parse_terraform_files(
         for scope, parsed in modules.items()
     }
     sources = Sources(modules, partial(read_beside, path, exclusions))
+    moved_blocks = MovedBlocks(modules)
     instances: Dict[str, Instances] = {}
     for scope, parsed in modules.items():
         modules[scope], instances[scope] = expand(parsed, values[scope])
@@ -2506,4 +2508,5 @@ def parse_terraform_files(
             inputs, gaps, ("terraform-source",) if inputs else (), unmodeled
         ),
         bindings=bindings,
+        moved=moved_blocks.of(declared, scoped),
     )

@@ -19,7 +19,14 @@ import json
 from typing import Any
 
 # Number of labels of each block type that the scan reads.
-LABELS = {"resource": 2, "data": 2, "module": 1, "variable": 1, "locals": 0}
+LABELS = {
+    "resource": 2,
+    "data": 2,
+    "module": 1,
+    "variable": 1,
+    "locals": 0,
+    "moved": 0,
+}
 
 
 class NotConfiguration(ValueError):

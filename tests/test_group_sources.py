@@ -621,7 +621,7 @@ def test_instance_with_several_open_groups_has_one_public_relationship(tmp_path)
     both = "[aws_security_group.web.id, aws_security_group.other.id]"
     graph = scan(tmp_path, two + instance(both, "true"))
     (edge,) = [e for e in graph.edges if (e.from_node, e.to_node) == PUBLIC_ADMIN]
-    assert "other, web" in edge.reason
+    assert "boundary:other, boundary:web" in edge.reason
 
 
 @pytest.mark.parametrize(

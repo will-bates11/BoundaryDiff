@@ -99,6 +99,16 @@ class Edge:
     restrictions: Tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, order=True)
+class Moved:
+    """A node of a resource that had another address before."""
+
+    from_node: str
+    to_node: str
+    from_address: str
+    to_address: str
+
+
 @dataclass
 class BoundaryGraph:
     nodes: List[Node]
@@ -115,3 +125,5 @@ class BoundaryGraph:
     # Who the Google and Azure identities of a Terraform scan let in. Not part
     # of the graph either: it is compared with the annotations of a cluster.
     bindings: List[Any] = field(default_factory=list, compare=False)
+    # What the files say of the former address of a resource.
+    moved: List[Moved] = field(default_factory=list)

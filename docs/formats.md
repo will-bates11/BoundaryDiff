@@ -117,6 +117,22 @@ The scan of one Service of type `LoadBalancer` in namespace `shop`:
 | `version` | string | always | Version of the graph format, `1.0`. |
 | `coverage` | object | always from a scan command | What the scan evaluated and what it could not. See [Coverage](#coverage). |
 | `generator` | object | when BoundaryDiff is installed | The build that wrote the file: `name` is `boundarydiff` and `version` is its version. A checkout that runs without being installed writes none. |
+| `moved` | array of moves | when a Terraform resource has another former address | What the scanned input says of former addresses. See [Moves](#moves). |
+
+### Moves
+
+A `moved` block, or the `previous_address` of a resource in a plan, says that a
+resource had another address before. Each entry is about one node of the
+resource. The diff decides whether a move applies, by rules that the README
+gives under [Renamed Terraform resources](../README.md#renamed-terraform-resources).
+Artifacts of version 0.52.0 and older have no such field.
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `from_node` | string | always | The ID that the node had under the former address. |
+| `to_node` | string | always | The ID of the node in the scan. |
+| `from_address` | string | always | The former address of the resource, such as `aws_security_group.web`. |
+| `to_address` | string | always | The address of the resource. A source scan leaves out instance keys. |
 
 ### Nodes
 
@@ -570,6 +586,7 @@ second with type `LoadBalancer`:
 | `snapshot_generators` | object | always | `base` and `head`: the `generator` of each scan, or null for a scan that records none. |
 | `coverage` | object | when either scan has coverage | `base` and `head`: the [coverage](#coverage) of each scan, or null for a scan that has none. |
 | `generator` | object | when BoundaryDiff is installed | The build that wrote the diff. |
+| `moved` | array of [moves](#moves) | when the diff follows any | The resources that are compared under their new address. The entries of `removed_nodes` and `removed_edges` have the new IDs and addresses too. |
 
 The nodes and relationships have the fields they have in `boundaries.json`.
 A modified node or relationship has no entry of its own: it is in the removed

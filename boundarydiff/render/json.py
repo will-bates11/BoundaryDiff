@@ -109,4 +109,6 @@ def render_json(graph: BoundaryGraph, out_dir: str):
         data["coverage"] = coverage_to_dict(graph.coverage)
     if graph.generator is not None:
         data["generator"] = generator_to_dict(graph.generator)
+    if graph.moved:
+        data["moved"] = [asdict(item) for item in graph.moved]
     write_artifact(Path(out_dir) / "boundaries.json", data)

@@ -116,6 +116,13 @@ and such changes are called out below.
 - The items of a `List` and of typed lists such as `ClusterRoleBindingList` are
   read. A `List` was a coverage gap, and a typed list was passed over without
   one.
+- A Terraform resource that gets another address is compared with what it was
+  before. A `moved` block and the `previous_address` of a plan are read, and
+  recorded in the new optional field `moved` of `boundaries.json`. A pure rename
+  of a public security group was reported as new public ingress and blocked. A
+  move counts only where the base has the former address and the head does not.
+  `diff.json` lists the moves that were followed in `moved`, and `diff.md` under
+  "Renamed Resources".
 
 ### Fixed
 

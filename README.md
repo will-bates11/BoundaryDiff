@@ -2009,7 +2009,9 @@ relative to the scan path, and its label. `aws_security_group.web` is
 - References resolve within one directory. A reference to a resource that
   another directory declares is unresolved.
 - Moving a resource between files of one directory changes nothing. Moving it
-  to another directory is a removal and an addition.
+  to another directory, or giving it another label, is a removal and an
+  addition unless [a `moved` block](#renamed-terraform-resources) says that it
+  is the same resource.
 - Both sides of a comparison have to be scanned with the same path.
 
 A datastore ID carries its resource type, as in
@@ -2024,6 +2026,35 @@ A Kubernetes resource is identified by kind, namespace, and name, wherever its
 manifest is. Overlays of several environments under one scan path declare the
 same resource more than once, and those declarations merge into one node
 unless the scan is told which directories are environments.
+
+#### Renamed Terraform resources
+
+A resource with another label has another ID, so on its own a rename reads as a
+new resource. Terraform is told of a rename by a `moved` block, and a plan names
+the `previous_address` of the resource. The scan of the head records both, and
+the diff compares the resource with what it was under the former address. A
+rename that changes nothing else has no finding, and `diff.md` lists it under
+"Renamed Resources". One that also changes a rule, a policy, or a relationship
+has the same findings as that change without a rename.
+
+A move is followed only where it can stand for the same resource:
+
+- The base has the former address and lacks the new one. A `moved` block that
+  stays in the files says nothing later.
+- The head no longer has the former address. In source mode a block with
+  `count = 0` still counts as having it.
+- Both addresses have one resource type, and no other move that applies has one
+  of the two. Several blocks in a row are followed to the end.
+
+Anything else is ignored, and the resource shows as new. In source mode an
+address can go through `module` blocks whose `source` is a directory of the
+scan, so moving a resource into or out of such a module is followed. Moving a
+whole module needs nothing, because the ID holds the directory and not the name
+of the call.
+
+What still shows after a rename: a policy document that names the resource
+by a reference changes with it in source mode, and a coverage gap of the
+resource is a gap under another name, which `no_new_coverage_gaps` blocks.
 
 #### Kubernetes environments
 

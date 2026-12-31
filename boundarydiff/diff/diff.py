@@ -1,12 +1,14 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
+from boundarydiff.diff.moved import applied, with_new_names
 from boundarydiff.model.boundary import (
     BoundaryGraph,
     Edge,
     EdgeType,
     Exposure,
     ExposureState,
+    Moved,
     Node,
 )
 from boundarydiff.model.coverage import ScanCoverage
@@ -23,6 +25,9 @@ class Diff:
     head_coverage: ScanCoverage | None = None
     base_generator: Generator | None = None
     head_generator: Generator | None = None
+    # The resources that are compared under the address that they have in the
+    # head.
+    moved: List[Moved] = field(default_factory=list)
 
 
 def edge_key(
@@ -77,6 +82,8 @@ def narrowed_edges(diff: "Diff") -> set:
 
 
 def compute_diff(base: BoundaryGraph, head: BoundaryGraph) -> Diff:
+    moved = applied(base, head)
+    base = with_new_names(base, head, moved)
     base_nodes = {node.id: node for node in base.nodes}
     head_nodes = {node.id: node for node in head.nodes}
     base_edges = {edge_key(edge) for edge in base.edges}
@@ -92,4 +99,5 @@ def compute_diff(base: BoundaryGraph, head: BoundaryGraph) -> Diff:
         head.coverage,
         base.generator,
         head.generator,
+        moved,
     )

@@ -34,6 +34,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    Moved,
     NetworkRule,
     Node,
     NodeType,
@@ -63,7 +64,16 @@ VALID = {
     name: fastjsonschema.compile(json.loads(json.dumps(schema)))
     for name, schema in SCHEMAS.items()
 }
-SHARED = ("generator", "evidence", "exposure", "node", "edge", "gap", "coverage")
+SHARED = (
+    "generator",
+    "evidence",
+    "exposure",
+    "node",
+    "edge",
+    "gap",
+    "coverage",
+    "moved",
+)
 RISK_FIELDS = {"risk_score", "severity", "signals"}
 SEVERITIES = ["low", "medium", "high", "critical"]
 
@@ -100,6 +110,7 @@ WHOLE_EDGE = Edge(
     to_boundary="cluster",
     restrictions=("TLS Terminate",),
 )
+MOVE = Moved("workload:shop:old", WEB.id, "aws_lb.old", "aws_lb.web")
 BARE_EDGE = Edge(PUBLIC.id, WEB.id, EdgeType.CALLS, [])
 
 
@@ -272,7 +283,14 @@ def test_generator_writer_and_schema_have_the_same_fields():
 
 def test_graph_writer_and_schema_have_the_same_fields(tmp_path):
     schema = SCHEMAS["boundaries"]
-    whole = BoundaryGraph([PUBLIC, WEB], [WHOLE_EDGE], "1.0", WHOLE_COVERAGE, GENERATOR)
+    whole = BoundaryGraph(
+        [PUBLIC, WEB],
+        [WHOLE_EDGE],
+        "1.0",
+        WHOLE_COVERAGE,
+        GENERATOR,
+        moved=[MOVE],
+    )
     render_json(whole, str(tmp_path))
     record = json.loads((tmp_path / "boundaries.json").read_text(encoding="utf-8"))
     assert written(record, schema) == set(schema["properties"])
@@ -293,7 +311,13 @@ def test_diff_writer_and_schema_have_the_same_fields():
     base = BoundaryGraph([], [], "1.0", EARLIER_COVERAGE, GENERATOR)
     head = BoundaryGraph([PUBLIC, WEB], [WHOLE_EDGE], "1.0", WHOLE_COVERAGE, GENERATOR)
     whole = _payload(base, head)
-    assert written(whole, schema) == set(schema["properties"])
+    assert written(whole, schema) == set(schema["properties"]) - {"moved"}
+    base = replace(base, nodes=[replace(WEB, id=MOVE.from_node)])
+    renamed = _payload(base, replace(head, moved=[MOVE]))
+    assert written(renamed, schema) == set(schema["properties"])
+    VALID["diff"](renamed)
+    move = definition("diff", "moved")
+    assert set(renamed["moved"][0]) == set(move["required"]) == set(move["properties"])
     VALID["diff"](whole)
     assert set(whole["added_nodes"][0]) == set(
         definition("diff", "added_node")["properties"]

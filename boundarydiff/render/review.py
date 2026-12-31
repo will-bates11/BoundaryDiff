@@ -315,6 +315,12 @@ def write_review(
                 "versions can appear as a change.\n"
             )
 
+        if diff.moved:
+            file.write("\n## Renamed Resources\n\n")
+            pairs = {(item.from_address, item.to_address) for item in diff.moved}
+            for old, new in sorted(pairs):
+                file.write(f"- {markdown_text(old)} is now {markdown_text(new)}\n")
+
         _write_changes(
             file,
             "Node Changes",

@@ -88,7 +88,7 @@ def member_edges(
         reached = sorted(opened.intersection(member.groups))
         if not reached or member.public_address is False:
             continue
-        names = ", ".join(group.removeprefix("boundary:") for group in reached)
+        names = ", ".join(reached)
         known = member.public_address is True
         found.append(
             Edge(

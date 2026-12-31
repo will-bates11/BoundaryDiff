@@ -91,6 +91,7 @@ from boundarydiff.parsers.identity_bindings import (
     PlannedResource,
     plan_bindings,
 )
+from boundarydiff.parsers.moved_resources import moved_in_plan
 from boundarydiff.parsers.open_endpoints import (
     BASES,
     CLUSTER_BLOCK,
@@ -2464,4 +2465,9 @@ def parse_terraform_plan(
         list({edge_key(edge): edge for edge in edges}.values()),
         coverage=coverage,
         bindings=plan_bindings(path.name, bound),
+        moved=moved_in_plan(
+            resource_changes,
+            {address: resource["type"] for address, (resource, _) in behind.items()},
+            nodes.values(),
+        ),
     )

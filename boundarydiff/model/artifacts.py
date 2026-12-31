@@ -12,6 +12,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    Moved,
     NetworkRule,
     Node,
     NodeType,
@@ -166,6 +167,15 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
     return edges
 
 
+def _moved(data: Dict[str, Any]) -> List[Moved]:
+    """An artifact without a renamed resource has no such list."""
+    fields = ("from_node", "to_node", "from_address", "to_address")
+    return [
+        Moved(*(_string(record, field) for field in fields))
+        for record in (_records(data, "moved") if "moved" in data else ())
+    ]
+
+
 def _content(gap: dict[str, Any]) -> str:
     if "content" not in gap:
         return ""
@@ -251,6 +261,7 @@ def read_graph(path: Path) -> BoundaryGraph:
         read_coverage(data.get("coverage")),
         # An artifact of an earlier release has no record.
         read_generator(data["generator"]) if "generator" in data else None,
+        moved=_moved(data),
     )
 
 
@@ -278,4 +289,5 @@ def read_diff(data: Dict[str, Any]) -> Diff:
         read_coverage(coverage.get("head")),
         base_generator,
         head_generator,
+        _moved(data),
     )

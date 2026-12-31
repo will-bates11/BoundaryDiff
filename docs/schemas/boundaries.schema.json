@@ -32,9 +32,45 @@
     },
     "generator": {
       "$ref": "#/definitions/generator"
+    },
+    "moved": {
+      "description": "What the scanned input says of former addresses. Absent when it says nothing.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/moved"
+      }
     }
   },
   "definitions": {
+    "moved": {
+      "description": "A node of a resource that had another address before.",
+      "type": "object",
+      "required": [
+        "from_node",
+        "to_node",
+        "from_address",
+        "to_address"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_node": {
+          "description": "The ID that the node had under the former address.",
+          "type": "string"
+        },
+        "to_node": {
+          "description": "The ID of the node.",
+          "type": "string"
+        },
+        "from_address": {
+          "description": "The former address of the resource.",
+          "type": "string"
+        },
+        "to_address": {
+          "description": "The address of the resource.",
+          "type": "string"
+        }
+      }
+    },
     "generator": {
       "description": "The build that wrote an artifact.",
       "type": "object",

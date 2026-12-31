@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import tempfile
+from dataclasses import asdict
 from enum import Enum
 from importlib.metadata import version
 from pathlib import Path
@@ -146,7 +147,11 @@ def merge_graphs(graphs: List[BoundaryGraph]) -> BoundaryGraph:
     # Every graph that a scan builds is merged here, so this is where it is
     # marked as the work of this build.
     return BoundaryGraph(
-        nodes=nodes, edges=edges, coverage=coverage, generator=this_build()
+        nodes=nodes,
+        edges=edges,
+        coverage=coverage,
+        generator=this_build(),
+        moved=[item for graph in graphs for item in graph.moved],
     )
 
 
@@ -605,6 +610,8 @@ def _diff_payload(diff_result: Diff, risk_report: Dict[str, Any]) -> Dict[str, A
         "base": generator_to_dict(diff_result.base_generator),
         "head": generator_to_dict(diff_result.head_generator),
     }
+    if diff_result.moved:
+        data["moved"] = [asdict(item) for item in diff_result.moved]
     return data
 
 
@@ -927,6 +934,8 @@ def _policy_input(
         verified = {edge_key(edge) for edge in getattr(verified_diff, field)}
         if emitted != verified:
             raise ValueError(f"Diff {field} does not match the supplied snapshots")
+    if artifact_diff.moved != verified_diff.moved:
+        raise ValueError("Diff moved does not match the supplied snapshots")
     if "coverage" in diff_data and (
         artifact_diff.base_coverage != verified_diff.base_coverage
         or artifact_diff.head_coverage != verified_diff.head_coverage
