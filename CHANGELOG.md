@@ -23,7 +23,12 @@ and such changes are called out below.
 - Workloads that a cluster-wide `Deny` covers in part record its rules as
   `cluster_network_rules`. A diff reports a `Deny` that is narrowed, or that an
   `Allow` is put in front of (`cluster_network_deny_narrowed`).
-
+- With `--terraform-plan`, a role, a managed policy, an instance profile, or a
+  security group that is unknown until apply is followed to the resource of
+  the plan that it refers to, also through modules. It was a coverage gap, so
+  the first plan of a stack was not related. A list that is unknown stays a
+  gap unless `--terraform-configuration` shows that it has one entry. See
+  [Values that are unknown until apply](README.md#values-that-are-unknown-until-apply).
 - A policy exception can accept a reviewed file under an excluded path with
   `excluded_input`. `no_new_excluded_inputs` and the finding
   `scan:excluded_inputs` then do not count it. See
@@ -31,6 +36,8 @@ and such changes are called out below.
 
 ### Changed
 
+- The first diff across this upgrade reports the relationships that a plan
+  scan now finds by reference as new. Regenerate both sides with one version.
 - `scan --ref` and `pr-diff` refuse a commit with a path that holds one of the
   characters `" * < > ? |` or a control character, on every system, with
   `Git snapshot contains an unsupported path`. Such a commit was scanned on
@@ -51,6 +58,12 @@ and such changes are called out below.
   records the role in the new key `not_trusted_by`. A trust policy that cannot
   be read keeps the relationship and records the new coverage gap
   `k8s.service_account_trust_unresolved`, which `--require-complete` blocks.
+
+### Fixed
+
+- A planned resource of which Terraform knows no value before apply, such as
+  the attachment of a new policy to a new role, was reported as
+  `terraform.plan_values_unavailable` and not read.
 
 ## 0.47.0 - 2026-12-30
 

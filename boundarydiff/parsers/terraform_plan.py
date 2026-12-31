@@ -46,6 +46,16 @@ from boundarydiff.parsers.iam_policy import (
     policy_metadata,
     unread_policies_hash,
 )
+from boundarydiff.parsers.plan_references import (
+    GROUP,
+    POLICY,
+    PROFILE,
+    ROLE,
+    Module,
+    Planned,
+    PlanReferences,
+    Target,
+)
 from boundarydiff.parsers.terraform import (
     LOAD_BALANCER_TYPES,
     POLICY_ARN_PATTERN,
@@ -99,70 +109,41 @@ RULE_FIELDS = (
 )
 
 
+# The argument of an inline rule that lists its peer groups.
+PEERS = "security_groups"
+# The arguments of a rule that hold the ID of one group.
+GROUP_ID_FIELDS = frozenset(
+    {
+        "security_group_id",
+        "source_security_group_id",
+        "referenced_security_group_id",
+    }
+)
+
+
 def _records(value: object, name: str) -> list[dict]:
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
         raise ValueError(f"Terraform plan {name} must be an array of objects")
     return value
 
 
-# The address of a module below its parent: the name of its call, and the
-# key of the instance where the call has several.
-MODULE_CALL = re.compile(r"module\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[.*\])?", re.S)
-
-
-def _call_name(parent: str, address: object) -> str | None:
-    """The name of the call of a child module, below the address of its parent."""
-    prefix = f"{parent}." if parent else ""
-    if not isinstance(address, str) or not address.startswith(prefix):
-        return None
-    call = MODULE_CALL.fullmatch(address.removeprefix(prefix))
-    return call.group(1) if call else None
-
-
-def _call_path(
-    calls: tuple[str, ...] | None, parent: str, address: object
-) -> tuple[str, ...] | None:
-    name = _call_name(parent, address)
-    return None if calls is None or name is None else (*calls, name)
-
-
-def _called(written: object, parent: str, address: object) -> dict | None:
-    """The configuration of a child module, or None where it is not found."""
-    name = _call_name(parent, address)
-    calls = written.get("module_calls") if isinstance(written, dict) else None
-    if name is None or not isinstance(calls, dict):
-        return None
-    found = calls.get(name)
-    module = found.get("module") if isinstance(found, dict) else None
-    return module if isinstance(module, dict) else None
-
-
-def _resources(
-    root: dict, configuration: object = None
-) -> list[tuple[dict, object, tuple[str, ...] | None]]:
-    """Each planned resource, with the configuration of its module and the
-    names of the module calls that lead to it, or None for what is not found."""
+def _resources(root: dict, configuration: object = None) -> list[tuple[dict, Module]]:
+    """Each planned resource, with its module."""
     written = (
         configuration.get("root_module") if isinstance(configuration, dict) else None
     )
     result = []
-    calls: tuple[str, ...] | None = ()
-    modules = [(root, "", written if isinstance(written, dict) else None, calls)]
+    modules = [(root, Module("", written if isinstance(written, dict) else None))]
     while modules:
-        module, address, written, calls = modules.pop()
+        planned, module = modules.pop()
         result.extend(
-            (resource, written, calls)
-            for resource in _records(module.get("resources", []), "module resources")
+            (resource, module)
+            for resource in _records(planned.get("resources", []), "module resources")
         )
         modules.extend(
-            (
-                child,
-                child.get("address") or "",
-                _called(written, address, child.get("address")),
-                _call_path(calls, address, child.get("address")),
-            )
+            (child, module.child(child.get("address")))
             for child in reversed(
-                _records(module.get("child_modules", []), "child_modules")
+                _records(planned.get("child_modules", []), "child_modules")
             )
         )
     return result
@@ -313,6 +294,18 @@ NAMED = {
 }
 
 
+def _open_list(field: str, found: Planned) -> str:
+    """The gap of a list that is unknown and refers to one resource.
+
+    The plan lists the reference and no literal beside it, so the resource is
+    in the list and may not be alone there.
+    """
+    return (
+        f"Planned field {field} is unknown, and nothing shows that it lists "
+        f"only {found.address}"
+    )
+
+
 class _PlannedIam:
     """The IAM resources of a plan and the relationships between them.
 
@@ -328,13 +321,15 @@ class _PlannedIam:
         self.record_gap = record_gap
         # The nodes of planned resources, which a name alone must not reach.
         self.declared: set[str] = set()
+        # Address of each planned role and policy -> its node ID.
+        self.resources: dict[str, str] = {}
         # Per kind, (node ID, name, ARN) of each planned role or policy.
         self.named: dict[str, list[tuple[str, object, object]]] = {
             "role": [],
             "policy": [],
         }
-        # (name, role) of each planned instance profile.
-        self.profiles: list[tuple[object, object]] = []
+        # (address, name, role) of each planned instance profile.
+        self.profiles: list[tuple[str, object, object]] = []
         # (node ID, address, evidence, reason, value, whether it is a profile)
         self.workloads: list[tuple] = []
         # (address, evidence, role, policy ARN)
@@ -392,17 +387,23 @@ class _PlannedIam:
         expressions: dict | None,
         generates: Callable[[str], bool | None],
         unlisted: Callable[[str], str],
+        reference: Callable[..., Planned | None],
+        lists_one: Callable[..., bool],
     ) -> None:
         """Record one planned resource and the fields that relate it.
 
         generates says whether a dynamic block writes the blocks of a type, or
         None where that is not known. unlisted says what is wrong with an
         unknown block that the configuration section does not list, or ""
-        where nothing writes it.
+        where nothing writes it. reference gives the planned resource that an
+        unknown argument stands for, and lists_one says whether the files show
+        that such a list has no other entry.
         """
 
-        def field(name: str, report: bool = True):
+        def field(name: str, report: bool = True, target: Target | None = None):
             if any(_field_marked(mask, name) for mask in masks):
+                if target and (found := reference(target, name)):
+                    return found
                 if report:
                     self.record_gap(
                         address,
@@ -442,10 +443,19 @@ class _PlannedIam:
                 # What a Kubernetes service account knows the role by.
                 metadata["role_name"] = name
             node_id = declare("identity:iam_role:", NodeType.IDENTITY, metadata)
+            self.resources[address] = node_id
             self.named["role"].append((node_id, name, field("arn", report=False)))
             managed = None
             if not computed("managed_policy_arns"):
-                managed = field("managed_policy_arns")
+                managed = field("managed_policy_arns", target=POLICY)
+            if isinstance(managed, Planned):
+                if not lists_one("managed_policy_arns"):
+                    self.record_gap(
+                        address,
+                        UNAVAILABLE,
+                        _open_list("managed_policy_arns", managed),
+                    )
+                managed = [managed]
             problem = "Planned field inline_policy is unknown or sensitive"
             if computed("inline_policy"):
                 problem = unlisted("inline_policy")
@@ -470,16 +480,19 @@ class _PlannedIam:
                 self.document(address, field("policy")),
             )
             self.documents[node_id] = evidence
+            self.resources[address] = node_id
             self.named["policy"].append(
                 (node_id, field("name", report=False), field("arn", report=False))
             )
         elif resource_type == "aws_iam_instance_profile":
             declare("identity:iam_profile:", NodeType.IDENTITY)
-            self.profiles.append((field("name", report=False), field("role")))
+            self.profiles.append(
+                (address, field("name", report=False), field("role", target=ROLE))
+            )
         elif resource_type == "aws_instance":
             profile = None
             if not computed("iam_instance_profile"):
-                profile = field("iam_instance_profile")
+                profile = field("iam_instance_profile", target=PROFILE)
             workload(
                 declare("workload:ec2:", NodeType.WORKLOAD),
                 "EC2 instance uses IAM instance profile",
@@ -490,15 +503,19 @@ class _PlannedIam:
             workload(
                 declare("workload:lambda:", NodeType.WORKLOAD),
                 "Lambda function assumes IAM role",
-                field("role"),
+                field("role", target=ROLE),
             )
         elif resource_type == "aws_ecs_task_definition":
             node_id = declare("workload:ecs_task:", NodeType.WORKLOAD)
-            workload(node_id, "ECS task assumes IAM task role", field("task_role_arn"))
+            workload(
+                node_id,
+                "ECS task assumes IAM task role",
+                field("task_role_arn", target=ROLE),
+            )
             workload(
                 node_id,
                 "ECS task assumes IAM execution role",
-                field("execution_role_arn"),
+                field("execution_role_arn", target=ROLE),
             )
         elif resource_type == ASSOCIATION:
             namespace, name = field("namespace"), field("service_account")
@@ -512,11 +529,16 @@ class _PlannedIam:
                     )
                 return
             self.name(Node(node_id, NodeType.IDENTITY, name, {}))
-            workload(node_id, ASSOCIATION_REASON, field("role_arn"))
-            workload(node_id, ASSOCIATION_REASON, field("target_role_arn"))
+            for argument in ("role_arn", "target_role_arn"):
+                workload(node_id, ASSOCIATION_REASON, field(argument, target=ROLE))
         elif resource_type == "aws_iam_role_policy_attachment":
             self.attachments.append(
-                (address, evidence, field("role"), field("policy_arn"))
+                (
+                    address,
+                    evidence,
+                    field("role", target=ROLE),
+                    field("policy_arn", target=POLICY),
+                )
             )
         else:
             name = field("name", report=False)
@@ -531,7 +553,7 @@ class _PlannedIam:
                     known or label,
                     known,
                     self.document(address, field("policy")),
-                    field("role"),
+                    field("role", target=ROLE),
                 )
             )
 
@@ -612,6 +634,10 @@ class _PlannedIam:
         A resource of the plan is found by its ARN, or by its name while its
         ARN is not known yet. The account of such an ARN is not checked.
         """
+        if isinstance(value, Planned):
+            node_id = self.resources.get(value.address, "")
+            problem = "" if node_id else f"the plan holds no values for {value.address}"
+            return node_id, None, problem
         plural, prefix, node_type, pattern = NAMED[kind]
         name = literal_name(value, pattern) if value else ""
         if not name:
@@ -683,7 +709,9 @@ class _PlannedIam:
             unread = []
             if managed is WITHHELD or managed is None:
                 pass
-            elif not _string_list(managed):
+            elif not isinstance(managed, list) or not all(
+                isinstance(arn, (str, Planned)) for arn in managed
+            ):
                 self.record_gap(
                     address,
                     "terraform.plan_value_unmodeled",
@@ -694,6 +722,7 @@ class _PlannedIam:
                     arn
                     for arn in managed
                     if not self.attach(address, evidence, arn, role_id=role_id)
+                    and isinstance(arn, str)
                 ]
             if unread:
                 self.nodes[role_id].metadata["unmodeled_policies_sha256"] = (
@@ -716,7 +745,13 @@ class _PlannedIam:
                 continue
             problem = ""
             if profile:
-                roles = [role for name, role in self.profiles if name == value]
+                roles = [
+                    role
+                    for profile_address, name, role in self.profiles
+                    if value in (name, Planned(profile_address))
+                ]
+                if isinstance(value, Planned):
+                    value = value.address
                 if not isinstance(value, str):
                     problem = "the value names no instance profile"
                 elif not roles:
@@ -878,10 +913,12 @@ def parse_terraform_plan(
     gaps: list[CoverageGap] = []
     addresses: set[str] = set()
     ids: dict[str, set[str]] = {}
+    # Address of each planned security group -> its node ID.
+    groups_by_address: dict[str, str] = {}
     rules: list[dict] = []
     lb_edges: list[Edge] = []
     # (node ID, address, evidence, provider IDs of its security groups)
-    memberships: list[tuple[str, str, list[Evidence], list[str]]] = []
+    memberships: list[tuple[str, str, list[Evidence], list]] = []
     unmodeled = 0
     if data.get("complete") is False or data.get("deferred_changes"):
         gaps.append(
@@ -910,7 +947,19 @@ def parse_terraform_plan(
     # their own. A policy can come before its domain.
     domains: list[dict] = []
     domain_policies: list[dict] = []
-    for resource, written, calls in _resources(root, data.get("configuration")):
+    resources = _resources(root, data.get("configuration"))
+
+    def unknown_attribute(address: str, attribute: str) -> bool:
+        mask = changes.get(address, {}).get("after_unknown")
+        return _mark(mask, attribute) is True
+
+    references = PlanReferences(unknown_attribute)
+    for resource, module in resources:
+        if isinstance(resource.get("address"), str) and resource.get("mode") != "data":
+            references.add(
+                resource["address"], resource.get("type"), resource.get("name"), module
+            )
+    for resource, module in resources:
         if resource.get("mode") == "data":
             continue
         address = resource.get("address")
@@ -941,7 +990,15 @@ def parse_terraform_plan(
                 )
             continue
 
+        change = changes.get(address, {})
         values = resource.get("values")
+        if (
+            "values" not in resource
+            and change.get("after") == {}
+            and isinstance(change.get("after_unknown"), dict)
+        ):
+            # Terraform leaves the values out when it knows none of them.
+            values = {}
         if not isinstance(values, dict):
             record_gap(
                 address,
@@ -949,7 +1006,6 @@ def parse_terraform_plan(
                 "Planned resource values are unavailable",
             )
             continue
-        change = changes.get(address, {})
         masks = (
             change.get("after_unknown", {}),
             change.get("after_sensitive", {}),
@@ -957,11 +1013,26 @@ def parse_terraform_plan(
         )
         actions = change.get("actions")
         created = isinstance(actions, list) and "create" in actions
+        expressions = _expressions(module.written, resource_type, name)
+
+        def reference(target: Target, argument: str) -> Planned | None:
+            """The planned resource that an unknown argument stands for."""
+            unknown, *sensitive = masks
+            if _mark(unknown, argument) is not True or any(
+                _field_marked(mask, argument) for mask in sensitive
+            ):
+                return None
+            return references.follow(address, (expressions or {}).get(argument), target)
+
+        def lists_one(*path: str) -> bool:
+            return configuration is not None and configuration.lists_one(
+                module.calls, resource_type, name, *path
+            )
 
         def generates(block: str) -> bool | None:
             if configuration is None:
                 return None
-            return configuration.generates(calls, resource_type, name, block)
+            return configuration.generates(module.calls, resource_type, name, block)
 
         def unlisted(block: str) -> str:
             """Why an unknown block that the configuration section does not
@@ -980,8 +1051,12 @@ def parse_terraform_plan(
                 )
             return f"Planned field {block} is unknown or sensitive" if generated else ""
 
-        def available(field: str, *, diagnostic: bool = True):
+        def available(
+            field: str, *, diagnostic: bool = True, target: Target | None = None
+        ):
             if any(_field_marked(mask, field) for mask in masks):
+                if target and (found := reference(target, field)):
+                    return found
                 if diagnostic:
                     record_gap(
                         address,
@@ -996,6 +1071,9 @@ def parse_terraform_plan(
             for field in RULE_FIELDS:
                 value = raw.get(field)
                 if value is None:
+                    continue
+                if isinstance(value, Planned):
+                    result[field] = value
                     continue
                 if not _valid_rule_field(field, value):
                     record_gap(
@@ -1028,6 +1106,41 @@ def parse_terraform_plan(
             result.update(file=path.name, resource_name=address)
             return result
 
+        def inline_peer(direction: str) -> tuple[list[bool], Planned] | None:
+            """The group that the inline rules of a direction refer to, and
+            which of them have peers that are unknown.
+
+            The configuration section lists the references of all the blocks
+            together, so they have to name one group between them, and
+            nothing but the peers may be unknown.
+            """
+            unknown, *sensitive = masks
+            marks, blocks = _mark(unknown, direction), values.get(direction)
+            if (
+                any(_field_marked(mask, direction) for mask in sensitive)
+                or not isinstance(marks, list)
+                or not isinstance(blocks, list)
+                or len(marks) != len(blocks)
+            ):
+                return None
+            withheld = []
+            for mark in marks:
+                peers = _mark(mark, PEERS)
+                rest = mark | {PEERS: None} if isinstance(mark, dict) else mark
+                if _marked(rest) or (_marked(peers) and peers is not True):
+                    return None
+                withheld.append(peers is True)
+            expression = (expressions or {}).get(direction)
+            found = references.follow(address, expression, GROUP)
+            # A reference is listed once for each block that is written out,
+            # and what a dynamic block refers to is left out.
+            if not found:
+                return None
+            listed = expression["references"]
+            if listed.count(max(listed, key=len)) != sum(withheld):
+                return None
+            return withheld, found
+
         def filled_in(field: str) -> bool:
             """Whether an unknown argument is one that the configuration of a
             new resource does not write, so that it gets its default."""
@@ -1036,7 +1149,7 @@ def parse_terraform_plan(
                 created
                 and unknown
                 and not any(withheld)
-                and _unwritten(_expressions(written, resource_type, name), field)
+                and _unwritten(expressions, field)
             )
 
         def planned_setting(setting: PublicSetting) -> ExposureState | None:
@@ -1076,9 +1189,7 @@ def parse_terraform_plan(
                 optional
                 and unknown
                 and not any(withheld)
-                and _unwritten(
-                    _expressions(written, resource_type, name), POLICY_ARGUMENT
-                )
+                and _unwritten(expressions, POLICY_ARGUMENT)
             ):
                 # The configuration writes no policy, and the provider reads
                 # back what the new domain has, which is none.
@@ -1111,24 +1222,43 @@ def parse_terraform_plan(
                 evidence,
                 values,
                 masks,
-                _expressions(written, resource_type, name),
+                expressions,
                 generates,
                 unlisted,
+                reference,
+                lists_one,
             )
         elif resource_type == "aws_security_group":
             node_id = f"boundary:{label}"
             nodes[node_id] = Node(node_id, NodeType.BOUNDARY, label, {}, evidence)
+            groups_by_address[address] = node_id
             provider_id = available("id", diagnostic=False)
             if isinstance(provider_id, str) and provider_id:
                 ids.setdefault(provider_id, set()).add(node_id)
             for direction in ("ingress", "egress"):
-                inline = available(direction)
+                peer = inline_peer(direction)
+                inline = values[direction] if peer else available(direction)
                 if inline is None:
                     continue
-                for raw in _records(inline, f"security-group {direction}"):
+                inline = _records(inline, f"security-group {direction}")
+                if peer:
+                    withheld, found = peer
+                    inline = [
+                        raw | {PEERS: None} if unknown else raw
+                        for raw, unknown in zip(inline, withheld, strict=True)
+                    ]
+                    if not lists_one(direction, PEERS):
+                        record_gap(
+                            address,
+                            "terraform.plan_value_unavailable",
+                            _open_list(f"{direction}.{PEERS}", found),
+                        )
+                for index, raw in enumerate(inline):
+                    rule = rule_values(raw)
+                    if peer and withheld[index]:
+                        rule["peer_security_groups"] = [found]
                     rules.append(
-                        rule_values(raw)
-                        | {"type": direction, "security_group_node_id": node_id}
+                        rule | {"type": direction, "security_group_node_id": node_id}
                     )
         elif resource_type in LOAD_BALANCER_TYPES:
             internal = available("internal")
@@ -1185,9 +1315,10 @@ def parse_terraform_plan(
             kind = DATASTORE_TYPES[resource_type]
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
-            # What holds the groups argument: its values, their masks, and
-            # the name of the field in a message.
-            holders = [(values, masks, kind.groups)]
+            # What holds the groups argument: its values, their masks, the
+            # name of the field in a message, and what the configuration
+            # section holds for it.
+            holders = [(values, masks, kind.groups, expressions)]
             # Whether the security groups that the datastore lists are known.
             known = True
             if kind.outside:
@@ -1250,31 +1381,54 @@ def parse_terraform_plan(
                     # once every policy resource of the plan is read.
                     domain["outside"] = True
                     continue
+                listed_blocks = (expressions or {}).get(kind.block)
+                if not isinstance(listed_blocks, list) or len(listed_blocks) != len(
+                    blocks
+                ):
+                    # A dynamic block is left out, so they do not line up.
+                    listed_blocks = [None] * len(blocks)
                 holders = [
                     (
                         block,
                         [
-                            mark[index]
+                            (
+                                mark[index]
+                                if isinstance(mark, list) and index < len(mark)
+                                else None
+                            )
                             for mark in marks
-                            if isinstance(mark, list) and index < len(mark)
                         ],
                         f"{kind.block}.{kind.groups}",
+                        listed_blocks[index],
                     )
                     for index, block in enumerate(blocks)
                 ]
             setting = kind.setting
             state = planned_setting(setting) if setting else None
             group_ids: list = []
-            for holder, holder_masks, field in holders:
+            for holder, holder_masks, field, holder_expressions in holders:
                 if state == ExposureState.PUBLIC and filled_in(field):
                     # Nothing fills in the groups of a cache outside a VPC.
                     continue
                 if any(_field_marked(mask, kind.groups) for mask in holder_masks):
-                    record_gap(
-                        address,
-                        "terraform.plan_value_unavailable",
-                        f"Planned field {field} is unknown or sensitive",
-                    )
+                    unknown, *sensitive = holder_masks
+                    found = None
+                    if (
+                        _mark(unknown, kind.groups) is True
+                        and isinstance(holder_expressions, dict)
+                        and not any(
+                            _field_marked(mask, kind.groups) for mask in sensitive
+                        )
+                    ):
+                        found = references.follow(
+                            address, holder_expressions.get(kind.groups), GROUP
+                        )
+                    message = f"Planned field {field} is unknown or sensitive"
+                    if found:
+                        group_ids.append(found)
+                        message = _open_list(field, found)
+                    if not found or not lists_one(*field.split(".")):
+                        record_gap(address, "terraform.plan_value_unavailable", message)
                     known = False
                 elif (listed := holder.get(kind.groups)) is None:
                     continue
@@ -1349,12 +1503,21 @@ def parse_terraform_plan(
                 public_access_edge(node_id, state, PUBLIC_BASIS, evidence, nodes)
             )
         else:
-            rule = rule_values({key: available(key) for key in RULE_FIELDS})
+            rule = rule_values(
+                {
+                    key: available(
+                        key, target=GROUP if key in GROUP_ID_FIELDS else None
+                    )
+                    for key in RULE_FIELDS
+                }
+            )
             if (direction := RULE_TYPES[resource_type]) is not None:
                 rule["type"] = direction
             rules.append(rule)
 
     def resolve_group(provider_id: object) -> str:
+        if isinstance(provider_id, Planned):
+            return groups_by_address.get(provider_id.address, "")
         matches = ids.get(provider_id, set()) if isinstance(provider_id, str) else set()
         return next(iter(matches)) if len(matches) == 1 else ""
 

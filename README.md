@@ -972,7 +972,7 @@ A document that takes the ARN of a bucket or table that the same plan
 creates is unknown until apply. It is the gap
 `terraform.plan_value_unavailable`, and nothing is related until the bucket
 or table exists, or unless the document writes the ARN out
-([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)).
+([#92](https://github.com/will-bates11/BoundaryDiff/issues/92)).
 
 A new relationship is scored like any other: 3 for `reads` or `writes`, and
 3 more because the destination is a datastore, a high finding (6). A policy
@@ -1075,18 +1075,24 @@ ingress and egress rules, world CIDRs, load-balancer scheme, the
 [datastore types](#datastores) with their security groups and public access,
 and IAM roles, policies, attachments, and workload roles (see
 [IAM in a plan](#iam-in-a-plan)). Provider security group IDs can establish
-relationships within the supplied plan, including child modules. Unknown or
-sensitive modeled values and security groups outside the supplied plan produce
-coverage diagnostics.
+relationships within the supplied plan, including child modules. A role,
+policy, or security group that is unknown until apply is followed to the
+resource that it refers to; see
+[Values that are unknown until apply](#values-that-are-unknown-until-apply).
+Any other unknown value, sensitive modeled values, and security groups outside
+the supplied plan produce coverage diagnostics.
 Sensitive values are omitted from graph evidence. **Keep plan JSON private**, as
 Terraform plan files can contain secrets and unrelated resource data.
 
 `--terraform-configuration` names the directory of the root module that the
-plan was made from. A plan leaves out one thing that decides coverage: a
-`dynamic` block whose `for_each` is unknown until apply. The scan looks for
-such blocks in the files of the directory and takes nothing else from them.
-See [IAM in a plan](#iam-in-a-plan) for what it finds. Run it in the directory
-where `terraform init` ran, so that every module is there:
+plan was made from. A plan leaves out two things that decide coverage: a
+`dynamic` block whose `for_each` is unknown until apply, and how many entries
+a list has that is unknown until apply. The scan looks for these in the files
+of the directory and takes nothing else from them. See
+[IAM in a plan](#iam-in-a-plan) and
+[Values that are unknown until apply](#values-that-are-unknown-until-apply)
+for what it finds. Run it in the directory where `terraform init` ran, so that
+every module is there:
 
 - A module with a local source (`./` or `../`) is read where the source
   leads, also beside the directory. Any other module is read where
@@ -1103,6 +1109,67 @@ see [Kubernetes environments](#kubernetes-environments). Use
 `--path` independently for source-mode scans. `--require-complete` writes
 diagnostics and exits nonzero if analysis has known gaps.
 
+### Values that are unknown until apply
+
+Terraform cannot know the ARN or the ID of a resource before it creates it. A
+plan has no value for an argument that takes one, but its `configuration`
+section lists what the argument refers to. A plan scan follows that to a
+resource of the same plan, also through the variables of a module call and
+the outputs of a module:
+
+```hcl
+resource "aws_iam_role" "app" {
+  name               = "app"
+  assume_role_policy = data.aws_iam_policy_document.trust.json
+}
+
+resource "aws_lambda_function" "fn" {
+  function_name = "fn"
+  role          = aws_iam_role.app.arn # identity:iam_role:app, also before the first apply
+  # ...
+}
+```
+
+This covers the arguments that name an IAM role, a managed policy, or an
+instance profile (see [IAM in a plan](#iam-in-a-plan)), the groups and peers
+of security group rules, and the security groups of a datastore. The plan
+lists the references of an expression and not its text, so a scan follows a
+value only where **all** of these hold:
+
+- The expression refers to one resource and to nothing else. A second
+  resource, a variable of the root module, a local value, or a data source in
+  the same expression leaves it a gap, and so does a condition that chooses
+  between two roles.
+- The reference is to an attribute that identifies the resource: `arn`, `id`,
+  or `name` of a role, policy, or instance profile, and `id` of a security
+  group. That attribute is itself unknown until apply.
+- The instance is clear. A reference with a literal key, such as
+  `aws_iam_role.app[0].arn` or `aws_iam_role.app["web"].arn`, is. So is
+  `aws_iam_role.app[each.key].arn`, which is the instance with the key of the
+  resource or module call that uses it. An index that is computed, such as
+  `count.index`, is not, because `[count.index]` and `[count.index - 1]` look
+  the same in a plan.
+
+Anything else stays a `terraform.plan_value_unavailable` gap, and nothing is
+related. A sensitive value is never followed.
+
+**What the plan does not show.** Text and functions around a single reference
+are not in the plan. `replace(aws_iam_role.app.arn, "app", "admin")` is read
+as the role `app`, without a gap. A literal beside a reference in a list is
+not in the plan either: `[aws_security_group.db.id]` and
+`["sg-0123", aws_security_group.db.id]` look the same. So a list is related to
+the resource that it refers to and stays a gap that says so. This holds for
+`managed_policy_arns`, the security groups of a datastore, and
+`security_groups` in an inline rule. **Name the configuration with
+`--terraform-configuration`** to close it: the gap goes away where the
+resource itself writes the list with that one entry.
+
+The inline rules of a security group are followed where their peer groups are
+the only thing that is unknown, and all of them refer to the same group. Rules
+that a `dynamic` block generates with an unknown peer leave the direction a
+gap. A new group that writes no `egress` block has a gap for `egress` as well
+([#91](https://github.com/will-bates11/BoundaryDiff/issues/91)).
+
 ### IAM in a plan
 
 A plan scan evaluates the IAM resource types of a source scan:
@@ -1112,9 +1179,10 @@ of `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`, and
 `aws_eks_pod_identity_association`. It makes the same relationships, with the same reasons, statements, and
 privilege flags. Terraform has resolved every reference in a plan, so a role
 that reaches a function through a variable or the output of a module is a
-plain name or ARN there, and resolves. In this example the first function
-resolves in a plan of the stack once the role exists, and the second in any
-plan:
+plain name or ARN there, and resolves. While the role does not exist yet, it
+is found
+[by reference](#values-that-are-unknown-until-apply). Both functions of this
+example resolve in any plan of the stack:
 
 ```hcl
 variable "deploy_role_arn" {
@@ -1161,14 +1229,14 @@ resource "aws_lambda_function" "deploy" {
   its label is the name of another role or policy, the value does not
   resolve. An instance profile that is not in the plan does not resolve,
   because the plan does not say which role it holds.
-- **Unknown until apply.** A value that Terraform cannot know before apply is
-  a coverage gap, `terraform.plan_value_unavailable`, and no node or
-  relationship is made for it. The ARN of a role that the same plan creates
-  is such a value, and its name is not. So the plan of a stack that does not
-  exist yet is incomplete wherever a resource takes the ARN of another, and
-  the plan of a stack that exists is not
-  ([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)). A sensitive
-  value is a gap as well, and is not written to the artifact.
+- **Unknown until apply.** The ARN of a role that the same plan creates is
+  not known before apply. A role, policy, or instance profile that an argument
+  takes in this way is the resource that the argument
+  [refers to](#values-that-are-unknown-until-apply). A value that cannot be
+  followed is a coverage gap, `terraform.plan_value_unavailable`, and no node
+  or relationship is made for it. So is a policy document or a permissions
+  boundary that is unknown. A sensitive value is a gap as well, and is not
+  written to the artifact.
 - **Policies in the arguments of a role.** `managed_policy_arns` and the
   `inline_policy` blocks of a role are read as the plan holds them, and are
   modeled as in [Terraform references](#terraform-references). The provider
@@ -1210,7 +1278,7 @@ resource "aws_lambda_function" "deploy" {
 
 | Code | Reported for IAM in a plan when |
 | --- | --- |
-| `terraform.plan_value_unavailable` | A role, policy ARN, instance profile, policy document, or permissions boundary is unknown until apply or sensitive, or the inline policies of a role are generated from an unknown value. |
+| `terraform.plan_value_unavailable` | A role, policy ARN, instance profile, policy document, or permissions boundary is sensitive, or is unknown until apply and does not lead to one resource, or `managed_policy_arns` may list more than the policy that it refers to, or the inline policies of a role are generated from an unknown value. |
 | `terraform.workload_role_unresolved` | The role or instance profile of a workload names nothing, names several resources of the plan, or names an instance profile that is not in the plan or whose role is unknown. |
 | `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment`, or an entry of `managed_policy_arns`, names nothing or names several resources of the plan. Each unresolved end is one gap. |
 | `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` names nothing or names several roles of the plan. |
@@ -3083,9 +3151,13 @@ Coverage and identity:
 
 - A Terraform role or policy reference through a variable or a module output
   is not resolved in source mode, where it is a coverage gap. A plan scan
-  resolves it (see [IAM in a plan](#iam-in-a-plan)), except for a value that
-  is unknown until apply, such as the ARN of a role that the same plan
-  creates ([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)).
+  resolves it (see [IAM in a plan](#iam-in-a-plan)). While the value is
+  unknown until apply, it is resolved where the plan shows one reference and
+  nothing else.
+- In a plan scan, a function or text around a reference that is unknown until
+  apply does not show. The value is read as the resource, without a coverage
+  gap (see
+  [Values that are unknown until apply](#values-that-are-unknown-until-apply)).
 - In a plan scan without `--terraform-configuration`, a
   `dynamic "inline_policy"` block of a new role whose `for_each` is unknown
   until apply is read as no inline policy, without a coverage gap (see

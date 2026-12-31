@@ -336,7 +336,7 @@ def test_applied_plan_resolves_iam_through_a_module_output_and_a_variable(tmp_pa
     assert related(graph) == sorted(
         [
             *WIRED_EDGES,
-            # What the plan of a new stack leaves unknown.
+            # What the plan of a new stack gives by reference, or not at all.
             ("identity:iam_role:app", "boundary:iam_policy:data", ATTACHED),
             (
                 "identity:iam_role:app",
@@ -390,24 +390,39 @@ def test_inline_policy_that_the_state_and_a_resource_both_hold_is_one_node():
     assert by_hand.metadata["privileges"] == ["all_actions"]
 
 
-def test_plan_of_a_new_stack_reports_what_is_unknown_until_apply():
+def test_plan_of_a_new_stack_reports_the_list_that_it_does_not_show():
     graph = parse_terraform_plan(CASES / "iam-wired.plan.json")
 
     assert gaps(graph) == [
-        unavailable("aws_ecs_task_definition.task", "execution_role_arn"),
-        unavailable("aws_iam_role.own", "managed_policy_arns"),
-        unavailable("aws_iam_role_policy.by_id", "role"),
-        unavailable("aws_iam_role_policy_attachment.own_policy", "policy_arn"),
-        unavailable("aws_lambda_function.module_role", "role"),
+        (
+            "aws_iam_role.own",
+            UNAVAILABLE,
+            "Planned field managed_policy_arns is unknown, and nothing shows that "
+            "it lists only aws_iam_policy.data",
+        )
     ]
     assert graph.coverage.status == "incomplete"
 
 
-def test_plan_of_a_new_stack_relates_nothing_through_an_unknown_value():
+def test_plan_of_a_new_stack_relates_what_an_unknown_value_refers_to():
     graph = parse_terraform_plan(CASES / "iam-wired.plan.json")
 
-    assert related(graph) == sorted(WIRED_EDGES)
-    assert ids(graph) == sorted(WIRED_NODES)
+    assert related(graph) == sorted(
+        [
+            *WIRED_EDGES,
+            ("identity:iam_role:app", "boundary:iam_policy:data", ATTACHED),
+            (
+                "identity:iam_role:app",
+                "boundary:iam_policy_inline:by_id",
+                INLINE_POLICY,
+            ),
+            # AmazonS3FullAccess is in the list as well, and not in the plan.
+            ("identity:iam_role:own", "boundary:iam_policy:data", ATTACHED),
+            ("workload:ecs_task:task", "identity:iam_role:app", EXECUTION),
+            ("workload:lambda:module_role", MODULE_ROLE, LAMBDA),
+        ]
+    )
+    assert ids(graph) == sorted([*WIRED_NODES, "boundary:iam_policy_inline:by_id"])
 
 
 def test_new_stack_is_refused_where_complete_coverage_is_required(tmp_path):
