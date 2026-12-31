@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.51.2 - 2026-12-31
+
 ### Fixed
 
 - The GitHub template compares a pull request by its merge into the base
