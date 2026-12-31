@@ -591,12 +591,18 @@ A Kubernetes workload is a `datastore` node when one of its containers runs
 one of these images: `cassandra`, `clickhouse-server`, `cockroach`, `couchdb`,
 `elasticsearch`, `etcd`, `influxdb`, `keydb`, `mariadb`, `memcached`, `minio`,
 `mongo`, `mongodb`, `mysql`, `neo4j`, `opensearch`, `percona`, `postgis`,
-`postgres`, `postgresql`, `redis`, `scylla`, `timescaledb`, or `valkey`. The
+`postgres`, `postgresql`, `redis`, `scylla`, `timescaledb`, or `valkey`. A
+message broker holds the messages of its clients and is one too: `activemq`,
+`activemq-artemis`, `activemq-classic`, `cp-kafka`, `cp-server`, `kafka`,
+`kafka-native`, `pulsar`, `pulsar-all`, `rabbitmq`, or `redpanda`. The
 image is the last path component of the reference without its tag or digest,
 so `registry.example.com/bitnami/postgresql:16` is a datastore and
 `postgres-exporter` is not. A Service whose selector matches the pod labels of
 such a workload in the same namespace is a datastore as well. The node ID
 keeps its `workload:` prefix, and the type is recorded in `boundaries.json`.
+Some images also run something other than the server, as `kafka` does for a
+Kafka Connect worker. Annotate such a workload with
+`boundarydiff/datastore: "false"`, as described below.
 
 The image decides for a Deployment, StatefulSet, DaemonSet, ReplicaSet,
 ReplicationController, and Pod. It does not decide for a Job or a CronJob:
@@ -3293,9 +3299,6 @@ Detection:
 - An OpenSearch Serverless collection is not related to the principals of its
   data access policies or to the VPC endpoints of its network policies
   ([#93](https://github.com/will-bates11/BoundaryDiff/issues/93)).
-- A message broker is a datastore in Terraform and not in Kubernetes, unless
-  it is annotated as one
-  ([#86](https://github.com/will-bates11/BoundaryDiff/issues/86)).
 - A relationship from an IAM policy to a bucket or a table says what the
   document allows. A `Deny`, a `Condition`, a permissions boundary, and a
   service control policy are not evaluated and remove no relationship, and

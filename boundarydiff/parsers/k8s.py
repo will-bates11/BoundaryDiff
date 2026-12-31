@@ -129,16 +129,24 @@ def _add_node(
 
 # Images that run a datastore. Compared with the last path component of an
 # image reference, so the registry and organization do not matter and an
-# exporter, client or proxy image does not match.
+# exporter, client or proxy image does not match. A message broker is one,
+# as it is in Terraform: it holds the messages of its clients.
 DATASTORE_IMAGES = frozenset(
     {
+        "activemq",
+        "activemq-artemis",
+        "activemq-classic",
         "cassandra",
         "clickhouse-server",
         "cockroach",
         "couchdb",
+        "cp-kafka",
+        "cp-server",
         "elasticsearch",
         "etcd",
         "influxdb",
+        "kafka",
+        "kafka-native",
         "keydb",
         "mariadb",
         "memcached",
@@ -152,7 +160,11 @@ DATASTORE_IMAGES = frozenset(
         "postgis",
         "postgres",
         "postgresql",
+        "pulsar",
+        "pulsar-all",
+        "rabbitmq",
         "redis",
+        "redpanda",
         "scylla",
         "timescaledb",
         "valkey",

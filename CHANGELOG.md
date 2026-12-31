@@ -7,6 +7,16 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- A Kubernetes workload that runs a message broker (Kafka, RabbitMQ, Redpanda,
+  Pulsar, or ActiveMQ) is a datastore, as the brokers of AWS are, and so is a
+  Service in front of it. A new path to one scores 3 higher. The first diff
+  across this upgrade reports each as modified, a low finding, and a path to
+  one that the change adds or modifies as a path to a datastore. Annotate a
+  workload that runs such an image without being a broker with
+  `boundarydiff/datastore: "false"`. See [Datastores](README.md#datastores).
+
 ## 0.49.0 - 2026-12-30
 
 ### Added
