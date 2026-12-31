@@ -104,10 +104,7 @@ def test_require_complete_refuses_unevaluated_access_resources(tmp_path):
         "aws_lambda_function_url",
         "aws_cloudfront_distribution",
         "aws_eks_cluster",
-        "aws_opensearchserverless_collection",
         # Grants.
-        "aws_opensearchserverless_access_policy",
-        "aws_opensearchserverless_security_policy",
         "aws_iam_user_policy",
         "aws_iam_policy_attachment",
         "aws_iam_group_policy_attachment",

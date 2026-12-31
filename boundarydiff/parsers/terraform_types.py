@@ -6,12 +6,14 @@ every repository incomplete, so a gap is recorded only for types that can
 grant access or expose an endpoint. The rest are counted.
 """
 
+from boundarydiff.parsers.collection_access import COLLECTION_TYPES
 from boundarydiff.parsers.domain_access import POLICY_TYPES
 from boundarydiff.parsers.iam_datastores import GRANTED_TYPES
 from boundarydiff.parsers.terraform_datastores import DATASTORE_TYPES
 
 SOURCE_TYPES = frozenset(
     {
+        *COLLECTION_TYPES,
         *DATASTORE_TYPES,
         *GRANTED_TYPES,
         *POLICY_TYPES,
@@ -50,8 +52,6 @@ AWS_ACCESS_TYPES = frozenset(
         "aws_eks_cluster",
         "aws_elb",
         "aws_lambda_function_url",
-        # Its network policy decides whether it is on the internet.
-        "aws_opensearchserverless_collection",
         # Grants on a resource.
         "aws_ecr_repository_policy",
         "aws_eks_access_entry",
@@ -59,8 +59,6 @@ AWS_ACCESS_TYPES = frozenset(
         "aws_kms_grant",
         "aws_kms_key_policy",
         "aws_lambda_permission",
-        "aws_opensearchserverless_access_policy",
-        "aws_opensearchserverless_security_policy",
         "aws_s3_account_public_access_block",
         "aws_s3_bucket_acl",
         "aws_s3_bucket_policy",

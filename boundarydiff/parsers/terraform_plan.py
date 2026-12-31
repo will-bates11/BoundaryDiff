@@ -20,6 +20,15 @@ from boundarydiff.parsers.cloud_identity import (
     ASSOCIATION_UNRESOLVED,
     associated_account,
 )
+from boundarydiff.parsers.collection_access import (
+    COLLECTION,
+    COLLECTION_TYPES,
+    ENCRYPTION,
+    SECURITY_POLICY,
+    Collection,
+    Policies,
+    Policy,
+)
 from boundarydiff.parsers.domain_access import (
     ANONYMOUS,
     HASH,
@@ -962,6 +971,7 @@ def parse_terraform_plan(
     # their own. A policy can come before its domain.
     domains: list[dict] = []
     domain_policies: list[dict] = []
+    collection_policies = Policies()
     resources = _resources(root, data.get("configuration"))
 
     def unknown_attribute(address: str, attribute: str) -> bool:
@@ -1328,6 +1338,45 @@ def parse_terraform_plan(
                 node_id, NodeType.ENDPOINT, label, {"declared_scheme": scheme}, evidence
             )
             lb_edges.append(load_balancer_edge(node_id, scheme, evidence, nodes))
+        elif resource_type in COLLECTION_TYPES:
+
+            def withheld(field: str) -> tuple[str, str] | None:
+                if not any(_field_marked(mask, field) for mask in masks):
+                    return None
+                return (
+                    "terraform.plan_value_unavailable",
+                    f"Planned field {field} is unknown or sensitive",
+                )
+
+            if resource_type == COLLECTION:
+                node_id = f"datastore:{resource_type}:{label}"
+                nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
+                stated = available("name", diagnostic=False)
+                collection_policies.collections.append(
+                    Collection(
+                        address,
+                        node_id,
+                        stated if isinstance(stated, str) and stated else None,
+                        evidence,
+                        withheld("name"),
+                    )
+                )
+                continue
+            network = resource_type == SECURITY_POLICY
+            if network and available("type", diagnostic=False) == ENCRYPTION:
+                continue
+            value = available("policy", diagnostic=False)
+            document = planned_document(value)
+            (
+                collection_policies.network if network else collection_policies.access
+            ).append(
+                Policy(
+                    address,
+                    document,
+                    value if document is None else document,
+                    withheld("policy"),
+                )
+            )
         elif resource_type in GRANTED_TYPES:
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
@@ -1607,6 +1656,10 @@ def parse_terraform_plan(
                 decision.by_login,
             )
         )
+
+    lb_edges.extend(collection_policies.relate(nodes))
+    for owner, code, message in collection_policies.gaps:
+        record_gap(owner, code, message)
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)
     edges.extend(iam.relate())

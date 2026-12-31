@@ -24,6 +24,16 @@ from boundarydiff.parsers.cloud_identity import (
     ASSOCIATION_UNRESOLVED,
     associated_account,
 )
+from boundarydiff.parsers.collection_access import (
+    COLLECTION,
+    COLLECTION_TYPES,
+    ENCRYPTION,
+    SECURITY_POLICY,
+    Collection,
+    Policies,
+    Policy,
+    written_out,
+)
 from boundarydiff.parsers.domain_access import (
     ANONYMOUS,
     HASH,
@@ -54,6 +64,7 @@ from boundarydiff.parsers.iam_policy import (
     managed_policy_privileges,
     managed_policy_statements,
     policy_metadata,
+    read_document,
     read_policy_document,
     unread_policies_hash,
 )
@@ -135,6 +146,9 @@ DATA_IDENTITY = re.compile(
     r"(?:\[[^\[\]]*\])?\.(?:arn|id|name)\s*\}"
 )
 AMBIGUOUS = object()
+COLLECTION_NAME = re.compile(
+    r"\$\{\s*" + COLLECTION + r"\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?\.name\s*\}"
+)
 
 
 def _resolve_ref(ref_value: Any, resource_map: Dict[str, str]) -> str:
@@ -613,6 +627,18 @@ def _parse_module(
     sg_rules: List[Dict[str, Any]] = []
     datastores: List[Dict[str, Any]] = []
     domain_policies: List[Dict[str, Any]] = []
+    collection_names: Dict[str, Any] = {}
+
+    def stated(reference: str) -> Any:
+        """What a reference stands for in the name of a collection."""
+        match = COLLECTION_NAME.fullmatch(reference)
+        return (
+            collection_names.get(match.group(1), reference)
+            if match
+            else follow(reference)
+        )
+
+    collection_policies = Policies(lambda text: written_out(text, stated))
     workload_role_refs: List[Dict[str, Any]] = []
     iam_role_policy_attachments: List[Dict[str, Any]] = []
     iam_inline_policies: List[Dict[str, Any]] = []
@@ -849,6 +875,48 @@ def _parse_module(
                                     "file": str(file_path),
                                     "resource_name": resource_name,
                                 }
+                            )
+
+                        elif resource_type in COLLECTION_TYPES:
+                            owner = {
+                                "file": str(file_path),
+                                "resource_name": resource_name,
+                            }
+                            if resource_type != COLLECTION:
+                                kept = resource_type == SECURITY_POLICY
+                                if kept and follow(resource.get("type")) == ENCRYPTION:
+                                    continue
+                                value = follow(resource.get("policy"))
+                                document = read_document(
+                                    value, policy_documents, _parse_hcl_object
+                                )
+                                (
+                                    collection_policies.network
+                                    if kept
+                                    else collection_policies.access
+                                ).append(
+                                    Policy(
+                                        owner,
+                                        document,
+                                        value if document is None else document,
+                                    )
+                                )
+                                continue
+                            node_id = (
+                                f"datastore:{resource_type}:{qualified(resource_name)}"
+                            )
+                            _add_node(
+                                nodes_by_id, node_id, NodeType.DATASTORE, resource_name
+                            )
+                            resource_map[f"{resource_type}.{resource_name}"] = node_id
+                            collection_names[resource_name] = resource.get("name")
+                            collection_policies.collections.append(
+                                Collection(
+                                    owner,
+                                    node_id,
+                                    resource.get("name"),
+                                    [Evidence(**owner)],
+                                )
                             )
 
                         elif resource_type in GRANTED_TYPES:
@@ -1261,6 +1329,12 @@ def _parse_module(
                 kind.setting.unresolved if kind.setting else UNRESOLVED_BASIS,
             )
         )
+
+    for collection in collection_policies.collections:
+        collection.name = written_out(collection.name, stated)
+    edges.extend(collection_policies.relate(nodes_by_id))
+    for owner, code, message in collection_policies.gaps:
+        record_gap(owner, code, message)
 
     # Process workload -> IAM role assumptions
     for binding in workload_role_refs:

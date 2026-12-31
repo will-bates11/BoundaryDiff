@@ -71,6 +71,10 @@ rules may change before 1.0.
   - `aws_opensearch_domain_policy` and `aws_elasticsearch_domain_policy`, and
     the `access_policies` argument of a domain: who the access policy of a
     domain outside a VPC lets in
+  - `aws_opensearchserverless_collection`, typed as a datastore, with
+    `aws_opensearchserverless_security_policy` and
+    `aws_opensearchserverless_access_policy`: whether a network policy puts
+    it on the internet
   - `aws_s3_bucket` and `aws_dynamodb_table`, typed as datastores, with the
     IAM policies whose statements allow reading or writing them (see
     [Buckets and tables](#buckets-and-tables))
@@ -789,6 +793,41 @@ is behind it is not recorded.
   - A domain inside a VPC is reached through its security groups, and its
     access policy changes no relationship.
 
+An OpenSearch Serverless collection, `aws_opensearchserverless_collection`, is
+a datastore without a security group. The network policies that name it
+(`aws_opensearchserverless_security_policy` of the type `network`) say whether
+it is on the internet:
+
+- With `AllowFromPublic = true` in one of them the collection has a
+  relationship from `endpoint:public` with public exposure and
+  `"admits": "principals"`, because a data access policy names the IAM
+  principals and the SAML identities that it lets in and there is no access
+  without one. A new one is a high finding (7), and `restricted_access` of
+  `no_new_public_ingress` covers it. Where one policy makes a collection
+  public and another does not, AWS makes it public. The dashboard of a
+  collection counts like its endpoint.
+- With `AllowFromPublic = false` in every one, VPC endpoints and services
+  alone reach it, and it has no such relationship.
+- A policy names a collection by its name or by the start of one with a `*` at
+  the end, as in `collection/logs-*`. A reference to the `name` of a declared
+  collection and a local are followed, and any other interpolation is compared
+  as it is written: `collection/${var.env}-logs` names the collection whose
+  `name` is `"${var.env}-logs"`.
+- A policy that is not written out, one that may name the collection, an
+  `AllowFromPublic` that is not a literal, and a collection that no network
+  policy names give unknown exposure with a
+  `terraform.datastore_public_access_unresolved` gap, unless another policy
+  makes it public. With a plan, a policy that is unknown until apply does too,
+  with a `terraform.plan_value_unavailable` gap. That is the case for one that
+  refers to the ID of a VPC endpoint which the same plan creates.
+- The node records `network_policy_sha256` and `access_policy_sha256`, so an
+  edit of a policy that names the collection is a low finding for it. Which
+  principals read or write the data, and which VPC endpoints reach it, is not
+  evaluated ([#93](https://github.com/will-bates11/BoundaryDiff/issues/93)).
+- A policy that names no collection of its directory, or of the plan, is a
+  `terraform.collection_policy_unresolved` gap, and so is a data access policy
+  that is not written out. An encryption policy lets nobody in and is no gap.
+
 An S3 bucket and a DynamoDB table are datastores that no security group is
 around. IAM alone reaches them, and
 [Buckets and tables](#buckets-and-tables) describes how a policy is related
@@ -801,12 +840,6 @@ These AWS types are not datastore nodes:
   `aws_elasticache_global_replication_group` are containers. They have no
   security group and no public setting, and the clusters in them are typed
   themselves. They are counted as resources that are not modeled.
-- `aws_opensearchserverless_collection` is reached through a network policy
-  and a data access policy, not through a security group. The collection,
-  `aws_opensearchserverless_security_policy`, and
-  `aws_opensearchserverless_access_policy` are
-  `terraform.resource_type_unmodeled` coverage gaps
-  ([#84](https://github.com/will-bates11/BoundaryDiff/issues/84)).
 - File systems (EFS and FSx) and FinSpace kdb clusters are counted as
   resources that are not modeled
   ([#87](https://github.com/will-bates11/BoundaryDiff/issues/87)).
@@ -3150,14 +3183,15 @@ Detection:
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
-  OpenSearch Serverless is a coverage gap
-  ([#84](https://github.com/will-bates11/BoundaryDiff/issues/84)). File
-  systems ([#87](https://github.com/will-bates11/BoundaryDiff/issues/87)) and
-  the datastores that IAM alone reaches, other than buckets and tables
+  File systems ([#87](https://github.com/will-bates11/BoundaryDiff/issues/87))
+  and the datastores that IAM alone reaches, other than buckets and tables
   ([#88](https://github.com/will-bates11/BoundaryDiff/issues/88)), are counted
   as not modeled.
 - A database proxy or a VPC endpoint is typed as a datastore without a
   relationship to the datastore behind it.
+- An OpenSearch Serverless collection is not related to the principals of its
+  data access policies or to the VPC endpoints of its network policies
+  ([#93](https://github.com/will-bates11/BoundaryDiff/issues/93)).
 - A message broker is a datastore in Terraform and not in Kubernetes, unless
   it is annotated as one
   ([#86](https://github.com/will-bates11/BoundaryDiff/issues/86)).

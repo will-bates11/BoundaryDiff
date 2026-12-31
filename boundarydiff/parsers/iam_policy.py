@@ -196,6 +196,16 @@ def read_policy_document(
     Returns None when the document is not written out in the scanned source,
     for example a variable, a module output, or a templated file.
     """
+    document = read_document(value, data_documents, parse_object)
+    return document if isinstance(document, dict) else None
+
+
+def read_document(
+    value: Any,
+    data_documents: dict[str, dict | None],
+    parse_object: Callable[[str], Any],
+) -> Any:
+    """What a Terraform argument that holds JSON declares, of any shape."""
     if not isinstance(value, str):
         return None
     # A file checked out with CRLF line endings keeps them inside a heredoc.
@@ -205,13 +215,11 @@ def read_policy_document(
     if reference := DATA_REFERENCE.fullmatch(text):
         return data_documents.get(reference.group(1))
     if encoded := JSONENCODE.fullmatch(text):
-        document = parse_object(encoded.group(1))
-    else:
-        try:
-            document = json.loads(text)
-        except (json.JSONDecodeError, RecursionError):
-            return None
-    return document if isinstance(document, dict) else None
+        return parse_object(encoded.group(1))
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return None
 
 
 def policy_privileges(document: dict) -> tuple[list[str], bool]:

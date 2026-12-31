@@ -9,12 +9,16 @@ and such changes are called out below.
 
 ### Added
 
+- `aws_opensearchserverless_collection` is a datastore, and its network
+  policies decide whether it is on the internet, in a source scan and with
+  `--terraform-plan`. It and its policies were coverage gaps. The new gap
+  `terraform.collection_policy_unresolved` stands for a policy that names no
+  declared collection. See [Datastores](README.md#datastores).
 - The common AWS managed policies, such as `AmazonS3FullAccess`,
   `ReadOnlyAccess`, and `AdministratorAccess`, are related to the buckets and
   tables that they reach. Attaching one scores as high as attaching a policy
   of the scan with the same statements. See
   [Buckets and tables](README.md#buckets-and-tables).
-
 - A grant that names an S3 bucket which another directory of the scan declares
   is related to that bucket. It gave a second node by name. See
   [Buckets and tables](README.md#buckets-and-tables).
