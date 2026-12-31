@@ -40,7 +40,7 @@ UNKNOWN = [(BUCKET, "unknown", None, UNKNOWN_REASON)]
 
 LEDGER = 'resource "aws_s3_bucket" "ledger" {\n  bucket = "ledger"\n}\n'
 ACCOUNT = "arn:aws:iam::123456789012:root"
-VPCE = 'Condition = { StringEquals = { "aws:SourceVpce" = "vpce-1" } }'
+TAG = 'Condition = { StringEquals = { "aws:PrincipalTag/team" = "x" } }'
 SOURCE_IP = 'Condition = { IpAddress = { "aws:SourceIp" = "203.0.113.0/24" } }'
 
 
@@ -192,7 +192,7 @@ def test_statement_with_not_principal_lets_everyone_else_in(tmp_path):
 
 
 def test_condition_that_is_not_evaluated_is_unknown_exposure(tmp_path):
-    graph = source(tmp_path, LEDGER + policy(allow(more=VPCE)))
+    graph = source(tmp_path, LEDGER + policy(allow(more=TAG)))
 
     assert reached(graph) == UNKNOWN
     (edge,) = graph.edges
@@ -343,7 +343,7 @@ def test_restricted_policy_still_lets_listed_addresses_in(tmp_path):
 def test_restricted_policy_with_a_condition_is_not_public(tmp_path):
     graph = source(
         tmp_path,
-        LEDGER + policy(allow(more=VPCE)) + block(restrict_public_buckets="true"),
+        LEDGER + policy(allow(more=TAG)) + block(restrict_public_buckets="true"),
     )
 
     assert reached(graph) == []
@@ -680,7 +680,7 @@ def test_principal_of_a_table_policy(tmp_path, arn):
     assert gaps(graph) == []
 
 
-@pytest.mark.parametrize("more, count", [("", 0), (VPCE, 0), (SOURCE_IP, 1)])
+@pytest.mark.parametrize("more, count", [("", 0), (TAG, 0), (SOURCE_IP, 1)])
 def test_table_policy_is_never_public(tmp_path, more, count):
     # AWS refuses a policy that is, when it is written and when it changes.
     graph = source(tmp_path, table_policy('"*"', more=more))

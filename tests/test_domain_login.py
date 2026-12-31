@@ -42,7 +42,7 @@ NOT_KNOWN = (
 
 ROLE = {"AWS": "arn:aws:iam::123456789012:role/app"}
 OFFICE = {"IpAddress": {"aws:SourceIp": ["203.0.113.0/24"]}}
-ORGANIZATION = {"StringEquals": {"aws:PrincipalOrgID": "o-1"}}
+TAG = {"StringEquals": {"aws:PrincipalTag/team": "x"}}
 
 
 def document(principal="*", condition=None):
@@ -150,7 +150,7 @@ def test_anonymous_requests_that_are_turned_off_leave_the_login(tmp_path):
         # A login is asked for on top of the source address.
         (document(condition=OFFICE), LOGIN),
         # What the policy leaves open cannot admit more than the login does.
-        (document(condition=ORGANIZATION), LOGIN),
+        (document(condition=TAG), LOGIN),
         ("not json", LOGIN),
         # The policy itself admits signed requests alone.
         (document(ROLE), PRINCIPALS),
@@ -204,9 +204,7 @@ def test_login_that_cannot_be_read_does_not_matter_to_a_closed_policy(
 
 
 def test_policy_that_is_undecided_keeps_its_own_gap(tmp_path):
-    graph = source(
-        tmp_path, domain(options("var.login"), document(condition=ORGANIZATION))
-    )
+    graph = source(tmp_path, domain(options("var.login"), document(condition=TAG)))
 
     assert reached(graph) == UNKNOWN
     assert basis(graph) == POLICY_UNRESOLVED

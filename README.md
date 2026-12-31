@@ -797,7 +797,9 @@ and one file system can have a mount target in each zone.
     variable, a module output, `file()`) or has no `Statement`, a statement
     without a principal or an action, a principal that is a variable, a
     local, or a module output, and any `Condition` on a statement for every
-    principal other than the one above give unknown exposure with a
+    principal other than the one above and those on fixed values of the keys
+    under [Bucket policies and ACLs](#bucket-policies-and-acls), which let
+    in `principals`, give unknown exposure with a
     `terraform.datastore_public_access_unresolved` gap, unless another
     statement admits anyone. With a plan, a policy that is unknown until
     apply is unknown exposure with a `terraform.plan_value_unavailable` gap.
@@ -1001,10 +1003,10 @@ is not read for this.
   connection and count as both, because the database decides what the role
   that connects may do. `s3express:CreateSession` counts as both too: the
   session reads and writes the objects of a directory bucket, unless a
-  `Condition` on `s3express:SessionMode` limits it, which is not evaluated. Every other action
-  writes, which includes deleting, tagging, and changing the configuration
-  or the policy of the datastore, so an action that the list does not know
-  is not shown as less than it is. A wildcard counts for everything it can
+  `Condition` on `s3express:SessionMode` limits it, which is not evaluated.
+  Every other action writes, which includes deleting, tagging, and changing
+  the configuration or the policy of the datastore, so an action that the
+  list does not know is not shown as less than it is. A wildcard counts for everything it can
   match: `s3:Get*` reads, `s3:Put*` writes, and `s3:*`, `*`, and `s3:*Object`
   do both. Only actions of its own service relate a policy to a datastore. A
   `NotAction` allows both, unless it lists the
@@ -1176,10 +1178,30 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   and `no_new_public_ingress` blocks it.
 - **Source addresses.** With a `Condition` on `aws:SourceIp` alone the
   relationship has `"admits": "addresses"`, a high finding (7) that
-  `restricted_access` covers. Any other `Condition` on such a statement is
-  not evaluated: the exposure is unknown, with a
-  `terraform.datastore_public_access_unresolved` gap
-  ([#94](https://github.com/will-bates11/BoundaryDiff/issues/94)).
+  `restricted_access` covers.
+- **Conditions on who is let in.** AWS does not call a policy public that asks
+  every request for a fixed value of certain keys. A statement for every
+  principal with such a `Condition` gives no public exposure, and what the
+  value names is related to the bucket like a principal, a high finding (6)
+  when it is new:
+
+  | Key | Related |
+  | --- | --- |
+  | `aws:PrincipalOrgID` | `identity:aws_organization:<id>` |
+  | `aws:PrincipalArn` | The principal, as below |
+  | `aws:PrincipalAccount`, `aws:SourceAccount`, `aws:SourceOwner`, `s3:DataAccessPointAccount` | `identity:aws_account:<id>` |
+  | `s3:DataAccessPointArn` | The account of the access point. Its name can hold a wildcard. |
+  | `aws:SourceVpc` | `identity:aws_vpc:<id>` |
+  | `aws:SourceVpce` | `identity:aws_vpc_endpoint:<id>` |
+  | `aws:SourceArn` | `identity:aws_resource:<arn>` |
+
+  The operator is `StringEquals`, `StringEqualsIgnoreCase`, `StringLike`,
+  `ArnEquals`, or `ArnLike`, and each value is written out, without a
+  wildcard, a reference, or a policy variable. One such key is enough: the
+  other tests of the `Condition` can only let in fewer, and are not evaluated.
+  With any other `Condition`, such as one on `aws:PrincipalTag` or with
+  `StringEqualsIfExists`, the exposure is unknown, with a
+  `terraform.datastore_public_access_unresolved` gap.
 - **Public access blocks.** `restrict_public_buckets = true`, on the bucket
   or on the account, takes a public policy out of effect, and
   `ignore_public_acls = true` a public ACL. The bucket then has no such
@@ -3368,10 +3390,11 @@ Detection:
   service control policy are not evaluated and remove no relationship, and
   whether an action reads or writes is decided by its name. See
   [Buckets and tables](#buckets-and-tables).
-- A condition of a bucket policy other than source addresses is not
-  evaluated. Where the statement names everyone, the exposure is unknown
-  ([#94](https://github.com/will-bates11/BoundaryDiff/issues/94)). A bucket
-  without a public access block in the scan is taken to have none. See
+- A condition of a bucket policy is evaluated for source addresses and for
+  the keys that [Bucket policies and ACLs](#bucket-policies-and-acls) lists,
+  with values that are written out. With any other, a statement that names
+  everyone gives unknown exposure. A bucket without a public access block in
+  the scan is taken to have none. See
   [Bucket policies and ACLs](#bucket-policies-and-acls).
 - An AWS managed policy is related to buckets and tables by its name, for the
   policies that [Buckets and tables](#buckets-and-tables) lists. Any other is

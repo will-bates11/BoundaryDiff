@@ -3,8 +3,9 @@
 A domain outside a VPC has its endpoint on the internet, and its access
 policy decides who is let in. A statement that allows every principal lets
 in requests that nobody signed. With a condition on the source address it
-lets them in from those addresses. Any other statement names principals,
-whose requests are signed, and a domain without a policy lets in only what
+lets them in from those addresses. With one on a fixed organization, account,
+VPC or the like it lets in only what that is. Any other statement names
+principals, whose requests are signed, and a domain without a policy lets in only what
 an identity policy of its account allows.
 
 Fine-grained access control asks for a login on top of the policy, so a
@@ -18,6 +19,7 @@ reported and never more than the statements that were read.
 import hashlib
 import ipaddress
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, List, Tuple
 
@@ -62,6 +64,32 @@ LOGIN_NOT_KNOWN = (
 # From the fewest that are let in to the most.
 ORDER = (Admits.PRINCIPALS, Admits.ADDRESSES, Admits.ANYONE)
 SERVICE = "es"
+# The operators that ask a key for one of the values. With each the test fails
+# where a request does not have the key. That is not so for one that ends in
+# IfExists or for one that says what the value must not be.
+EQUALS = frozenset(
+    {"ArnEquals", "ArnLike", "StringEquals", "StringEqualsIgnoreCase", "StringLike"}
+)
+ACCOUNT_ID = re.compile(r"[0-9]{12}")
+FIXED = re.compile(r"[^*?${}&]+")
+# The access points of one account. The account has to be fixed and the name of
+# the point does not, since the owner of the bucket trusts the account.
+ACCESS_POINT = re.compile(r"arn:[\w-]+:s3:[\w-]+:([0-9]{12}):accesspoint/.+")
+# The keys with which AWS does not call a policy for everyone public, as long
+# as the values are fixed -> what a value has to be. The account of a request
+# that nobody signed is the word anonymous.
+LIMITING_KEYS = {
+    "aws:principalaccount": ACCOUNT_ID,
+    "aws:principalarn": FIXED,
+    "aws:principalorgid": FIXED,
+    "aws:sourceaccount": ACCOUNT_ID,
+    "aws:sourcearn": FIXED,
+    "aws:sourceowner": ACCOUNT_ID,
+    "aws:sourcevpc": FIXED,
+    "aws:sourcevpce": FIXED,
+    "s3:dataaccesspointaccount": ACCOUNT_ID,
+    "s3:dataaccesspointarn": ACCESS_POINT,
+}
 # What a reference can start with whose value Terraform decides and that can
 # therefore be a star. A resource or a data source gives an ARN or an ID.
 OPEN_VALUES = frozenset(
@@ -142,6 +170,48 @@ def _addresses(condition: Any) -> list | None:
     return blocks or None
 
 
+def _tests(condition: Any) -> list[tuple[Any, Any, list]]:
+    """The operator, the key and the values of each test of a Condition.
+
+    The element as JSON holds it, or the condition blocks of an
+    aws_iam_policy_document data source.
+    """
+    if isinstance(condition, dict):
+        return [
+            (operator, key, values_of(values))
+            for operator, tests in condition.items()
+            if isinstance(tests, dict)
+            for key, values in tests.items()
+        ]
+    found: dict[tuple[str, str], list] = {}
+    for block in values_of(condition):
+        if not isinstance(block, dict):
+            continue
+        # The provider writes blocks with one test and key as one test.
+        named = str(block.get("test")), str(block.get("variable")).lower()
+        found.setdefault(named, []).extend(values_of(block.get("values")))
+    return [(operator, key, values) for (operator, key), values in found.items()]
+
+
+def limits(condition: Any) -> list[tuple[str, str]]:
+    """The fixed values that a Condition asks for, each with its key in lower
+    case.
+
+    Every test of a Condition has to hold, so one that names fixed values
+    keeps out all others, whatever the rest of it says.
+    """
+    found = []
+    for operator, key, values in _tests(condition):
+        if operator not in EQUALS or not isinstance(key, str):
+            continue
+        shape = LIMITING_KEYS.get(key.lower())
+        if shape and all(
+            isinstance(value, str) and shape.fullmatch(value) for value in values
+        ):
+            found.extend((key.lower(), value) for value in values)
+    return found
+
+
 def _allows_requests(statement: dict, expected: str) -> bool:
     """Whether a statement allows an action of the service, or may."""
     if "NotAction" in statement:
@@ -178,6 +248,8 @@ def _statement(statement: dict) -> tuple[Admits | None, str, list]:
         return Admits.ANYONE, "", []
     blocks = _addresses(condition)
     if blocks is None:
+        if limits(condition):
+            return Admits.PRINCIPALS, "", []
         return None, CONDITION, []
     return Admits.ADDRESSES, "", blocks
 

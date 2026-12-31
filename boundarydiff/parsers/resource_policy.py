@@ -16,11 +16,13 @@ AWS refuses every public policy on a table and on the other datastores here,
 so none of those is ever public.
 
 What a Deny or a Condition takes away from a principal that a statement names
-is not evaluated, as for the statements of an IAM policy.
+is not evaluated, as for the statements of an IAM policy. Where a statement
+names everyone, a Condition on a fixed organization, account, VPC or the like
+says who is let in, and that is related in place of the internet.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,11 +36,13 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.parsers.domain_access import (
+    ACCESS_POINT,
     CONDITION,
     PRINCIPAL,
     UNDECIDED,
     admitted,
     is_star,
+    limits,
     policies_hash,
     values_of,
 )
@@ -135,6 +139,15 @@ MAY_NOT_APPLY = (
     "exists, is not known"
 )
 
+# The key of a Condition -> what a node calls the value. Any other key that is
+# read holds or names an account.
+LIMITED_TO = {
+    "aws:principalorgid": "aws_organization",
+    "aws:sourcearn": "aws_resource",
+    "aws:sourcevpc": "aws_vpc",
+    "aws:sourcevpce": "aws_vpc_endpoint",
+}
+
 PARTITION = r"arn:(?:[\w-]+|\$\{[^{}]*\}):iam::"
 ACCOUNT = re.compile(rf"(?:{PARTITION})?([0-9]{{12}})(?::root)?")
 CALLER = (
@@ -186,6 +199,21 @@ def outside_principal(value: Any) -> Resolved:
     else:
         node_id, name = f"identity:aws_principal:{value}", value
     return node_id, Node(node_id, NodeType.IDENTITY, name, {}), ""
+
+
+def limited_to(key: str, value: str, principal: Callable[[Any], Resolved]) -> Resolved:
+    """What a value of a Condition lets in, for a key of LIMITING_KEYS.
+
+    principal gives the node of a principal that is named by its ARN.
+    """
+    if key == "aws:principalarn":
+        return principal(value)
+    point = ACCESS_POINT.fullmatch(value)
+    if key == "s3:dataaccesspointarn" and point:
+        # Who may use an access point is up to the account that has it.
+        value = point.group(1)
+    node_id = f"identity:{LIMITED_TO.get(key, 'aws_account')}:{value}"
+    return node_id, Node(node_id, NodeType.IDENTITY, value, {}), ""
 
 
 def with_principals(document: Any, follow: Callable[[Any], Any]) -> Any:
@@ -407,6 +435,24 @@ class ResourceAccess:
             )
         ]
 
+    @staticmethod
+    def _let_in(
+        statement: dict, principal: Callable[[Any], Resolved]
+    ) -> Iterator[Resolved]:
+        """Who an Allow statement lets in, apart from the internet, which
+        _exposure relates."""
+        named = statement.get("Principal")
+        values = values_of(named.get("AWS") if isinstance(named, dict) else named)
+        everyone = "NotPrincipal" in statement
+        for value in values:
+            if is_star(value):
+                everyone = True
+            else:
+                yield principal(value)
+        if everyone:
+            for key, value in limits(statement.get("Condition")):
+                yield limited_to(key, value, principal)
+
     def _principals(
         self, node_id: str, resource: _Resource, nodes: dict[str, Node]
     ) -> list[Edge]:
@@ -419,16 +465,9 @@ class ResourceAccess:
                 if not isinstance(statement, dict) or statement.get("Effect") == "Deny":
                     continue
                 kinds = access_kinds(statement, service)
-                named = statement.get("Principal")
                 if not kinds:
                     continue
-                for value in values_of(
-                    named.get("AWS") if isinstance(named, dict) else named
-                ):
-                    if is_star(value):
-                        # The internet, which _exposure relates.
-                        continue
-                    who, node, problem = policy.principal(value)
+                for who, node, problem in self._let_in(statement, policy.principal):
                     if problem:
                         self.gaps.append(
                             (policy.owner, UNRESOLVED, f"{SUBJECT} {problem}")

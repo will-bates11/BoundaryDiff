@@ -380,7 +380,7 @@ def test_widest_statement_decides(tmp_path):
         (
             policy(
                 statement(
-                    condition='{ StringEquals = { "aws:PrincipalOrgID" = "o-1" } }'
+                    condition='{ StringEquals = { "aws:PrincipalTag/team" = "x" } }'
                 )
             ),
             CONDITION,
@@ -1285,7 +1285,7 @@ def test_plan_decides_by_the_planned_policy(tmp_path, kind, policies, admits, re
         pytest.param('{"Statement": ' + "[" * 200_000, NOT_WRITTEN, id="too deep"),
         (document(allow({"AWS": [123456789012]})), PRINCIPAL_NOT_WRITTEN),
         (
-            document(allow(condition={"StringEquals": {"aws:PrincipalOrgID": "o-1"}})),
+            document(allow(condition={"StringEquals": {"aws:PrincipalTag/x": "o-1"}})),
             CONDITION,
         ),
         (document("Allow"), UNREADABLE),

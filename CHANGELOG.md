@@ -9,6 +9,14 @@ and such changes are called out below.
 
 ### Added
 
+- A bucket policy that lets every principal in under a `Condition` on a fixed
+  organization, account, principal, VPC, VPC endpoint, resource, or access
+  point gives no public exposure, and what the value names is related to the
+  bucket. The exposure was unknown, with a
+  `terraform.datastore_public_access_unresolved` coverage gap. The same
+  `Condition` in the access policy of an OpenSearch domain outside a VPC
+  counts as `"admits": "principals"`. See
+  [Bucket policies and ACLs](README.md#bucket-policies-and-acls).
 - `aws_s3_directory_bucket` is a datastore, and the IAM policies that allow
   reading or writing one are related to it, in a source scan and with
   `--terraform-plan`. It was counted. An `aws_s3_bucket_policy` on one is
