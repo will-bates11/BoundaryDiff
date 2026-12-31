@@ -189,7 +189,9 @@ UNRESOLVED_BASIS = "Terraform publicly_accessible unresolved"
 OUTSIDE_VPC_BASIS = "Terraform domain without vpc_options"
 BLOCK_UNRESOLVED_BASIS = "Terraform vpc_options unresolved"
 POLICY_UNRESOLVED_BASIS = "Terraform domain access policy unresolved"
+LOGIN_UNRESOLVED_BASIS = "Terraform domain advanced_security_options unresolved"
 PUBLIC_REASON = "Datastore is publicly accessible"
+LOGIN_REASON = "Datastore endpoint is public and admits authenticated users alone"
 # The reason of a relationship is part of what identifies it, so a policy
 # that starts to let everyone in gives a new relationship.
 ADMITS_REASONS = {
@@ -240,7 +242,7 @@ def is_generated(holder: Dict[str, Any], block: str) -> bool:
     )
 
 
-def _setting_values(holder: Dict[str, Any], path: tuple[str, ...]) -> List[Any]:
+def setting_values(holder: Dict[str, Any], path: tuple[str, ...]) -> List[Any]:
     """Every value written at a path of nested blocks.
 
     None stands for a value that cannot be read, and an argument that is not
@@ -254,7 +256,7 @@ def _setting_values(holder: Dict[str, Any], path: tuple[str, ...]) -> List[Any]:
     values: List[Any] = [None] if is_generated(holder, name) else []
     for block in written:
         if isinstance(block, dict):
-            values.extend(_setting_values(block, tuple(inner)))
+            values.extend(setting_values(block, tuple(inner)))
         else:
             values.append(None)
     return values
@@ -264,7 +266,7 @@ def declared_setting(
     setting: PublicSetting, resource: Dict[str, Any]
 ) -> tuple[ExposureState | None, str]:
     """Read a public setting from source: the state, and its basis or message."""
-    values = _setting_values(resource, setting.path)
+    values = setting_values(resource, setting.path)
     if any(setting.is_public(value) for value in values):
         return ExposureState.PUBLIC, setting.basis
     if all(setting.is_private(value) for value in values):
@@ -344,26 +346,25 @@ def public_access_edge(
     nodes_by_id: Dict[str, Node],
     unresolved: str = UNRESOLVED_BASIS,
     admits: Admits | None = None,
+    by_login: bool = False,
 ) -> Edge:
     """Relate the internet to a datastore whose public access is on or unknown.
 
     admits is who the access policy of a public datastore lets in, where it
-    has one that was evaluated.
+    has one that was evaluated. by_login says that a login of the datastore
+    keeps out everyone else, and not the policy.
     """
     nodes_by_id.setdefault(
         "endpoint:public", Node("endpoint:public", NodeType.ENDPOINT, "public", {})
     )
     public = state == ExposureState.PUBLIC
+    admitted = LOGIN_REASON if by_login else ADMITS_REASONS.get(admits, PUBLIC_REASON)
     return Edge(
         from_node="endpoint:public",
         to_node=node_id,
         type=EdgeType.CROSSES_BOUNDARY,
         evidence=evidence,
-        reason=(
-            ADMITS_REASONS.get(admits, PUBLIC_REASON)
-            if public
-            else "Datastore public access is unresolved"
-        ),
+        reason=admitted if public else "Datastore public access is unresolved",
         exposure=Exposure(state, basis if public else unresolved),
         admits=admits if public else None,
     )

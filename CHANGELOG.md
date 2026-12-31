@@ -7,6 +7,16 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Changed
+
+- An OpenSearch or Elasticsearch domain outside a VPC with fine-grained access
+  control (`advanced_security_options`) and without anonymous authentication
+  admits `principals`, whatever its access policy says. An open policy made it
+  `anyone`, a critical finding that `restricted_access` did not pass. The
+  first diff across this upgrade reports the relationship as new. A setting
+  that cannot be read is unknown exposure with a coverage gap where the policy
+  is open. See [Datastores](README.md#datastores).
+
 ## 0.48.0 - 2026-12-30
 
 ### Added

@@ -7,18 +7,26 @@ lets them in from those addresses. Any other statement names principals,
 whose requests are signed, and a domain without a policy lets in only what
 an identity policy of its account allows.
 
-What a Deny takes away is not evaluated, and neither is fine-grained access
-control, so a domain can admit fewer than is reported and never more than
-the statements that were read.
+Fine-grained access control asks for a login on top of the policy, so a
+domain that has it lets in nobody else, whatever the policy says. The login
+of a user in the domain counts as a principal.
+
+What a Deny takes away is not evaluated, so a domain can admit fewer than is
+reported and never more than the statements that were read.
 """
 
 import hashlib
 import ipaddress
 import json
+from dataclasses import dataclass, field
 from typing import Any, List, Tuple
 
 from boundarydiff.model.boundary import Admits
 from boundarydiff.parsers.iam_datastores import BRACED, REFERENCE
+from boundarydiff.parsers.terraform_datastores import (
+    LOGIN_UNRESOLVED_BASIS,
+    POLICY_UNRESOLVED_BASIS,
+)
 
 # The resource that holds the policy of a domain apart from it -> the type
 # of the domain.
@@ -31,6 +39,11 @@ NAME_ARGUMENT = "domain_name"
 # The node of a domain records this, so that a change to its policy that
 # admits the same kind of requester is still a change.
 HASH = "access_policy_sha256"
+# The block of fine-grained access control and its two arguments. The second
+# lets requests in without a login while a domain is moved to it.
+LOGIN_BLOCK = "advanced_security_options"
+LOGIN = (LOGIN_BLOCK, "enabled")
+ANONYMOUS = (LOGIN_BLOCK, "anonymous_auth_enabled")
 
 UNDECIDED = "terraform.datastore_public_access_unresolved"
 UNMATCHED = "terraform.domain_policy_unresolved"
@@ -39,6 +52,10 @@ PRINCIPAL = "Domain access policy has a principal that is not written out"
 CONDITION = "Domain access policy has a Condition that is not evaluated"
 UNREADABLE = "Domain access policy has a statement that cannot be read"
 NO_STATEMENT = "Domain access policy has no Statement"
+LOGIN_NOT_KNOWN = (
+    f"Domain {LOGIN_BLOCK} cannot be read, so whether the domain demands a "
+    "login is not known"
+)
 
 # From the fewest that are let in to the most.
 ORDER = (Admits.PRINCIPALS, Admits.ADDRESSES, Admits.ANYONE)
@@ -203,23 +220,64 @@ def admitted(document: Any) -> tuple[Admits | None, str]:
     return widest, ""
 
 
-def decide(results: List[Result]) -> tuple[Admits | None, list[tuple[Any, str, str]]]:
+def demands_login(enabled: list, anonymous: list) -> bool | None:
+    """Whether a domain asks every request for a login, or None if unknown.
+
+    Each list holds what is written for one argument: nothing where it is
+    not set, which means off, and anything but a boolean where the value is
+    not known.
+    """
+    if all(value is False for value in enabled) or True in anonymous:
+        return False
+    if all(value is True for value in enabled) and all(
+        value is False for value in anonymous
+    ):
+        return True
+    return None
+
+
+@dataclass(frozen=True)
+class Decision:
+    """Who a domain lets in, or None with the gaps to record, each as where,
+    code and message."""
+
+    admits: Admits | None
+    gaps: list[tuple[Any, str, str]] = field(default_factory=list)
+    # Whether the login of the domain keeps out what its policy lets in.
+    by_login: bool = False
+    # The basis of the exposure where it is not known.
+    unresolved: str = POLICY_UNRESOLVED_BASIS
+
+
+def decide(
+    results: List[Result], login: bool | None, unread: tuple[Any, str, str]
+) -> Decision:
     """Who a domain lets in, from every policy document that applies to it.
 
-    Returns None with the gaps to record, each as where, code and message,
-    when a document is undecided and none lets everyone in.
+    login is what demands_login found, and unread is the gap to record where
+    that is None and the policy lets everyone in.
     """
+    found = _by_policy(results)
+    if login and found.admits != Admits.PRINCIPALS:
+        # No policy, readable or not, lets a request past the login.
+        return Decision(Admits.PRINCIPALS, by_login=True)
+    if login is None and found.admits == Admits.ANYONE:
+        return Decision(None, [unread], unresolved=LOGIN_UNRESOLVED_BASIS)
+    return found
+
+
+def _by_policy(results: List[Result]) -> Decision:
     states = [state for _, state, _, _ in results]
     if Admits.ANYONE in states:
-        return Admits.ANYONE, []
+        return Decision(Admits.ANYONE)
     undecided = [
         (owner, code, message)
         for owner, state, code, message in results
         if state is None
     ]
     if undecided:
-        return None, undecided
-    return max(states, key=ORDER.index, default=Admits.PRINCIPALS), []
+        return Decision(None, undecided)
+    return Decision(max(states, key=ORDER.index, default=Admits.PRINCIPALS))
 
 
 def planned_document(value: Any) -> Any:

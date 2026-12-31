@@ -762,15 +762,25 @@ is behind it is not recorded.
     `terraform.datastore_public_access_unresolved` gap, unless another
     statement admits anyone. With a plan, a policy that is unknown until
     apply is unknown exposure with a `terraform.plan_value_unavailable` gap.
+    None of this matters to a domain that demands a login.
     A policy resource that names the ARN of a domain which the same plan
     creates is one of these, and a source scan reads it.
     A new domain whose configuration writes no `access_policies` has none.
+  - **A login of the domain.** A domain with fine-grained access control
+    (`advanced_security_options` with `enabled = true`) asks for a user name
+    and a password or for a signed request, whatever its policy says. It
+    counts as `principals`, and where the policy alone would let in more or
+    cannot be read, the reason is
+    `Datastore endpoint is public and admits authenticated users alone`.
+    With `anonymous_auth_enabled = true` requests get past the login, and
+    the policy decides as it does without one. A setting that is not a
+    literal, a generated block, or a planned value that is not known gives
+    unknown exposure with a gap where the policy lets everyone in, and
+    changes nothing elsewhere. Which user can read what is not evaluated.
   - **What is not evaluated.** What a `Deny` statement takes away, the
-    `Resource` of a statement, conditions on a statement that names
-    principals, and fine-grained access control
-    ([#82](https://github.com/will-bates11/BoundaryDiff/issues/82)). A
-    domain can therefore admit fewer than is reported, and not more than
-    its statements say.
+    `Resource` of a statement, and conditions on a statement that names
+    principals. A domain can therefore admit fewer than is reported, and not
+    more than its statements say.
   - **The policy rule.** `no_new_public_ingress` blocks a new domain in
     every state. Set `restricted_access: allow` on the rule to pass a public
     relationship that admits `addresses` or `principals`, or
@@ -3142,10 +3152,8 @@ Detection:
   ([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
 - The access policy of an OpenSearch or Elasticsearch domain outside a VPC
   is read for whom it lets in, and not further: a `Deny`, a condition other
-  than source addresses, and fine-grained access control are not evaluated
-  ([#82](https://github.com/will-bates11/BoundaryDiff/issues/82)). A domain
-  with an open access policy and fine-grained access control is reported as
-  admitting anyone.
+  than source addresses, and the roles of fine-grained access control are not
+  evaluated.
 
 Coverage and identity:
 

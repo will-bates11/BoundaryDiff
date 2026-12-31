@@ -21,7 +21,11 @@ from boundarydiff.parsers.cloud_identity import (
     associated_account,
 )
 from boundarydiff.parsers.domain_access import (
+    ANONYMOUS,
     HASH,
+    LOGIN,
+    LOGIN_BLOCK,
+    LOGIN_NOT_KNOWN,
     NAME_ARGUMENT,
     POLICY_ARGUMENT,
     POLICY_TYPES,
@@ -29,6 +33,7 @@ from boundarydiff.parsers.domain_access import (
     UNMATCHED,
     admitted,
     decide,
+    demands_login,
     planned_document,
     policies_hash,
 )
@@ -73,7 +78,6 @@ from boundarydiff.parsers.terraform_datastores import (
     DEFAULT_GROUP_MESSAGE,
     GROUP_NAMES_ARGUMENT,
     OUTSIDE_VPC_BASIS,
-    POLICY_UNRESOLVED_BASIS,
     PUBLIC_ARGUMENT,
     PUBLIC_BASIS,
     PublicSetting,
@@ -1179,6 +1183,35 @@ def parse_terraform_plan(
             )
             return ExposureState.UNKNOWN
 
+        def planned_login() -> tuple[bool | None, tuple[str, str, str]]:
+            """Whether this domain demands a login, and the gap where that
+            is not known."""
+            unknown, *withheld = (_mark(mask, LOGIN_BLOCK) for mask in masks)
+            enabled = _planned_at(values, masks, LOGIN)
+            anonymous = _planned_at(values, masks, ANONYMOUS)
+            listed = (expressions or {}).get(LOGIN_BLOCK)
+            # The provider fills in what the configuration of a new domain
+            # leaves out, which is that no login is asked for and, with the
+            # block, that nobody gets past it.
+            if created and not any(map(_marked, withheld)):
+                if unknown is True and _unwritten(expressions, LOGIN_BLOCK):
+                    enabled = []
+                elif (
+                    isinstance(listed, list)
+                    and len(listed) == 1
+                    and isinstance(listed[0], dict)
+                    and _unwritten(listed[0], ANONYMOUS[-1])
+                ):
+                    anonymous = [item for item in anonymous if item is not WITHHELD]
+            if WITHHELD in enabled + anonymous:
+                gap = (
+                    "terraform.plan_value_unavailable",
+                    f"Planned field {LOGIN_BLOCK} is unknown or sensitive",
+                )
+            else:
+                gap = UNDECIDED, LOGIN_NOT_KNOWN
+            return demands_login(enabled, anonymous), (address, *gap)
+
         def access_policy(optional: bool) -> tuple[list, list]:
             """The access policy that this resource plans: what it lets in,
             for decide, and what to hash. Both are empty without a policy."""
@@ -1323,6 +1356,7 @@ def parse_terraform_plan(
             known = True
             if kind.outside:
                 results, hashed = access_policy(optional=True)
+                login, unread = planned_login()
                 domain = {
                     "type": resource_type,
                     "name": available(NAME_ARGUMENT, diagnostic=False),
@@ -1330,6 +1364,8 @@ def parse_terraform_plan(
                     "evidence": evidence,
                     "results": results,
                     "hashed": hashed,
+                    "login": login,
+                    "unread": unread,
                     "outside": False,
                 }
                 domains.append(domain)
@@ -1545,18 +1581,19 @@ def parse_terraform_plan(
             nodes[domain["node_id"]].metadata[HASH] = policies_hash(domain["hashed"])
         if not domain["outside"]:
             continue
-        admits, undecided = decide(domain["results"])
-        for owner, code, message in undecided:
+        decision = decide(domain["results"], domain["login"], domain["unread"])
+        for owner, code, message in decision.gaps:
             record_gap(owner, code, message)
         lb_edges.append(
             public_access_edge(
                 domain["node_id"],
-                ExposureState.UNKNOWN if undecided else ExposureState.PUBLIC,
+                ExposureState.UNKNOWN if decision.gaps else ExposureState.PUBLIC,
                 OUTSIDE_VPC_BASIS,
                 domain["evidence"],
                 nodes,
-                POLICY_UNRESOLVED_BASIS,
-                admits,
+                decision.unresolved,
+                decision.admits,
+                decision.by_login,
             )
         )
 

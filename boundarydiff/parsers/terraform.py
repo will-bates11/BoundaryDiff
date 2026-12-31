@@ -25,7 +25,10 @@ from boundarydiff.parsers.cloud_identity import (
     associated_account,
 )
 from boundarydiff.parsers.domain_access import (
+    ANONYMOUS,
     HASH,
+    LOGIN,
+    LOGIN_NOT_KNOWN,
     NAME_ARGUMENT,
     POLICY_ARGUMENT,
     POLICY_TYPES,
@@ -33,6 +36,7 @@ from boundarydiff.parsers.domain_access import (
     UNMATCHED,
     admitted,
     decide,
+    demands_login,
     policies_hash,
 )
 from boundarydiff.parsers.iam_datastores import (
@@ -64,7 +68,6 @@ from boundarydiff.parsers.terraform_datastores import (
     DEFAULT_GROUP_MESSAGE,
     GROUP_NAMES_ARGUMENT,
     OUTSIDE_VPC_BASIS,
-    POLICY_UNRESOLVED_BASIS,
     UNRESOLVED_BASIS,
     declared_public_access,
     declared_setting,
@@ -72,6 +75,7 @@ from boundarydiff.parsers.terraform_datastores import (
     is_generated,
     membership_edge,
     public_access_edge,
+    setting_values,
 )
 from boundarydiff.parsers.terraform_json import NotConfiguration, load_configuration
 from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
@@ -1105,18 +1109,29 @@ def _parse_module(
                 continue
             if not holders:
                 # Outside a VPC the access policy alone decides who is let in.
-                admits, undecided = decide(policies)
-                for owner, code, message in undecided:
+                login = demands_login(
+                    setting_values(resource, LOGIN),
+                    setting_values(resource, ANONYMOUS),
+                )
+                decision = decide(
+                    policies, login, (datastore, UNDECIDED, LOGIN_NOT_KNOWN)
+                )
+                for owner, code, message in decision.gaps:
                     record_gap(owner, code, message)
                 edges.append(
                     public_access_edge(
                         datastore["node_id"],
-                        ExposureState.UNKNOWN if undecided else ExposureState.PUBLIC,
+                        (
+                            ExposureState.UNKNOWN
+                            if decision.gaps
+                            else ExposureState.PUBLIC
+                        ),
                         OUTSIDE_VPC_BASIS,
                         evidence,
                         nodes_by_id,
-                        POLICY_UNRESOLVED_BASIS,
-                        admits,
+                        decision.unresolved,
+                        decision.admits,
+                        decision.by_login,
                     )
                 )
                 continue
