@@ -20,6 +20,14 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import scoped_id
+from boundarydiff.parsers.alb_ingress import CONTROLLER as ALB_CONTROLLER
+from boundarydiff.parsers.alb_ingress import (
+    PARAMETERS,
+    PARAMETERS_GROUP,
+    authentication,
+    class_parameters,
+    load_balancer,
+)
 from boundarydiff.parsers.cloud_identity import UNRESOLVED as IDENTITY_UNRESOLVED
 from boundarydiff.parsers.cloud_identity import named_identities
 from boundarydiff.parsers.cluster_network_policy import GROUP as CLUSTER_POLICY_GROUP
@@ -40,6 +48,7 @@ from boundarydiff.parsers.gateway_api import (
     class_member,
     config_map_settings,
     gateway_config_map,
+    gateway_nodes,
     named_gateway_classes,
     route_graph,
     service_settings,
@@ -70,6 +79,7 @@ from boundarydiff.parsers.source import (
     source_file,
     source_files,
 )
+from boundarydiff.parsers.source_ranges import UNREAD
 
 
 def _service_candidates(value: str, namespace: str) -> List[Tuple[str, str]]:
@@ -318,6 +328,7 @@ KIND_GROUPS: dict[str, frozenset[str]] = {
     "Deployment": _APPS_OR_EXTENSIONS,
     "Ingress": _NETWORKING_OR_EXTENSIONS,
     "IngressClass": _NETWORKING,
+    PARAMETERS: frozenset({PARAMETERS_GROUP}),
     "Job": _BATCH,
     "Namespace": _CORE,
     "NetworkPolicy": _NETWORKING_OR_EXTENSIONS,
@@ -456,6 +467,7 @@ CLUSTER_SCOPED_KINDS = {
     "ClusterRoleBinding",
     "GatewayClass",
     "IngressClass",
+    PARAMETERS,
     "Namespace",
 }
 
@@ -562,7 +574,9 @@ def _parse_k8s_manifests(
     # Store workloads and their selectors for resolution
     workloads: list[Workload] = []
     namespaces: dict[str, dict[str, str]] = {}
-    ingress_controllers: dict[str, str] = {}
+    ingress_classes: dict[str, dict] = {}
+    ingress_parameters: dict[str, list[dict]] = {}
+    service_annotations: dict[str, dict] = {}
     service_ids = set()
     service_selectors: list[tuple[str, str, dict]] = []
     backends = ServiceBackends()
@@ -776,6 +790,9 @@ def _parse_k8s_manifests(
                         doc.get("spec", {})
                     )
                     backends.add_service(evidence, namespace, doc)
+                    service_annotations[node_id] = _mapping(
+                        _mapping(doc.get("metadata")).get("annotations")
+                    )
                     if selector and isinstance(selector, dict):
                         service_selectors.append((node_id, namespace, selector))
                     sources, exposed, unresolved = service_exposure(
@@ -910,8 +927,11 @@ def _parse_k8s_manifests(
                 elif kind == "Namespace":
                     namespaces[name] = doc["metadata"].get("labels") or {}
                 elif kind == "IngressClass":
-                    ingress_controllers[name] = doc.get("spec", {}).get(
-                        "controller", ""
+                    ingress_classes[name] = _mapping(doc.get("spec"))
+
+                elif kind == PARAMETERS:
+                    ingress_parameters.setdefault(name, []).append(
+                        _mapping(doc.get("spec"))
                     )
 
                 elif kind == "ServiceAccount":
@@ -1070,27 +1090,27 @@ def _parse_k8s_manifests(
         ingress_class = spec.get("ingressClassName") or annotations.get(
             "kubernetes.io/ingress.class", "unspecified"
         )
-        scheme = annotations.get("alb.ingress.kubernetes.io/scheme")
-        declared_scheme = (
-            scheme if scheme in ("internet-facing", "internal") else "unknown"
-        )
-
-        controller = ingress_controllers.get(ingress_class)
+        class_spec = ingress_classes.get(ingress_class)
+        controller = class_spec.get("controller") if class_spec is not None else None
         legacy_alb = not spec.get("ingressClassName") and ingress_class == "alb"
-        if controller == "ingress.k8s.aws/alb" or (controller is None and legacy_alb):
-            exposure = Exposure(
-                {
-                    "internet-facing": ExposureState.PUBLIC,
-                    "internal": ExposureState.PRIVATE,
-                }.get(declared_scheme, ExposureState.UNKNOWN),
-                f"ALB ingress scheme {declared_scheme}",
-            )
-        else:
-            exposure = Exposure(
+        alb = controller == ALB_CONTROLLER or (controller is None and legacy_alb)
+        # A class that the annotation names is served without parameters.
+        parameters = (
+            class_parameters(class_spec, ingress_parameters)
+            if class_spec and spec.get("ingressClassName")
+            else {}
+        )
+        balancer = load_balancer(annotations, parameters)
+        declared_scheme = balancer.scheme
+        exposure = (
+            balancer.exposure
+            if alb
+            else Exposure(
                 ExposureState.UNKNOWN, "Ingress controller or scheme not established"
             )
+        )
 
-        if exposure.state == ExposureState.UNKNOWN:
+        if not alb or balancer.scheme == "unknown" or UNREAD in balancer.exposure.basis:
             gaps.append(
                 CoverageGap(
                     "k8s.ingress_exposure_unknown",
@@ -1176,10 +1196,11 @@ def _parse_k8s_manifests(
                             "Ingress backend Service is absent from the scan input",
                         )
                     )
+                target = f"workload:{namespace}:{service_name}"
                 edges.append(
                     Edge(
                         from_node=endpoint_id,
-                        to_node=f"workload:{namespace}:{service_name}",
+                        to_node=target,
                         type=EdgeType.CALLS,
                         evidence=[
                             Evidence(
@@ -1192,8 +1213,26 @@ def _parse_k8s_manifests(
                         ),
                         exposure=exposure,
                         network_rule=NetworkRule.INGRESS,
+                        restrictions=(
+                            tuple(
+                                sorted(
+                                    {
+                                        *balancer.restrictions,
+                                        *authentication(
+                                            annotations,
+                                            service_annotations.get(target, {}),
+                                        ),
+                                    }
+                                )
+                            )
+                            if alb
+                            else ()
+                        ),
                     )
                 )
+
+    for node in gateway_nodes(gateway_resources):
+        nodes_by_id.setdefault(node.id, node)
 
     # A ConfigMap that a Gateway names as its parameters is read.
     for (namespace, _), gateway in gateway_resources.gateways.items():

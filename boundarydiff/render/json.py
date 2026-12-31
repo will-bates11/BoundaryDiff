@@ -66,6 +66,8 @@ def edge_to_dict(edge):
         record["network_rule"] = edge.network_rule.value
     if edge.admits is not None:
         record["admits"] = edge.admits.value
+    if edge.restrictions:
+        record["restrictions"] = list(edge.restrictions)
     return record
 
 

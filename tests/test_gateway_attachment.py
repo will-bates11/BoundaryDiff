@@ -130,6 +130,16 @@ def _scan(tmp_path, *docs, provider=None):
     return parse_k8s_manifests(str(tmp_path), provider=provider)
 
 
+def _nodes(graph):
+    """The nodes but those of the Gateways themselves."""
+    own = ("endpoint:gateway:", "endpoint:listener_set:")
+    return [node for node in graph.nodes if not node.id.startswith(own)]
+
+
+def _node_ids(graph):
+    return [node.id for node in _nodes(graph)]
+
+
 def _gaps(graph):
     return sorted((gap.code, gap.resource) for gap in graph.coverage.gaps)
 
@@ -139,7 +149,7 @@ def _edges(graph):
 
 
 def _endpoints(graph):
-    return sorted(node.id for node in graph.nodes if node.type == NodeType.ENDPOINT)
+    return sorted(node.id for node in _nodes(graph) if node.type == NodeType.ENDPOINT)
 
 
 def _hosts(graph):
@@ -193,7 +203,7 @@ def test_listener_takes_routes_of_its_own_namespace_by_default(
 def test_route_that_no_listener_allows_adds_nothing(tmp_path):
     graph = _scan(tmp_path, TEAM, _gateway(), _team_route())
 
-    assert [node.id for node in graph.nodes] == ["workload:team:web"]
+    assert _node_ids(graph) == ["workload:team:web"]
     assert graph.edges == []
     assert graph.coverage.gaps == ()
     assert graph.coverage.status == "complete"
@@ -209,7 +219,7 @@ def test_route_that_no_listener_allows_is_not_checked_for_its_backends(tmp_path)
 
     graph = _scan(tmp_path, _service(), _gateway(), route)
 
-    assert [node.id for node in graph.nodes] == ["workload:shop:web"]
+    assert _node_ids(graph) == ["workload:shop:web"]
     assert graph.edges == []
     assert graph.coverage.gaps == ()
 
@@ -702,7 +712,7 @@ def test_route_without_a_shared_hostname_adds_nothing(tmp_path):
         _route(),
     )
 
-    assert [node.id for node in graph.nodes] == ["workload:shop:web"]
+    assert _node_ids(graph) == ["workload:shop:web"]
     assert graph.edges == []
     assert graph.coverage.gaps == ()
 
@@ -900,7 +910,7 @@ def test_class_of_another_name_does_not_decide(tmp_path):
 def test_gateway_class_alone_adds_nothing(tmp_path):
     graph = _scan(tmp_path, _class("gke-l7-rilb"), provider="gke")
 
-    assert graph.nodes == [] and graph.edges == []
+    assert _node_ids(graph) == [] and graph.edges == []
     assert graph.coverage.gaps == ()
 
 

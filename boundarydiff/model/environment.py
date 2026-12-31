@@ -46,6 +46,8 @@ KUBERNETES_PREFIXES = (
     # The pods that a network policy names and the scan does not hold.
     "endpoint:namespace:",
     "endpoint:pods:",
+    "endpoint:gateway:",
+    "endpoint:listener_set:",
     "endpoint:",
 )
 

@@ -58,6 +58,9 @@ def render_html(graph: BoundaryGraph, output_dir: str):
         )
         for item in edge.evidence:
             lines.append(f"<li>{escape(item.file)} {escape(item.resource_name)}</li>")
+        lines.extend(
+            f"<li>Restriction: {escape(text)}</li>" for text in edge.restrictions
+        )
         lines.append("</ul></details></li>")
     lines.append("</ul></body></html>")
     with output_file(Path(output_dir) / "boundaries.html") as file:

@@ -138,6 +138,11 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             if not isinstance(value, str) or value not in ADMITTED:
                 raise ValueError("admits must be anyone, addresses, or principals")
             admits = Admits(value)
+        restrictions = record.get("restrictions", [])
+        if not isinstance(restrictions, list) or not all(
+            isinstance(text, str) for text in restrictions
+        ):
+            raise ValueError("restrictions must be a list of strings")
         edge = Edge(
             _string(record, "from_node"),
             _string(record, "to_node"),
@@ -149,6 +154,7 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             exposure,
             network_rule,
             admits,
+            tuple(restrictions),
         )
         key = edge_key(edge)
         if key in seen:

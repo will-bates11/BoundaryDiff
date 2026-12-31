@@ -220,6 +220,14 @@
             "egress"
           ]
         },
+        "restrictions": {
+          "description": "Present when an Ingress rule or a Gateway API route asks something of a request besides the exposure: each condition, as text.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
         "admits": {
           "description": "Present on a relationship with public exposure whose target has an access policy that the scan evaluated: who the policy lets in.",
           "enum": [

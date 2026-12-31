@@ -3,7 +3,13 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Tuple
 
-from boundarydiff.diff.diff import Diff, edge_key
+from boundarydiff.diff.diff import Diff, edge_key, narrowed_edges
+from boundarydiff.diff.gateways import (
+    is_gateway,
+    is_public,
+    reached_by_more,
+    takes_from_more,
+)
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
 from boundarydiff.diff.iam_grants import without_everyone
 from boundarydiff.diff.network_peers import (
@@ -987,7 +993,23 @@ def score_node(
     signals: List[str] = [f"node_type={node.type.value}"]
     state = "new" if previous is None else "modified"
 
-    if node.type == NodeType.ENDPOINT:
+    if is_gateway(node):
+        # What a client reaches through it is on the relationships of its
+        # routes. The node says who can add one.
+        score = 3
+        signals.append(f"{state}_endpoint")
+        further, more = reached_by_more(previous, node), takes_from_more(previous, node)
+        if further:
+            signals.append("gateway_exposure_widened")
+        if more:
+            signals.append("gateway_namespaces_widened")
+        if (further or more) and is_public(node):
+            score += 3
+            signals.append("public_endpoint")
+        elif previous is not None and not further and not more:
+            score = NOT_WIDENED_SCORE
+            signals.append("access_not_widened")
+    elif node.type == NodeType.ENDPOINT:
         score = 3
         signals.append(f"{state}_endpoint")
         public_endpoint = (
@@ -1264,6 +1286,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             reached_before.get(edge.to_node, -1)
         )
 
+    narrowed = narrowed_edges(diff)
+    removed_by_pair = {pair(edge): edge for edge in diff.removed_edges}
     for edge in diff.added_edges:
         score, signals = score_edge(
             edge, node_lookup, reach, previous_nodes, boundaries
@@ -1272,7 +1296,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             edge.to_node if edge.network_rule is NetworkRule.INGRESS else edge.from_node
         )
         if (
-            already_granted(edge)
+            edge_key(edge) in narrowed
+            or already_granted(edge)
             or reached_already(edge)
             or admitted_before(
                 edge, previous_nodes.get(subject), node_lookup.get(subject)
@@ -1280,6 +1305,12 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         ):
             score, signals = NOT_WIDENED_SCORE, [signals[0], "access_not_widened"]
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1
+        if modified:
+            held, holds = removed_by_pair[pair(edge)].restrictions, edge.restrictions
+            if gained := set(holds) - set(held):
+                signals.append(f"restrictions_added={len(gained)}")
+            if lost := set(held) - set(holds):
+                signals.append(f"restrictions_removed={len(lost)}")
         findings.append(
             {
                 "kind": "edge",

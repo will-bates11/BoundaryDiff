@@ -77,6 +77,9 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
         )
     if isinstance(item, Edge) and item.admits:
         file.write(f"{indent}- Admits: {item.admits.value}\n")
+    if isinstance(item, Edge):
+        for restriction in item.restrictions:
+            file.write(f"{indent}- Restriction: {markdown_text(restriction)}\n")
     if isinstance(item, Node) and item.metadata:
         if isinstance(rules := item.metadata.get("rules"), list):
             for rule in rules:

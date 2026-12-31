@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Tuple
 
 import yaml
 
-from boundarydiff.diff.diff import Diff
+from boundarydiff.diff.diff import Diff, edge_key, narrowed_edges
 from boundarydiff.diff.risk import (
     ISOLATION_LOSS_SCORE,
     PUBLIC_NODES,
@@ -389,13 +389,13 @@ def check_policy(
     for finding in findings:
         if finding.get("kind") != "edge":
             continue
-        edge_key = (
+        finding_key = (
             finding.get("from_node"),
             finding.get("to_node"),
             finding.get("edge_type"),
             finding.get("reason"),
         )
-        risk_by_edge[edge_key] = finding
+        risk_by_edge[finding_key] = finding
 
     violations: List[Dict[str, Any]] = []
     for rule in rules:
@@ -408,8 +408,12 @@ def check_policy(
                 _list_setting(rule.get("edge_types", DEFAULT_INGRESS_EDGE_TYPES))
             )
 
+            narrowed = narrowed_edges(diff)
             for edge in diff.added_edges:
                 if edge.type.value not in ingress_edge_types:
+                    continue
+                if edge_key(edge) in narrowed:
+                    # The base lets through all that this one does.
                     continue
                 if (
                     edge.from_node,

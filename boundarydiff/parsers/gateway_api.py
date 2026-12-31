@@ -21,7 +21,8 @@ A route that asks for default Gateways is claimed by the Gateways of the
 scan that are one, under the same listener rules.
 
 A reference that the scan cannot confirm, to a Gateway, a Service, or across
-namespaces without a ReferenceGrant, is still a call, with a gap.
+namespaces without a ReferenceGrant, is still a call, with a gap. The last
+is a restriction of the call too, so that the grant shows as a change of it.
 """
 
 import re
@@ -37,17 +38,33 @@ from boundarydiff.model.boundary import (
     Exposure,
     ExposureState,
     NetworkRule,
+    Node,
+    NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers import limits
+from boundarydiff.parsers.alb_ingress import limited
 from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import NAMESPACE_NAME_LABEL
 from boundarydiff.parsers.network_policy import _matches as selector_matches
+from boundarydiff.parsers.route_restrictions import (
+    NO_GRANT,
+    NO_TRAFFIC,
+    admitted_from,
+    filter_restrictions,
+    listener_restrictions,
+    listeners,
+    rule_conditions,
+)
+from boundarydiff.parsers.route_restrictions import items as _items
+from boundarydiff.parsers.route_restrictions import mapping as _mapping
 from boundarydiff.parsers.service_exposure import PROVIDERS
 from boundarydiff.parsers.service_exposure import _declared as declared_schemes
 from boundarydiff.parsers.service_exposure import (
     _load_balancer_scheme as load_balancer_scheme,
 )
+from boundarydiff.parsers.source_ranges import ANNOTATION as RANGES_ANNOTATION
+from boundarydiff.parsers.source_ranges import UNREAD, annotated, ranges
 
 GATEWAY_GROUP = "gateway.networking.k8s.io"
 HTTP_KINDS = frozenset({"GRPCRoute", "HTTPRoute"})
@@ -124,7 +141,9 @@ AZURE_CLASSES = {
 # controller is known only from the GatewayClass.
 AWS_GROUP = "gateway.k8s.aws"
 AWS_CONFIGURATION = "LoadBalancerConfiguration"
-AWS_CONTROLLERS = frozenset({"gateway.k8s.aws/alb", "gateway.k8s.aws/nlb"})
+AWS_NETWORK_CONTROLLER = "gateway.k8s.aws/nlb"
+AWS_CONTROLLERS = frozenset({"gateway.k8s.aws/alb", AWS_NETWORK_CONTROLLER})
+SOURCE_RANGES = "loadBalancerSourceRanges"
 AWS_SCHEMES = {
     "internal": ExposureState.PRIVATE,
     "internet-facing": ExposureState.PUBLIC,
@@ -279,15 +298,6 @@ def named_gateway_classes(values: Iterable[Any]) -> frozenset[str]:
     return frozenset(names)
 
 
-def _mapping(value: Any) -> dict:
-    """A part of a manifest that is a mapping. Null is an empty one."""
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise TypeError("expected a mapping")
-    return value
-
-
 def class_member(doc: dict, classes: frozenset[str]) -> tuple[str, ClassMember] | None:
     """The class of a Gateway and what it gives a Service that it shares with
     the others of the class, if the class is one of these.
@@ -305,15 +315,6 @@ def class_member(doc: dict, classes: frozenset[str]) -> tuple[str, ClassMember] 
         _mapping(infrastructure.get("annotations")),
         _mapping(_mapping(doc.get("metadata")).get("annotations")),
     )
-
-
-def _items(value: Any) -> list:
-    """A part of a manifest that is a list. Null is an empty one."""
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise TypeError("expected a list")
-    return value
 
 
 @dataclass
@@ -344,6 +345,11 @@ class GatewayResources:
     # of the class share. A Gateway that two manifests declare is in it
     # twice, since either can be the one that is applied.
     class_members: dict[str, list[ClassMember]] = field(default_factory=dict)
+
+
+# Where a Gateway is reached from, and what its load balancer asks of a
+# request besides.
+Reached = tuple[Exposure, tuple[str, ...]]
 
 
 @dataclass
@@ -381,14 +387,16 @@ def _granted(
     return False
 
 
-def _matches(kind: str, rule: dict) -> str:
-    """The requests a rule takes, for the reason of a call."""
+def _matches(kind: str, rule: dict) -> tuple[str, list[str]]:
+    """The requests a rule takes, for the reason of a call, and what it asks
+    of them besides."""
     if kind not in HTTP_KINDS:
         # A rule of another kind takes every connection of its listener.
-        return ""
+        return "", []
     texts = []
     # A rule without a match takes every request.
-    for match in [_mapping(item) for item in _items(rule.get("matches"))] or [{}]:
+    matches = [_mapping(item) for item in _items(rule.get("matches"))] or [{}]
+    for match in matches:
         if kind == "GRPCRoute":
             method = _mapping(match.get("method"))
             texts.append(
@@ -400,24 +408,36 @@ def _matches(kind: str, rule: dict) -> str:
             texts.append(
                 f"path {path.get('value') or '/'} ({path.get('type') or 'PathPrefix'})"
             )
-    return ", ".join(dict.fromkeys(texts))
+    return (
+        ", ".join(dict.fromkeys(texts)),
+        rule_conditions(kind, list(zip(texts, matches))),
+    )
 
 
-def _backends(rule: dict, filtered: bool) -> list[tuple[dict, bool]]:
-    """The backends of a rule, and whether each only receives a mirror.
+def _backends(
+    rule: dict, filtered: bool, namespace: str
+) -> list[tuple[dict, bool, list[str]]]:
+    """The backends of a rule, whether each only receives a mirror, and what
+    its own filters and its weight ask of a request.
 
     filtered says whether rules of the kind have filters. Where they have
     none the API server drops the field, so nothing is mirrored.
     """
-    backends = [(_mapping(ref), False) for ref in _items(rule.get("backendRefs"))]
+    backends = []
+    for ref in map(_mapping, _items(rule.get("backendRefs"))):
+        own = filter_restrictions(ref, namespace) if filtered else []
+        weight = ref.get("weight")
+        if weight == 0 and weight is not False:
+            own.append(NO_TRAFFIC)
+        backends.append((ref, False, own))
     if not filtered:
         return backends
     mirrors = []
-    for holder in (rule, *(ref for ref, _ in backends)):
+    for holder in (rule, *(ref for ref, _, _ in backends)):
         for item in map(_mapping, _items(holder.get("filters"))):
             mirror = _mapping(item.get("requestMirror")).get("backendRef")
             if mirror is not None:
-                mirrors.append((_mapping(mirror), True))
+                mirrors.append((_mapping(mirror), True, []))
     return [*backends, *mirrors]
 
 
@@ -473,8 +493,8 @@ def _configuration(
 
 def _aws_exposure(
     gateway_spec: dict, namespace: str, class_name: str, resources: GatewayResources
-) -> Exposure | None:
-    """The exposure that the AWS Load Balancer Controller gives a Gateway."""
+) -> Reached | None:
+    """Where a Gateway of the AWS Load Balancer Controller is reached from."""
     of_class = _agreed(resources.classes.get(class_name))
     if of_class is None:
         return None
@@ -497,16 +517,33 @@ def _aws_exposure(
         first, second = second, first
     elif mode is not None and mode != "prefer-gateway-class":
         return None
-    scheme = second.get("scheme") if first.get("scheme") is None else first["scheme"]
+
+    def value(name: str) -> Any:
+        return second.get(name) if first.get(name) is None else first[name]
+
+    scheme = value("scheme")
     if scheme is None:
-        return Exposure(
+        exposure = Exposure(
             ExposureState.PRIVATE,
             "AWS Load Balancer Controller default scheme internal",
         )
-    state = AWS_SCHEMES.get(scheme) if isinstance(scheme, str) else None
-    if state is None:
-        return None
-    return Exposure(state, f"AWS Load Balancer Controller scheme {scheme}")
+    else:
+        state = AWS_SCHEMES.get(scheme) if isinstance(scheme, str) else None
+        if state is None:
+            return None
+        exposure = Exposure(state, f"AWS Load Balancer Controller scheme {scheme}")
+    if controller == AWS_NETWORK_CONTROLLER and value("disableSecurityGroup") is True:
+        # Without a security group nothing holds the ranges.
+        return exposure, ()
+    groups = sorted(map(str, _items(value("securityGroups"))))
+    if groups:
+        # The controller then makes no group of its own from the ranges.
+        return exposure, (f"security groups {', '.join(groups)}",)
+    allowed = value("sourceRanges")
+    # A list without a range takes no address.
+    limit = None if allowed is None else ranges(allowed)
+    prefixes = sorted(map(str, _items(value("securityGroupPrefixes"))))
+    return limited(exposure, limit, prefixes), ()
 
 
 def service_settings(kind: str, doc: dict) -> dict:
@@ -533,18 +570,25 @@ def service_settings(kind: str, doc: dict) -> dict:
                 "type": service.get("type"),
                 "annotations": _mapping(service.get("annotations")),
                 "class": service.get("loadBalancerClass"),
+                "ranges": service.get(SOURCE_RANGES),
                 "patch": None if patch is None else _mapping(patch),
             }
         return settings
     if kind == CILIUM_CONFIG:
         service = _mapping(spec.get("service"))
-        return {"type": service.get("type"), "class": service.get("loadBalancerClass")}
+        return {
+            "type": service.get("type"),
+            "class": service.get("loadBalancerClass"),
+            "ranges": service.get(SOURCE_RANGES),
+            "refused": service.get("loadBalancerSourceRangesPolicy") == "Deny",
+        }
     service = _mapping(spec.get("kubernetes")).get("service")
     return {
         "version": doc.get("apiVersion"),
         "set": service is not None,
         "type": _mapping(service).get("type"),
         "class": _mapping(service).get("loadBalancerClass"),
+        "ranges": _mapping(service).get(SOURCE_RANGES),
         "patches": [
             _mapping(entry) for entry in _items(_mapping(service).get("patches"))
         ],
@@ -606,9 +650,9 @@ def _settings(
 
 
 # The Service of a Gateway as far as it decides exposure: its type, its
-# annotations, and its load balancer class. A type that is left out is
-# LoadBalancer for every controller.
-Service = tuple[Any, dict, Any]
+# annotations, its load balancer class, and its source ranges. A type that
+# is left out is LoadBalancer for every controller.
+Service = tuple[Any, dict, Any, Any]
 # A Service that a Gateway may have, if the scan can say what it is, with the
 # annotations it was built from: those of the spec.infrastructure of a
 # Gateway, and those of that Gateway itself.
@@ -657,6 +701,9 @@ def _envoy_merged(of_class: dict, of_gateway: dict | None) -> dict | None:
         "class": (
             of_class["class"] if of_gateway["class"] is None else of_gateway["class"]
         ),
+        "ranges": (
+            of_class["ranges"] if of_gateway["ranges"] is None else of_gateway["ranges"]
+        ),
         "patch": of_class["patch"] if patch is None else patch,
     }
 
@@ -665,13 +712,14 @@ def _envoy_built(service: dict | None, annotations: dict) -> Service | None:
     """The Service that the provider of an EnvoyProxy gives a Gateway with
     these annotations."""
     if service is None:
-        return ("LoadBalancer", annotations, None)
+        return ("LoadBalancer", annotations, None, None)
     if service["provider"] != "Kubernetes":
         return None
     built = (
         _or_default(service["type"]),
         {**annotations, **service["annotations"]},
         service["class"],
+        service["ranges"],
     )
     patch = service["patch"]
     if patch is None:
@@ -754,14 +802,16 @@ def _cilium_service(
         # Cilium reads its configuration from the class alone.
         return None
     if class_ref is None:
-        return ("LoadBalancer", annotations, None)
+        return ("LoadBalancer", annotations, None, None)
     config = _settings(
         class_ref, CILIUM_CONFIG, _mapping(class_ref).get("namespace"), resources
     )
     if config is None or _or_default(config["type"]) != "LoadBalancer":
         # The kind defines LoadBalancer and NodePort alone.
         return None
-    return ("LoadBalancer", annotations, config["class"])
+    # A list of ranges that are refused leaves every other address.
+    ranges = None if config["refused"] else config["ranges"]
+    return ("LoadBalancer", annotations, config["class"], ranges)
 
 
 def _nginx_service(
@@ -794,6 +844,7 @@ def _nginx_service(
         _or_default((of_gateway if of_gateway["set"] else of_class)["type"]),
         copied,
         of_class["class"] if of_gateway["class"] is None else of_gateway["class"],
+        of_class["ranges"] if of_gateway["ranges"] is None else of_gateway["ranges"],
     )
     # Whether the JSON of the Service is known to hold an annotations
     # object, which an operation of a JSON patch can depend on.
@@ -853,7 +904,7 @@ def _operated(
     """
     if not isinstance(operations, list):
         return None
-    service_type, annotations, load_balancer_class = service
+    service_type, annotations, load_balancer_class, ranges = service
     annotations = dict(annotations)
     for operation in operations:
         if not isinstance(operation, dict):
@@ -897,7 +948,7 @@ def _operated(
                 return None
         else:
             return None
-    return (service_type, annotations, load_balancer_class), held
+    return (service_type, annotations, load_balancer_class, ranges), held
 
 
 def _strings(part: Any) -> bool:
@@ -949,7 +1000,7 @@ def _patched(
     added = metadata.get("annotations", {})
     if not _texts(added) or not _texts(metadata.get("labels", {})):
         return None
-    service_type, annotations, load_balancer_class = service
+    service_type, annotations, load_balancer_class, ranges = service
     if "type" not in spec_parts and spec.get("type", service_type) != service_type:
         return None
     annotations = {
@@ -967,6 +1018,7 @@ def _patched(
         spec.get("type", service_type),
         annotations,
         spec.get("loadBalancerClass", load_balancer_class),
+        ranges,
     )
 
 
@@ -999,6 +1051,7 @@ def _istio_service(
         own_annotations.get(ISTIO_SERVICE_TYPE, "LoadBalancer"),
         annotations,
         None,
+        None,
     )
     for key in config_maps:
         config_map = _agreed(resources.settings.get(key))
@@ -1028,7 +1081,7 @@ def _built_exposure(
     own_annotations those of the Gateway itself."""
     if service is None:
         return None
-    service_type, service_annotations, load_balancer_class = service
+    service_type, service_annotations, load_balancer_class, source_ranges = service
     if service_type == "ClusterIP":
         # No address outside the cluster, whatever the provider.
         return Exposure(
@@ -1053,16 +1106,25 @@ def _built_exposure(
     scheme = load_balancer_scheme(
         {"loadBalancerClass": load_balancer_class}, service_annotations, provider
     )
-    if scheme == "internal":
-        return Exposure(
+    if scheme not in ("internal", "internet-facing"):
+        return None
+    exposure = (
+        Exposure(
             ExposureState.PRIVATE, f"{product} Gateway Service with an internal scheme"
         )
-    if scheme == "internet-facing":
-        return Exposure(
+        if scheme == "internal"
+        else Exposure(
             ExposureState.PUBLIC,
             f"{product} Gateway Service without an internal scheme",
         )
-    return None
+    )
+    # The field outweighs the annotation, as on a Service in the scan.
+    limit = (
+        ranges(source_ranges)
+        if source_ranges
+        else annotated(service_annotations, RANGES_ANNOTATION)
+    )
+    return exposure if limit is None else limit.limit(exposure)
 
 
 def _controller_exposure(
@@ -1071,7 +1133,7 @@ def _controller_exposure(
     namespace: str,
     class_name: str,
     resources: GatewayResources,
-) -> Exposure | None:
+) -> Reached | None:
     """The exposure of the Service that a controller in the cluster creates
     for a Gateway. own_annotations are those of the Gateway itself, and
     namespace is its namespace."""
@@ -1130,9 +1192,22 @@ def _controller_exposure(
     ]
     # Releases that build different Services, and Gateways that give one
     # Service different annotations, have to agree on the exposure.
-    if any(exposure != exposures[0] for exposure in exposures):
+    if exposures[0] is None or any(exposure != exposures[0] for exposure in exposures):
         return None
-    return exposures[0]
+    refused = _refused_ranges(class_ref, resources)
+    return exposures[0], (refused,) if refused else ()
+
+
+def _refused_ranges(class_ref: Any, resources: GatewayResources) -> str | None:
+    """The addresses that the configuration of a Cilium class refuses."""
+    if _mapping(class_ref).get("kind") != CILIUM_CONFIG:
+        return None
+    config = _settings(
+        class_ref, CILIUM_CONFIG, _mapping(class_ref).get("namespace"), resources
+    )
+    if config is None or not config["refused"] or not config["ranges"]:
+        return None
+    return f"refuses source ranges {ranges(config['ranges']).text}"
 
 
 def gateway_exposure(
@@ -1140,16 +1215,17 @@ def gateway_exposure(
     own_annotations: dict,
     namespace: str,
     resources: GatewayResources,
-) -> Exposure:
-    """Where a Gateway is reached from, if that is established.
+) -> Reached:
+    """Where a Gateway is reached from, if that is established, and what its
+    load balancer asks of a request besides.
 
     own_annotations are those of the Gateway itself, and namespace is its
     namespace.
     """
     class_name = gateway_spec.get("gatewayClassName")
-    exposure = None
+    exposure = reached = None
     if not isinstance(class_name, str):
-        return Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
+        return Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN), ()
     if resources.provider == "gke":
         exposure = _class_exposure(
             GKE_CLASSES, GKE_CONTROLLER, "GKE Gateway", class_name, resources
@@ -1171,15 +1247,17 @@ def gateway_exposure(
             # address. The class did not make it, so it does not describe it.
             exposure = None
     elif resources.provider == "aws":
-        exposure = _aws_exposure(gateway_spec, namespace, class_name, resources)
+        reached = _aws_exposure(gateway_spec, namespace, class_name, resources)
+    if exposure is not None:
+        reached = exposure, ()
     return (
-        exposure
+        reached
         # A class of a cloud provider is served by its controller, so a
         # class that a controller in the cluster serves is none of those.
         or _controller_exposure(
             gateway_spec, own_annotations, namespace, class_name, resources
         )
-        or Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN)
+        or (Exposure(ExposureState.UNKNOWN, EXPOSURE_UNKNOWN), ())
     )
 
 
@@ -1273,16 +1351,18 @@ def _attachment(
     section: Any,
     port: Any,
     namespace_labels: dict[str, dict],
-) -> tuple[list, bool]:
-    """The hostnames a parent serves a route under, and whether any listener
-    was undecided.
+    gateway_spec: dict,
+) -> tuple[dict[Any, frozenset[str]], bool]:
+    """The hostnames a parent serves a route under, each with what every
+    listener that serves it asks of a connection, and whether any listener
+    was undecided. gateway_spec is that of the Gateway behind the parent.
 
     spec is that of the Gateway or ListenerSet, in own_namespace. A route is
     attached when at least one of the listeners it names allows it. A
     hostname of the route that no such listener shares is ignored, and a
     route left without one is not attached.
     """
-    hostnames: list = []
+    hostnames: dict[Any, frozenset[str]] = {}
     undecided = False
     for listener in map(_mapping, _items(spec.get("listeners"))):
         if section is not None and listener.get("name") != section:
@@ -1303,7 +1383,9 @@ def _attachment(
         served = _served_hostnames(listener, route_hostnames)
         if served and allowed is None:
             undecided = True
-        hostnames.extend(served)
+        asked = listener_restrictions(listener, gateway_spec)
+        for host in served:
+            hostnames[host] = hostnames.get(host, asked) & asked
     return hostnames, undecided
 
 
@@ -1338,6 +1420,77 @@ def _read(resource: dict, what: str, read: Callable[[dict], Any]) -> Any:
         return read(_mapping(resource["doc"].get("spec")))
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"{resource['file']}: invalid {what}") from exc
+
+
+def _reached(gateway: dict, namespace: str, resources: GatewayResources) -> Reached:
+    metadata = _mapping(gateway["doc"].get("metadata"))
+    return _read(
+        gateway,
+        "Gateway",
+        lambda spec: gateway_exposure(
+            spec, _mapping(metadata.get("annotations")), namespace, resources
+        ),
+    )
+
+
+def gateway_nodes(resources: GatewayResources) -> list[Node]:
+    """A node for each Gateway and ListenerSet, with where it is reached from
+    and which namespaces can publish through it.
+
+    A route is often kept in another repository than its Gateway, so what a
+    Gateway admits shows here and not on a relationship.
+    """
+    nodes = []
+    for (namespace, name), gateway in resources.gateways.items():
+        metadata = _published(gateway, namespace, gateway, resources)
+        nodes.append(_entry("gateway", namespace, name, gateway, metadata))
+    for (namespace, name), held in resources.listener_sets.items():
+        try:
+            key, gateway = _set_gateway(
+                _mapping(held["doc"].get("spec")), namespace, resources.gateways
+            )
+        except TypeError:
+            key, gateway = None, None
+        behind = key[0] if key else namespace
+        metadata = _published(held, behind, gateway, resources)
+        nodes.append(_entry("listener_set", namespace, name, held, metadata))
+    return nodes
+
+
+def _published(
+    holder: dict, namespace: str, gateway: dict | None, resources: GatewayResources
+) -> dict[str, Any]:
+    """What the node of a Gateway or ListenerSet records. gateway is the one
+    that the listeners are served by, in namespace.
+
+    A shape that the API server refuses is an error only where a route rests
+    on it. Here it publishes nothing.
+    """
+    metadata: dict[str, Any] = {"exposure": ExposureState.UNKNOWN.value}
+    try:
+        if gateway is not None:
+            reached = _reached(gateway, namespace, resources)
+            metadata["exposure"] = reached[0].state.value
+        spec = _mapping(holder["doc"].get("spec"))
+        metadata["listeners"] = listeners(spec)
+        if holder is gateway:
+            allowed = _mapping(spec.get("allowedListeners")).get("namespaces")
+            sets = admitted_from(allowed, "None")
+            if sets != "none":
+                metadata["listener_sets_from"] = sets
+    except (AttributeError, KeyError, TypeError, ValueError):
+        metadata.setdefault("listeners", [])
+    return metadata
+
+
+def _entry(form: str, namespace: str, name: Any, held: dict, metadata: dict) -> Node:
+    return Node(
+        f"endpoint:{form}:{namespace}:{name}",
+        NodeType.ENDPOINT,
+        str(name),
+        metadata,
+        [Evidence(file=held["file"], resource_name=name)],
+    )
 
 
 def route_graph(
@@ -1395,8 +1548,11 @@ def route_graph(
     # Gateway serves the route, since nothing reaches them otherwise.
     backend_gaps = len(result.gaps)
     for rule in map(_mapping, _items(spec.get("rules"))):
-        match = _matches(kind, rule)
-        for ref, mirrored in _backends(rule, kind in HTTP_KINDS):
+        match, conditions = _matches(kind, rule)
+        if kind in HTTP_KINDS:
+            conditions += filter_restrictions(rule, namespace)
+        for ref, mirrored, own in _backends(rule, kind in HTTP_KINDS, namespace):
+            restrictions = {*conditions, *own}
             name = ref.get("name")
             if (
                 ref.get("group")
@@ -1417,6 +1573,7 @@ def route_graph(
                     "Route backend in another namespace has no ReferenceGrant "
                     "in the scan input",
                 )
+                restrictions.add(NO_GRANT)
             if not has_service(name, target_namespace):
                 gap(
                     "k8s.route_service_unresolved",
@@ -1430,7 +1587,11 @@ def route_graph(
                 f"to port {ref.get('port')}",
             ]
             calls.append(
-                (f"workload:{target_namespace}:{name}", " ".join(filter(None, words)))
+                (
+                    f"workload:{target_namespace}:{name}",
+                    " ".join(filter(None, words)),
+                    frozenset(restrictions),
+                )
             )
 
     unconfirmed = result.gaps[backend_gaps:]
@@ -1442,14 +1603,15 @@ def route_graph(
     # A backend that several rules name in the same way is one relationship.
     calls = list(dict.fromkeys(calls))
 
-    def serve(hostnames: list, exposure: Exposure, where: str) -> None:
-        # Each listener of a Gateway can serve the same hostnames.
-        served = list(dict.fromkeys(hostnames))
-        limits.check_route(route, len(result.edges) + len(served) * len(calls))
-        for host in served:
+    def serve(
+        hostnames: dict[Any, frozenset[str]], reached: Reached, where: str
+    ) -> None:
+        exposure, of_balancer = reached
+        limits.check_route(route, len(result.edges) + len(hostnames) * len(calls))
+        for host, of_listener in hostnames.items():
             if host not in result.hostnames:
                 result.hostnames.append(host)
-            for target, text in calls:
+            for target, text, restrictions in calls:
                 result.edges.append(
                     Edge(
                         from_node=f"endpoint:{host}",
@@ -1459,9 +1621,13 @@ def route_graph(
                         reason=f"{text}; {where}",
                         exposure=exposure,
                         network_rule=NetworkRule.INGRESS,
+                        restrictions=tuple(
+                            sorted({*of_balancer, *of_listener, *restrictions})
+                        ),
                     )
                 )
 
+    any_host = dict.fromkeys(route_hostnames or ["*"], frozenset())
     for parent_kind, parent_namespace, parent_name, section, port in parents:
         where = f"{parent_kind} {parent_namespace}/{parent_name}"
         # The manifest that holds the listeners, and the Gateway behind it.
@@ -1502,7 +1668,7 @@ def route_graph(
                 if taken is None:
                     unsure.append(LISTENER_SET_UNRESOLVED)
         # A parent that is not in the scan cannot reject the route.
-        hostnames = route_hostnames or ["*"]
+        hostnames = any_host
         if holder is not None:
             hostnames, open_selector = _read(
                 holder,
@@ -1516,6 +1682,7 @@ def route_graph(
                     section,
                     port,
                     labels,
+                    {} if gateway is None else _mapping(gateway["doc"].get("spec")),
                 ),
             )
             if not hostnames:
@@ -1527,36 +1694,27 @@ def route_graph(
         undecided.extend(unsure)
         if gateway is None:
             gap("k8s.route_gateway_unresolved", absent)
-            exposure = Exposure(ExposureState.UNKNOWN, absent)
+            reached = Exposure(ExposureState.UNKNOWN, absent), ()
             where = f"{where} absent from the scan"
         else:
-            class_name, exposure = _read(
-                gateway,
-                "Gateway",
-                lambda s: (
-                    s.get("gatewayClassName"),
-                    gateway_exposure(
-                        s,
-                        _mapping(
-                            _mapping(gateway["doc"].get("metadata")).get("annotations")
-                        ),
-                        gateway_key[0],
-                        resources,
-                    ),
-                ),
-            )
-            if exposure.state == ExposureState.UNKNOWN:
+            reached = _reached(gateway, gateway_key[0], resources)
+            class_name = _mapping(gateway["doc"].get("spec")).get("gatewayClassName")
+            # Ranges that are neither private nor every address are unknown as
+            # well, but then the manifests say who gets in.
+            if reached[0].state == ExposureState.UNKNOWN and (
+                reached[0].basis == EXPOSURE_UNKNOWN or UNREAD in reached[0].basis
+            ):
                 result.gateways.append(gateway_key)
             where = f"{where} class {class_name or 'unspecified'}"
-        serve(hostnames, exposure, where)
+        serve(hostnames, reached, where)
     if defaults_absent:
         # The route asks to be published, and default Gateways are often
         # kept in another repository. One that is not in the scan cannot
         # reject the route.
         gap("k8s.route_gateway_unresolved", DEFAULT_GATEWAYS_ABSENT)
         serve(
-            route_hostnames or ["*"],
-            Exposure(ExposureState.UNKNOWN, DEFAULT_GATEWAYS_ABSENT),
+            any_host,
+            (Exposure(ExposureState.UNKNOWN, DEFAULT_GATEWAYS_ABSENT), ()),
             "default Gateways absent from the scan",
         )
     if result.hostnames:

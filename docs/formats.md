@@ -152,12 +152,13 @@ A relationship is an entry of `edges`.
 | `exposure` | object | on network relationships | Where the source is reached from. `state` is `public`, `private`, or `unknown`, and `basis` is the declaration that decides it, as text. `unknown` means the input does not establish it, which is not the same as private. A Service exposure, a route, a network policy rule, a security group rule, a load balancer, and the public access of a datastore carry it. A grant and an identity assumption do not. |
 | `network_rule` | string | when a network rule declares the relationship | `ingress` or `egress`. A network rule is an Ingress rule, a Gateway API route, a NetworkPolicy rule, or a security group rule. |
 | `admits` | string | on a relationship with public exposure whose target has an access policy that the scan evaluated | Who that policy lets in: `anyone`, `addresses` (requests from the source addresses that the policy lists), or `principals` (requests that an IAM principal signed, or that log in to a domain with fine-grained access control). Set for an OpenSearch or Elasticsearch domain outside a VPC, and for a public OpenSearch Serverless collection, which always admits `principals`, and for an S3 bucket whose policy or ACL is public, which admits `anyone` or `addresses`. The `restricted_access` setting of `no_new_public_ingress` decides what the rule does with `addresses` and `principals`. |
+| `restrictions` | array of strings | on an Ingress rule or a Gateway API route that asks something of a request | What a request has to meet to get through besides the exposure, as text, such as `TLS Terminate` or `filter ExtensionRef traefik.io/Middleware basic`. The README lists the forms under [What an entry asks of a request](../README.md#what-an-entry-asks-of-a-request). Artifacts of version 0.52.0 and older have no such field. |
 | `from_boundary` | null | always | Reserved. No version has written a value. |
 | `to_boundary` | string or null | always | Where an RBAC binding grants its role: `namespace:<name>` for a RoleBinding, `cluster` for a ClusterRoleBinding. Null for any other relationship, and in artifacts of version 0.51.2 and older. |
 
-Two relationships are the same when their nodes, type, reason, exposure, and
-`to_boundary` are the same. Evidence is not part of that, so moving a manifest to another
-file is no change.
+Two relationships are the same when their nodes, type, reason, exposure,
+`restrictions`, and `to_boundary` are the same. Evidence is not part of that,
+so moving a manifest to another file is no change.
 
 ### Relationship types
 
@@ -242,6 +243,8 @@ so read an ID from its prefix and do not split it on colons.
 | `endpoint:cidr:<block>` | `endpoint` | A CIDR block that a network policy rule or the source ranges of a Service name, or an address that an Endpoints or an EndpointSlice gives a Service. |
 | `endpoint:namespace:<namespace>` | `endpoint` | Every pod of a namespace that a network policy rule names, or takes by the labels of its Namespace, and in which it selects no workload of the scan. |
 | `endpoint:pods:<namespace selector>:<pod selector>` | `endpoint` | The pods of any other network policy peer that selects no workload of the scan, by its two selectors in the form that kubectl takes, as in `endpoint:pods:team=ops:app=scraper`. An empty selector selects everything. |
+| `endpoint:gateway:<namespace>:<name>` | `endpoint` | A Gateway of the Gateway API. |
+| `endpoint:listener_set:<namespace>:<name>` | `endpoint` | A ListenerSet of the Gateway API. |
 | `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route, or one that a Service stands for as its `externalName` or in an EndpointSlice. `*` for an Ingress rule that names none. |
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
 | `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
@@ -313,6 +316,9 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `cluster_network_rules` | Kubernetes workload, cluster-wide network policy | An object with a key for each direction whose `cluster_network_deny` is `some`: the rules up to the last `Deny`, in order. A rule has `action` (`allow`, `deny`, or `pass`), `tier` (`admin` or `baseline`), `order` (the position of its priority, and of its policy among those of that priority), `peers` (each `namespaces` and `pods` as above, or `network`), and `ports`. A direction in which a policy only may select the workload is left out. A long list is a digest, as above. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
 | `service` | Kubernetes Service | An object with the `selector` as written and `ports`, a sorted array of text such as `443/TCP to 8443`. |
+| `exposure` | Gateway, ListenerSet | `public`, `private`, or `unknown`: where the Gateway is reached from. |
+| `listeners` | Gateway, ListenerSet | The listeners as a sorted array of objects with `hostname`, `port`, `protocol`, and `routes_from`, all text. `routes_from` says where the routes that the listener takes can be: `same`, `all`, `none`, or `selector` and the label selector. |
+| `listener_sets_from` | Gateway | Where the ListenerSets that the Gateway takes can be, in the same form. Absent when it takes none. |
 | `policy_sha256` | IAM role, IAM policy, bucket or table with a policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. For a bucket with several policies, of all of them. |
 | `policy_statements` | IAM role, IAM policy, bucket or table with a policy | The statements of that document as written, or as a plan holds them, when the scan can read them. An escaped template start such as `$${aws:username}` keeps its escape in a source scan, which tells it from a reference. Absent for a bucket with several policies. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
@@ -637,7 +643,7 @@ compares it with the score that was written.
 | `modified_endpoint` | node | 0 | An endpoint that differs from the base. |
 | `modified_identity` | node | 0 | An identity that differs from the base. |
 | `modified_boundary` | node | 0 | A boundary that differs from the base. |
-| `public_endpoint` | node | 3 | An endpoint that a relationship of the head reaches with public exposure, or `endpoint:public` when none has exposure. |
+| `public_endpoint` | node | 3 | An endpoint that a relationship of the head reaches with public exposure, or `endpoint:public` when none has exposure. For a Gateway or a ListenerSet, a public one that is widened. |
 | `privilege_added` | node | 0 | Carries one privilege flag that the head has and the base lacks. |
 | `network_isolation_removed` | node | 6 for `ingress`, 3 for `egress` | Carries the direction in which a workload was isolated and no longer is. |
 | `network_isolation_not_replaced` | node | 6 for `ingress`, 3 for `egress` | Carries the direction in which an added workload is open, when the change removes a workload of the same namespace that was isolated in it. |
@@ -653,7 +659,11 @@ compares it with the score that was written.
 | `changed` | node | 0 | Carries one part of a modified node that differs: `type`, `name`, or a metadata key. |
 | `grants_added` | node | 0 | Carries the number of grants that a modified role or policy gains. |
 | `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |
-| `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare, or a relationship with pods outside the scan that the network policies of the workload admitted before, or a relationship from a Service to pods or an address that a Service reached before with the same or a wider exposure. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type. |
+| `gateway_exposure_widened` | node | 0 | A Gateway or ListenerSet that is more exposed than in the base. |
+| `gateway_namespaces_widened` | node | 0 | A Gateway or ListenerSet that takes routes or ListenerSets from namespaces that it did not take them from in the base, its own left out. |
+| `restrictions_added` | relationship | 0 | Carries the number of `restrictions` that a modified relationship gains. |
+| `restrictions_removed` | relationship | 0 | Carries the number of `restrictions` that a modified relationship loses. |
+| `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare, or a relationship with pods outside the scan that the network policies of the workload admitted before, or a relationship from a Service to pods or an address that a Service reached before with the same or a wider exposure, or a relationship that only gains `restrictions` or is no longer public, or a modified Gateway or ListenerSet that is not widened. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type and the number of its restrictions that changed. |
 | `resource_policy` | node | 2 | A bucket or table whose own policy is new, changed, or removed. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
 | `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |

@@ -113,6 +113,16 @@ def _scan(tmp_path, *docs, provider=None):
     return parse_k8s_manifests(str(tmp_path), provider=provider)
 
 
+def _nodes(graph):
+    """The nodes but those of the Gateways themselves."""
+    own = ("endpoint:gateway:", "endpoint:listener_set:")
+    return [node for node in graph.nodes if not node.id.startswith(own)]
+
+
+def _node_ids(graph):
+    return [node.id for node in _nodes(graph)]
+
+
 def _gaps(graph):
     return sorted((gap.code, gap.resource) for gap in graph.coverage.gaps)
 
@@ -128,7 +138,7 @@ def _edges(graph):
 def _hosts(graph):
     return sorted(
         node.id[len("endpoint:") :]
-        for node in graph.nodes
+        for node in _nodes(graph)
         if node.type == NodeType.ENDPOINT
     )
 
@@ -473,7 +483,7 @@ def test_gateway_takes_no_listener_set_unless_it_says_so(tmp_path, sets):
         _set_route(),
     )
 
-    assert [node.id for node in graph.nodes] == ["workload:shop:web"]
+    assert _node_ids(graph) == ["workload:shop:web"]
     assert graph.edges == []
     assert graph.coverage.gaps == ()
 
@@ -883,7 +893,7 @@ def test_gateway_and_its_set_are_one_gap(tmp_path):
 def test_listener_set_that_no_route_names_adds_nothing(tmp_path):
     graph = _scan(tmp_path, _gateway(_listener(), sets=SAME), _listener_set())
 
-    assert graph.nodes == [] and graph.edges == []
+    assert _node_ids(graph) == [] and graph.edges == []
     assert graph.coverage.gaps == ()
     assert graph.coverage.inputs == ("app.yaml",)
 
@@ -897,7 +907,7 @@ def test_route_that_no_listener_of_the_set_allows_adds_nothing(tmp_path):
 
     graph = _scan(tmp_path, _gateway(_listener(), sets=SAME), _listener_set(), route)
 
-    assert graph.nodes == [] and graph.edges == []
+    assert _node_ids(graph) == [] and graph.edges == []
     assert graph.coverage.gaps == ()
 
 

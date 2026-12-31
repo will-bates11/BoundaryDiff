@@ -92,6 +92,7 @@ WHOLE_EDGE = Edge(
     network_rule=NetworkRule.INGRESS,
     admits=Admits.ANYONE,
     to_boundary="cluster",
+    restrictions=("TLS Terminate",),
 )
 BARE_EDGE = Edge(PUBLIC.id, WEB.id, EdgeType.CALLS, [])
 

@@ -17,6 +17,29 @@ and such changes are called out below.
   Service that becomes public now shows on each workload behind it as well, and
   the first diff between a base artifact of an older version and a new scan
   reports every Service once.
+- What an entry asks of a request is part of its relationship, in the new
+  optional field `restrictions`: TLS and client certificates of a listener,
+  header, parameter, and method matches, filters that can refuse a request, a
+  weight of 0, a missing `ReferenceGrant`, sign-in and security groups of an
+  ALB. Losing one is scored and blocked as new public ingress, and was no
+  finding. Gaining one scores 1 with `access_not_widened`, and
+  `no_new_public_ingress` passes it, as it passes a relationship that is no
+  longer public and otherwise the same.
+- Source ranges are read for an ALB Ingress, for a Gateway of the AWS Load
+  Balancer Controller, Envoy Gateway, Cilium, and NGINX Gateway Fabric, and
+  from the annotation of a Service. A public load balancer that takes some
+  ranges alone was reported as open to everyone, and removing them was no
+  finding.
+- The `IngressClassParams` of an ALB Ingress class are read, and outweigh the
+  annotations as they do in the controller. **An Ingress whose class names
+  parameters that the scan does not hold is now a coverage gap** with unknown
+  exposure.
+- Each Gateway and ListenerSet is a node that records its exposure and the
+  namespaces it takes routes from, so opening a Gateway to every namespace is a
+  finding in the repository that holds the Gateway alone. **Existing diffs
+  change:** the first diff between a base artifact of an older version and a
+  new scan reports every Gateway as new, and every route of a listener with TLS
+  as modified with a score of 1.
 - A Service without a selector for which the scan holds no addresses is a
   `k8s.service_backend_unresolved` coverage gap, which
   `require_complete_coverage` blocks.

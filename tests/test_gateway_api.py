@@ -97,6 +97,16 @@ def _scan(tmp_path, *docs):
     return parse_k8s_manifests(str(tmp_path))
 
 
+def _nodes(graph):
+    """The nodes but those of the Gateways themselves."""
+    own = ("endpoint:gateway:", "endpoint:listener_set:")
+    return [node for node in graph.nodes if not node.id.startswith(own)]
+
+
+def _node_ids(graph):
+    return [node.id for node in _nodes(graph)]
+
+
 def _gaps(graph):
     return sorted((gap.code, gap.resource) for gap in graph.coverage.gaps)
 
@@ -110,7 +120,7 @@ def _edges(graph):
 
 
 def _endpoints(graph):
-    return sorted(node.id for node in graph.nodes if node.type == NodeType.ENDPOINT)
+    return sorted(node.id for node in _nodes(graph) if node.type == NodeType.ENDPOINT)
 
 
 # Exposure kinds of other projects.
@@ -128,7 +138,7 @@ def test_exposure_kind_of_another_project_is_a_gap_that_names_its_group(
     assert [(gap.code, gap.resource, gap.message) for gap in graph.coverage.gaps] == [
         (UNMODELED, "web", f"Resource kind {kind} of {group} is not modeled")
     ]
-    assert graph.nodes == [] and graph.edges == []
+    assert _node_ids(graph) == [] and graph.edges == []
     assert graph.coverage.inputs == ("app.yaml",)
 
 
@@ -173,7 +183,7 @@ def test_openshift_route_in_front_of_a_service_makes_the_scan_incomplete(tmp_pat
 
     graph = _scan(tmp_path, _service(), route)
 
-    assert [node.id for node in graph.nodes] == ["workload:shop:web"]
+    assert _node_ids(graph) == ["workload:shop:web"]
     assert graph.edges == []
     assert _messages(graph) == [
         "Resource kind Route of route.openshift.io is not modeled"
@@ -216,7 +226,7 @@ def test_gateway_api_kind_of_another_group_is_not_read(tmp_path, kind):
 def test_route_is_an_endpoint_that_calls_its_backend_service(tmp_path, kind, match):
     graph = _scan(tmp_path, _service(), _gateway(), _route(kind))
 
-    assert {node.id: node.type for node in graph.nodes} == {
+    assert {node.id: node.type for node in _nodes(graph)} == {
         "workload:shop:web": NodeType.WORKLOAD,
         "endpoint:shop.example.com": NodeType.ENDPOINT,
     }
@@ -295,7 +305,7 @@ def test_each_hostname_is_an_endpoint_and_each_backend_a_call(tmp_path):
 def test_gateway_without_a_route_adds_nothing(tmp_path):
     graph = _scan(tmp_path, _service(), _gateway())
 
-    assert [node.id for node in graph.nodes] == ["workload:shop:web"]
+    assert _node_ids(graph) == ["workload:shop:web"]
     assert graph.coverage.gaps == ()
     assert graph.coverage.inputs == ("app.yaml",)
 
@@ -500,7 +510,7 @@ def test_route_without_a_parent_is_not_checked_for_its_backends(tmp_path):
 
     graph = _scan(tmp_path, _gateway(), _route(parents=[], rules=rules))
 
-    assert graph.nodes == [] and graph.edges == []
+    assert _node_ids(graph) == [] and graph.edges == []
     assert graph.coverage.gaps == ()
 
 
@@ -751,7 +761,7 @@ def test_backend_in_the_namespace_of_the_route_needs_no_grant(tmp_path):
 def test_reference_grant_alone_adds_nothing(tmp_path):
     graph = _scan(tmp_path, _grant())
 
-    assert graph.nodes == [] and graph.coverage.gaps == ()
+    assert _node_ids(graph) == [] and graph.coverage.gaps == ()
     assert graph.coverage.inputs == ("app.yaml",)
 
 
@@ -922,7 +932,8 @@ def test_new_route_is_scored_like_a_new_ingress_rule(tmp_path):
     _, with_ingress = _findings(tmp_path / "ingress", base, [*base, ingress])
     _, with_route = _findings(tmp_path / "route", base, [*base, _gateway(), _route()])
 
-    assert with_route == with_ingress
+    # The Gateway is a node of its own.
+    assert with_route == [(3, "medium"), *with_ingress]
 
 
 def test_moving_a_route_to_another_gateway_replaces_the_call(tmp_path):

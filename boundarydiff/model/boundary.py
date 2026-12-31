@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from boundarydiff.model.coverage import ScanCoverage
 from boundarydiff.model.generator import Generator
@@ -93,6 +93,10 @@ class Edge:
     # policy that the scan evaluated. The reason says the same in words, so
     # this is not part of what identifies a relationship either.
     admits: Optional[Admits] = None
+    # What a request has to meet besides, such as signing in, as texts in
+    # order. Each one more lets fewer requests through, so a relationship
+    # that only gains some is no wider than it was.
+    restrictions: Tuple[str, ...] = ()
 
 
 @dataclass

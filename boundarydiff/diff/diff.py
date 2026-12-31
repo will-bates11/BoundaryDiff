@@ -1,7 +1,14 @@
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from boundarydiff.model.boundary import BoundaryGraph, Edge, EdgeType, Exposure, Node
+from boundarydiff.model.boundary import (
+    BoundaryGraph,
+    Edge,
+    EdgeType,
+    Exposure,
+    ExposureState,
+    Node,
+)
 from boundarydiff.model.coverage import ScanCoverage
 from boundarydiff.model.generator import Generator
 
@@ -21,7 +28,14 @@ class Diff:
 def edge_key(
     edge: Edge,
 ) -> Tuple[
-    str, str, EdgeType, Optional[str], Optional[str], Optional[str], Optional[Exposure]
+    str,
+    str,
+    EdgeType,
+    Optional[str],
+    Optional[str],
+    Optional[str],
+    Optional[Exposure],
+    Tuple[str, ...],
 ]:
     return (
         edge.from_node,
@@ -31,7 +45,35 @@ def edge_key(
         edge.to_boundary,
         edge.reason,
         edge.exposure,
+        edge.restrictions,
     )
+
+
+def narrowed_edges(diff: "Diff") -> set:
+    """The keys of the added relationships that let through no more than one
+    that the change removes: it is the same but for its restrictions, all of
+    which the added one has, and it is as open or public."""
+
+    def declared(edge: Edge) -> tuple:
+        return edge_key(edge)[:6]
+
+    removed: dict[tuple, list[Edge]] = {}
+    for edge in diff.removed_edges:
+        removed.setdefault(declared(edge), []).append(edge)
+    return {
+        edge_key(edge)
+        for edge in diff.added_edges
+        if any(
+            set(before.restrictions) <= set(edge.restrictions)
+            and (
+                before.exposure == edge.exposure
+                or before.exposure is not None
+                and edge.exposure is not None
+                and before.exposure.state == ExposureState.PUBLIC != edge.exposure.state
+            )
+            for before in removed.get(declared(edge), ())
+        )
+    }
 
 
 def compute_diff(base: BoundaryGraph, head: BoundaryGraph) -> Diff:

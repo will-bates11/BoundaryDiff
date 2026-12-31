@@ -222,7 +222,6 @@ def test_envoy_proxy_of_the_class_with_an_internal_annotation_is_private(tmp_pat
             "labels": {"team": "shop"},
             "externalTrafficPolicy": "Cluster",
             "allocateLoadBalancerNodePorts": False,
-            "loadBalancerSourceRanges": ["203.0.113.0/24"],
         },
     ],
 )
@@ -659,7 +658,6 @@ def _cilium(tmp_path, *docs, parameters=CILIUM_CLASS, gateway=None, provider="aw
         {
             "type": "LoadBalancer",
             "externalTrafficPolicy": "Local",
-            "loadBalancerSourceRanges": ["203.0.113.0/24"],
             "ipFamilies": ["IPv4"],
         },
     ],
@@ -813,7 +811,6 @@ def _nginx(tmp_path, *docs, parameters=NGINX_CLASS, gateway=None, provider="aws"
         {"patches": None},
         {
             "externalTrafficPolicy": "Local",
-            "loadBalancerSourceRanges": ["203.0.113.0/24"],
             "nodePorts": [{"port": 30080, "listenerPort": 80}],
         },
     ],

@@ -11,6 +11,7 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers.network_policy import cidr_peer
+from boundarydiff.parsers.source_ranges import ANNOTATION, annotated
 
 AWS = "service.beta.kubernetes.io/aws-load-balancer-"
 # Provider -> annotation -> the values that declare an internal and an
@@ -132,6 +133,12 @@ def service_exposure(
         scheme = _load_balancer_scheme(spec, annotations, provider)
         internal = scheme == "internal"
         ranges = spec.get("loadBalancerSourceRanges") or []
+        declared = "loadBalancerSourceRanges"
+        # The annotation is the older form, and the field outweighs it.
+        listed = None if ranges else annotated(annotations, ANNOTATION)
+        if listed is not None:
+            declared = ANNOTATION.rpartition("/")[2]
+            ranges = listed.blocks
         if scheme == "unread":
             unknown(
                 description,
@@ -140,6 +147,8 @@ def service_exposure(
             )
         elif scheme == "unknown":
             unknown(description, "Service load balancer scheme is not established")
+        elif ranges is None:
+            unknown(description, "Service source ranges cannot be read")
         elif ranges:
             # An internal balancer has no public address. A range admits only
             # what reaches it through the network around the cluster, and a
@@ -152,7 +161,7 @@ def service_exposure(
                 if peer is None:
                     continue
                 node, scope, exposure = peer
-                basis = f"Service loadBalancerSourceRanges {scope}"
+                basis = f"Service {declared} {scope}"
                 if not internal:
                     expose(
                         (node.id, node.name),
@@ -174,7 +183,7 @@ def service_exposure(
                     PRIVATE,
                     Exposure(
                         ExposureState.PRIVATE,
-                        f"Service loadBalancerSourceRanges {', '.join(everywhere)} "
+                        f"Service {declared} {', '.join(everywhere)} "
                         "with an internal scheme",
                     ),
                     description,

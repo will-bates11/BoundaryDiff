@@ -2151,7 +2151,9 @@ written now. Such a snapshot scores its rules one point lower, and a
 Emitted ingress relationships can carry optional `exposure` with a `state` of
 `public`, `private` or `unknown` and a `basis` describing the declaration.
 For example, a world-CIDR ingress rule is public and an explicit internal scheme
-under a recognized AWS ALB Ingress class is private. A hostname or unrecognized
+under a recognized AWS ALB Ingress class is private (see
+[Ingresses of the AWS Load Balancer Controller](#ingresses-of-the-aws-load-balancer-controller)).
+A hostname or unrecognized
 controller leaves Ingress exposure unknown. The exposure of a Gateway API route
 is that of its Gateway (see
 [Where a Gateway is reached from](#where-a-gateway-is-reached-from)). A
@@ -2168,10 +2170,14 @@ load balancer is private exposure from `endpoint:private`, the network around
 the cluster, so a Service that becomes one is a visible change: a new endpoint
 is a medium finding and the relationship a low one, which the example policy
 allows. `loadBalancerSourceRanges` replace the source with the listed CIDRs.
+Without them, the ranges of the annotation
+`service.beta.kubernetes.io/load-balancer-source-ranges`, separated by commas,
+do the same.
 On an internal load balancer every range is private exposure, because the
 balancer has no public address, and a range of every address is
 `endpoint:private`. Exposure is unknown, with a coverage gap, when the scheme
-annotations are unrecognized or contradictory, when a `loadBalancerClass` or
+annotations are unrecognized or contradictory, when the annotation of the
+ranges cannot be read, when a `loadBalancerClass` or
 an external AWS controller chooses the default, and for `type: NodePort` and
 `externalIPs`, whose reachability depends on node networking.
 
@@ -2519,6 +2525,7 @@ that shares its kind with a built-in one is not read as that one:
 | `apps` | `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet` |
 | `batch` | `Job`, `CronJob` |
 | `networking.k8s.io` | `Ingress`, `IngressClass`, `NetworkPolicy` |
+| `elbv2.k8s.aws` | `IngressClassParams` |
 | `rbac.authorization.k8s.io` | `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding` |
 | `gateway.networking.k8s.io` | `Gateway`, `GatewayClass`, `ListenerSet`, `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`, `ReferenceGrant` |
 | `gateway.k8s.aws` | `LoadBalancerConfiguration` |
@@ -2549,6 +2556,83 @@ that shares its kind with a built-in one is not read as that one:
 
 A resource of any other kind is not read and leaves no gap.
 
+### Ingresses of the AWS Load Balancer Controller
+
+An Ingress whose class names the controller `ingress.k8s.aws/alb` gets an
+Application Load Balancer. These decide where it is reached from:
+
+| Decides | Read from | Which one wins |
+| --- | --- | --- |
+| Scheme | `scheme` of the `IngressClassParams`, annotation `alb.ingress.kubernetes.io/scheme` | The class |
+| Address ranges | `inboundCIDRs` of the `IngressClassParams`, annotation `inbound-cidrs` | The class |
+| Prefix lists | `prefixListsIDs` of the `IngressClassParams`, annotation `security-group-prefix-lists` | The class |
+| Security groups | Annotation `security-groups` | It makes the controller ignore ranges and prefix lists |
+
+- The `IngressClassParams` (`elbv2.k8s.aws`) are those that
+  `spec.parameters` of the `IngressClass` names. When they are not in the
+  scan, are declared more than once with different content, or are of another
+  kind, exposure is unknown and the scan records
+  `k8s.ingress_exposure_unknown`.
+- An Ingress that names its class only with the annotation
+  `kubernetes.io/ingress.class` gets no parameters of a class.
+- Ranges and prefix lists limit exposure as
+  [described below](#what-an-entry-asks-of-a-request).
+
+### What an entry asks of a request
+
+A public load balancer often lets in only some addresses, or only requests
+that meet a condition. Both are part of the relationship from the hostname to
+the workload, so that losing one is a change.
+
+**Address ranges** are part of the exposure. A public load balancer that takes
+some ranges alone has the exposure of the widest of them: `public` for a range
+of every address, `private` for private ranges, and `unknown` for any other.
+The basis says so, as in
+`ALB ingress scheme internet-facing, limited to 198.51.100.0/24`. The manifest
+says who gets in, so this is no coverage gap. `no_new_public_ingress` blocks
+unknown exposure by default, also for such an entry when it is new. More than
+20 ranges are written as their number and digest. The content of a prefix
+list is not in a manifest, so prefix lists alone make the exposure `unknown`.
+Ranges are read from:
+
+- `spec.loadBalancerSourceRanges` of a Service, or its annotation
+- the Ingress and its class parameters, for the AWS Load Balancer Controller
+- `sourceRanges` and `securityGroupPrefixes` of a `LoadBalancerConfiguration`
+- `loadBalancerSourceRanges` of the Service settings of an `EnvoyProxy`, a
+  `CiliumGatewayClassConfig`, or an `NginxProxy`, or the annotation that a
+  Gateway puts on its Service
+
+**Conditions** are the `restrictions` of the relationship:
+
+| Restriction | Read from |
+| --- | --- |
+| `TLS Terminate`, `TLS Passthrough` | A listener of protocol `HTTPS` or `TLS`, with its mode |
+| `client certificate of <names>` | `spec.tls.frontend` of a Gateway, or `tls.frontendValidation` of a listener, for `HTTPS`. Not with `mode: AllowInsecureFallback`, which lets a client without one through. |
+| `<path or method> with header <name> is sha256:<digest>`, and the same with `parameter <name>` or `method <name>` | The `matches` of an `HTTPRoute` or `GRPCRoute`. `like` stands for a regular expression. The value can be a shared secret, so only the start of its digest is written. |
+| `filter ExternalAuth by <namespace>/<name>:<port>`, `filter ExtensionRef <group>/<kind> <name>`, or `filter <type>` | A filter of a rule or a backend that can refuse a request or answer it. Filters that only change, copy, or rewrite one are left out. |
+| `weight 0` | A backend that gets no requests |
+| `no ReferenceGrant` | A backend in another namespace without a grant in the scan |
+| `ALB authentication oidc`, `ALB authentication cognito` | The annotation `alb.ingress.kubernetes.io/auth-type` of the Service or, without one there, of the Ingress. Not with `auth-on-unauthenticated-request: allow`. |
+| `security groups <IDs>` | The annotation `security-groups` of an Ingress, or `securityGroups` of a `LoadBalancerConfiguration` |
+| `refuses source ranges <ranges>` | A `CiliumGatewayClassConfig` whose `loadBalancerSourceRangesPolicy` is `Deny` |
+
+- A relationship that **loses** a restriction, or has another in its place,
+  shows as removed and added, scores as new, and is blocked as new public
+  ingress. The finding carries `restrictions_removed`.
+- One that only **gains** restrictions, or that is no longer public and
+  otherwise the same, scores 1 with `access_not_widened`, and
+  `no_new_public_ingress` passes it.
+- A hostname that several listeners serve has only the restrictions that all
+  of them share. Adding a plain `HTTP` listener beside an `HTTPS` one
+  therefore removes `TLS Terminate`.
+- A restriction is recorded as it is written and is not evaluated. The scan
+  does not read what an `ExtensionRef` names, whether an authentication
+  service refuses anyone, what a security group allows, or which certificates
+  a certificate authority has signed. A change of the resource that a
+  restriction names is not reported.
+- Annotations of other Ingress controllers, such as those of ingress-nginx for
+  sign-in or allowed addresses, are not read.
+
 ### Gateway API
 
 An `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, or `UDPRoute` is read
@@ -2567,6 +2651,9 @@ like an Ingress rule:
   or `TLSRoute ingress to port 443; Gateway shop/edge class nginx`.
   A route that moves to another Gateway, or a Gateway that changes its class,
   therefore shows as the relationship removed and added.
+- **Restrictions.** What a rule, a backend, or a listener asks of a request
+  besides is listed on the call, see
+  [What an entry asks of a request](#what-an-entry-asks-of-a-request).
 - **Parents.** A route is served by the Gateways and ListenerSets in its
   `parentRefs` that accept it. A route without a parent adds nothing. A
   route with several is a call through each that accepts it.
@@ -2581,6 +2668,22 @@ allows it, as the Gateway API defines. A route that no listener allows adds
 no endpoint and no call, and leaves no gap, since the Gateway does not serve
 it. Nothing in a report mentions such a route, as nothing mentions a route
 without a parent.
+
+Routes are often kept in another repository than their Gateway, so a scan can
+hold the Gateway alone. Each Gateway and each ListenerSet is therefore a node,
+`endpoint:gateway:<namespace>:<name>` or
+`endpoint:listener_set:<namespace>:<name>`. It records its exposure, its
+listeners, and from which namespaces each takes routes.
+
+- A listener that takes routes from more namespaces than before, such as from
+  `Same` to `All` or to a selector, scores 3, and 6 when the Gateway is
+  public. So does a selector that differs, which may take any namespace, and
+  a Gateway that is more exposed than before. The finding carries
+  `gateway_namespaces_widened` or `gateway_exposure_widened`.
+- A new Gateway scores 3, and 6 when it is public and takes routes from other
+  namespaces than its own.
+- Any other change scores 1 with `access_not_widened`. Its effect on a route
+  of the scan is on the calls of that route.
 
 | Evaluated | Rule |
 | --- | --- |
@@ -2634,7 +2737,7 @@ names the Gateway is asked of the listeners of the Gateway alone.
 - When the Gateway selects by label and the Namespace of the ListenerSet is
   not in the scan, the route is served and the scan records
   `k8s.route_attachment_unresolved`.
-- A ListenerSet that no route names adds nothing.
+- A ListenerSet that no route names adds its own node and no call.
 - Two listeners that conflict, such as one port with two protocols, are both
   read: the scan does not work out which of them the controller accepts.
 
@@ -2686,7 +2789,9 @@ the provider of the cluster, and only in these cases:
   A class name is a name, and a cluster of another provider can hold a class
   called `gke-l7-rilb`.
 - `no_new_public_ingress` blocks unknown exposure by default. A Gateway that
-  serves no route adds nothing and is no gap.
+  serves no route is a node without calls, and no gap.
+- Source ranges and security groups limit who gets in, see
+  [What an entry asks of a request](#what-an-entry-asks-of-a-request).
 - Scan both sides of a comparison with the same provider: the exposure of a
   relationship is part of what identifies it.
 
@@ -2717,6 +2822,11 @@ sets it.
 - When both set a scheme, that of the class wins, unless the configuration
   of the class says `mergingMode: prefer-gateway`. A side that sets none
   leaves it to the other.
+- `sourceRanges`, `securityGroups`, and `securityGroupPrefixes` are taken the
+  same way, each from one side whole. `securityGroups` make the controller
+  ignore the other two. An empty `sourceRanges` admits nobody. A network load
+  balancer with `disableSecurityGroup` has nothing that holds the ranges, so
+  they are not read.
 - Nothing is established when a configuration that is referenced is not in
   the scan, when a reference names another group or kind or, on the class,
   no namespace, when the scheme or the merging mode is not one the
@@ -2759,9 +2869,9 @@ the proxy configuration they also hold is not read.
 | --- | --- | --- | --- |
 | Istio | `ConfigMap` of the core group | `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway. For class defaults, the label `gateway.istio.io/defaults-for-class` with the class name, in `istio-system`. | The `service` key, a patch of the Service: `metadata.annotations`, `spec.type`, `spec.loadBalancerClass` |
 | Istio | The Gateway | | The `networking.istio.io/service-type` annotation |
-| Envoy Gateway | `EnvoyProxy` (`gateway.envoyproxy.io`) | `spec.parametersRef` of the `GatewayClass`, with its namespace, or `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway | `spec.provider.type`, `spec.mergeGateways`, `spec.mergeType`, and under `spec.provider.kubernetes.envoyService`: `type`, `annotations`, `loadBalancerClass`, and `patch`, a patch of the Service: `metadata.annotations`, `spec.loadBalancerClass` |
-| Cilium | `CiliumGatewayClassConfig` (`cilium.io`) | `spec.parametersRef` of the `GatewayClass`, with its namespace | `spec.service.type`, `spec.service.loadBalancerClass` |
-| NGINX Gateway Fabric | `NginxProxy` (`gateway.nginx.org/v1alpha2`) | `spec.parametersRef` of the `GatewayClass`, with its namespace, and `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway | Under `spec.kubernetes.service`: `type`, `loadBalancerClass`, and `patches`, patches of the Service: `metadata.annotations`, `spec.loadBalancerClass` |
+| Envoy Gateway | `EnvoyProxy` (`gateway.envoyproxy.io`) | `spec.parametersRef` of the `GatewayClass`, with its namespace, or `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway | `spec.provider.type`, `spec.mergeGateways`, `spec.mergeType`, and under `spec.provider.kubernetes.envoyService`: `type`, `annotations`, `loadBalancerClass`, `loadBalancerSourceRanges`, and `patch`, a patch of the Service: `metadata.annotations`, `spec.loadBalancerClass` |
+| Cilium | `CiliumGatewayClassConfig` (`cilium.io`) | `spec.parametersRef` of the `GatewayClass`, with its namespace | Under `spec.service`: `type`, `loadBalancerClass`, `loadBalancerSourceRanges`, `loadBalancerSourceRangesPolicy` |
+| NGINX Gateway Fabric | `NginxProxy` (`gateway.nginx.org/v1alpha2`) | `spec.parametersRef` of the `GatewayClass`, with its namespace, and `spec.infrastructure.parametersRef` of the Gateway, in the namespace of the Gateway | Under `spec.kubernetes.service`: `type`, `loadBalancerClass`, `loadBalancerSourceRanges`, and `patches`, patches of the Service: `metadata.annotations`, `spec.loadBalancerClass` |
 
 For every controller, nothing is established when:
 
