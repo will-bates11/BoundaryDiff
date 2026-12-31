@@ -15,6 +15,13 @@ and such changes are called out below.
   of the scan with the same statements. See
   [Buckets and tables](README.md#buckets-and-tables).
 
+- A grant that names an S3 bucket which another directory of the scan declares
+  is related to that bucket. It gave a second node by name. See
+  [Buckets and tables](README.md#buckets-and-tables).
+- The data sources `aws_s3_bucket` and `aws_dynamodb_table` that state a name
+  stand for the bucket or table of that name in a grant. They were
+  `terraform.datastore_grant_unresolved` coverage gaps.
+
 ### Changed
 
 - The first diff across this upgrade reports the relationships of the managed

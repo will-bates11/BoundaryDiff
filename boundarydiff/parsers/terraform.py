@@ -40,6 +40,7 @@ from boundarydiff.parsers.domain_access import (
     policies_hash,
 )
 from boundarydiff.parsers.iam_datastores import (
+    BUCKET,
     GRANTED_TYPES,
     UNRESOLVED,
     Declarations,
@@ -505,8 +506,79 @@ def security_group_edges(
     return edges
 
 
+def declared_datastore(
+    resource_type: str,
+    label: str,
+    resource: Dict[str, Any],
+    scope: str,
+    follow: Callable[..., Any],
+) -> Declared:
+    """A bucket or table that a directory declares."""
+    name = follow(resource.get(GRANTED_TYPES[resource_type].name_argument))
+    written = isinstance(name, str) and name and "${" not in name
+    return Declared(
+        f"datastore:{resource_type}:{scoped(scope, label)}",
+        resource_type,
+        name if written else None,
+        label,
+    )
+
+
+def buckets_by_name(modules: Dict[str, list[tuple[str, dict]]]) -> Dict[str, list[str]]:
+    """The nodes of the declared buckets of a scan, by the name they carry.
+
+    A resource of another shape is left to the reading of its directory,
+    which reports it.
+    """
+    found: Dict[str, list[str]] = {}
+    for scope, parsed in sorted(modules.items()):
+        follow = named_values(parsed)
+        for _, content in parsed:
+            for entry in _as_list(content.get("resource")):
+                buckets = entry.get(BUCKET) if isinstance(entry, dict) else None
+                for label, resource in (
+                    buckets.items() if isinstance(buckets, dict) else ()
+                ):
+                    if not isinstance(resource, dict):
+                        continue
+                    item = declared_datastore(BUCKET, label, resource, scope, follow)
+                    if item.name:
+                        found.setdefault(item.name, []).append(item.node_id)
+    return found
+
+
+def looked_up_names(
+    parsed: list[tuple[str, dict]], follow: Callable[..., Any]
+) -> Dict[tuple[str, str], Any]:
+    """The name that each data source of a bucket or a table states."""
+    found: Dict[tuple[str, str], Any] = {}
+    for _, content in parsed:
+        for entry in _as_list(content.get("data")):
+            for resource_type, kind in GRANTED_TYPES.items():
+                sources = entry.get(resource_type) if isinstance(entry, dict) else None
+                for label, body in (
+                    sources.items() if isinstance(sources, dict) else ()
+                ):
+                    name = (
+                        follow(body.get(kind.name_argument))
+                        if isinstance(body, dict)
+                        else None
+                    )
+                    _declare(found, (resource_type, label), name)
+    return found
+
+
+def scoped(scope: str, name: str) -> str:
+    # The scan root keeps bare names, so scanning one stack directly and
+    # moving a resource between files of a directory leave IDs unchanged.
+    return f"{scope}/{name}" if scope else name
+
+
 def _parse_module(
-    parsed: list[tuple[str, dict]], scope: str, reserved: frozenset[str] = frozenset()
+    parsed: list[tuple[str, dict]],
+    scope: str,
+    reserved: frozenset[str] = frozenset(),
+    elsewhere: Dict[str, list[str]] | None = None,
 ) -> tuple[
     list[Node],
     list[Edge],
@@ -521,7 +593,8 @@ def _parse_module(
     coverage gaps, one (node ID, file, address) record per declaration, the
     number of resources whose type is not evaluated, and the buckets and
     tables that it declares. reserved holds node IDs that a bucket or table
-    which a statement names without declaring it must not be given.
+    which a statement names without declaring it must not be given. elsewhere
+    holds the nodes of the buckets of the whole scan, by the name they carry.
     """
     unmodeled = 0
     nodes_by_id: Dict[str, Node] = {}
@@ -530,9 +603,7 @@ def _parse_module(
     declarations: list[tuple[str, str, str]] = []
 
     def qualified(name: str) -> str:
-        # The scan root keeps bare names, so scanning one stack directly and
-        # moving a resource between files of a directory leave IDs unchanged.
-        return f"{scope}/{name}" if scope else name
+        return scoped(scope, name)
 
     # Map "resource_type.resource_name" -> Node ID
     resource_map: Dict[str, str] = {}
@@ -781,27 +852,19 @@ def _parse_module(
                             )
 
                         elif resource_type in GRANTED_TYPES:
-                            node_id = (
-                                f"datastore:{resource_type}:{qualified(resource_name)}"
+                            item = declared_datastore(
+                                resource_type, resource_name, resource, scope, follow
                             )
                             _add_node(
-                                nodes_by_id, node_id, NodeType.DATASTORE, resource_name
+                                nodes_by_id,
+                                item.node_id,
+                                NodeType.DATASTORE,
+                                resource_name,
                             )
-                            resource_map[f"{resource_type}.{resource_name}"] = node_id
-                            name = follow(
-                                resource.get(GRANTED_TYPES[resource_type].name_argument)
+                            resource_map[f"{resource_type}.{resource_name}"] = (
+                                item.node_id
                             )
-                            written = (
-                                isinstance(name, str) and name and "${" not in name
-                            )
-                            granted.append(
-                                Declared(
-                                    node_id,
-                                    resource_type,
-                                    name if written else None,
-                                    resource_name,
-                                )
-                            )
+                            granted.append(item)
 
                         elif resource_type == "aws_iam_role":
                             node_id = f"identity:iam_role:{qualified(resource_name)}"
@@ -1409,7 +1472,9 @@ def _parse_module(
 
     # Process what the policy documents allow on buckets and tables. A trust
     # policy says who may use a role and grants nothing on a datastore.
-    grantable = Declarations(granted, reserved)
+    grantable = Declarations(
+        granted, reserved, elsewhere, looked_up_names(parsed, follow)
+    )
     for policy_node_id, (file_path, resource_name) in grant_documents.items():
         # A policy that the directory declares under the name of a managed one
         # has its node, and what is written out counts.
@@ -1548,9 +1613,10 @@ def parse_terraform_files(
     # name. One that is labeled with a name it does not carry must not stand
     # for the bucket or table of that name, so its ID is kept from them.
     reserved: set[str] = set()
+    elsewhere = buckets_by_name(modules)
     for scope in sorted(modules):
         nodes, module_edges, module_gaps, declarations, count, granted = _parse_module(
-            modules[scope], scope, frozenset(reserved)
+            modules[scope], scope, frozenset(reserved), elsewhere
         )
         if not scope:
             reserved.update(item.node_id for item in granted if item.name != item.label)

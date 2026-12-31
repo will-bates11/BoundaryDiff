@@ -663,7 +663,7 @@ def test_named_datastore_is_one_node_for_every_policy_of_the_scan(tmp_path):
     ]
 
 
-def test_declared_bucket_is_not_matched_from_another_directory(tmp_path):
+def test_wildcard_does_not_reach_a_bucket_of_another_directory(tmp_path):
     source(tmp_path, LEDGER, "a")
     graph = source(
         tmp_path,
@@ -673,13 +673,11 @@ def test_declared_bucket_is_not_matched_from_another_directory(tmp_path):
         "b",
     )
 
+    # The name is that of the one bucket, and the star reads nothing there.
     assert grants(graph, "boundary:iam_policy:b/data") == [
-        ("datastore:aws_s3_bucket:ledger", "writes")
+        ("datastore:aws_s3_bucket:a/ledger", "writes")
     ]
-    assert ids(graph) == [
-        "datastore:aws_s3_bucket:a/ledger",
-        "datastore:aws_s3_bucket:ledger",
-    ]
+    assert ids(graph) == ["datastore:aws_s3_bucket:a/ledger"]
 
 
 @pytest.mark.parametrize("name", ['"other"', "var.name"])

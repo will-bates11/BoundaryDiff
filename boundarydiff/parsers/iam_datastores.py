@@ -12,7 +12,7 @@ than the statements that were read.
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Mapping
 
 from boundarydiff.model.boundary import Edge, EdgeType, Evidence, Node, NodeType
 
@@ -31,11 +31,17 @@ class GrantedType:
     # is an access point or a job, and not a bucket.
     regional: bool = True
 
+    def arn(self, name: str) -> str:
+        return f"arn:aws:{self.service}:::{self.prefix}{name}"
+
 
 GRANTED_TYPES: Dict[str, GrantedType] = {
     "aws_s3_bucket": GrantedType("s3", "bucket", "bucket", regional=False),
     "aws_dynamodb_table": GrantedType("dynamodb", "name", "table", "table/"),
 }
+# The one of them whose name no other has, in any account or region. A table of
+# a name can exist in each, and two directories can be two of those.
+BUCKET = "aws_s3_bucket"
 # The attributes of a bucket or table that are an ARN of it or of a part
 # of it.
 ARN_ATTRIBUTES = ("arn", "stream_arn")
@@ -85,6 +91,14 @@ REFERENCE = re.compile(
     r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?"
     r"((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}"
 )
+# A data source that looks up a bucket or a table, and the attribute of it.
+DATA_REFERENCE = re.compile(
+    r"\$\{\s*data\.(" + "|".join(GRANTED_TYPES) + r")\.([A-Za-z_][A-Za-z0-9_-]*)"
+    r"(?:\[[^\[\]]*\])?\.([A-Za-z_][A-Za-z0-9_]*)\s*\}"
+)
+# The name of a bucket or a table. A star or a slash in the place of one would
+# be read as part of a pattern.
+NAME = re.compile(r"[A-Za-z0-9_.-]+")
 BRACED = re.compile(r"\$?\{[^{}]*\}")
 MARKED = re.compile(f"{MARK}[^{MARK}]*{MARK}")
 # What a reference can start with that is not the type of a resource.
@@ -119,10 +133,20 @@ class Declarations:
     plan can name, and what is left of the cost of matching them."""
 
     def __init__(
-        self, declared: Iterable[Declared], reserved: Iterable[str] = ()
+        self,
+        declared: Iterable[Declared],
+        reserved: Iterable[str] = (),
+        elsewhere: Mapping[str, List[str]] | None = None,
+        looked_up: Mapping[tuple[str, str], Any] | None = None,
     ) -> None:
         """reserved holds node IDs that a datastore outside this directory
-        has and that a bucket or table of that name must not be given."""
+        has and that a bucket or table of that name must not be given.
+        elsewhere holds the nodes of the buckets that carry a name in any
+        directory of the scan. looked_up holds the name that each data source
+        of a bucket or table states, by its type and label.
+        """
+        self.elsewhere = elsewhere or {}
+        self.looked_up = looked_up or {}
         items = list(declared)
         self.taken = {item.node_id for item in items} | set(reserved)
         self.tokens = {(item.resource_type, item.label): item.token for item in items}
@@ -288,8 +312,19 @@ def _access(statement: dict, service: str) -> set:
     return kinds
 
 
-def _written(value: str, tokens: Dict[tuple[str, str], str]) -> str:
+def _written(value: str, declared: Declarations) -> str:
     """A Resource with a stand-in for each part that Terraform fills in."""
+
+    def looked_up(match: re.Match) -> str:
+        resource_type, label, attribute = match.groups()
+        kind = GRANTED_TYPES[resource_type]
+        name = declared.looked_up.get((resource_type, label))
+        if isinstance(name, str) and NAME.fullmatch(name):
+            if attribute in ARN_ATTRIBUTES:
+                return kind.arn(name)
+            if attribute in ("id", kind.name_argument):
+                return name
+        return INTERPOLATED
 
     def replaced(match: re.Match) -> str:
         resource_type, label = match.group(1), match.group(2)
@@ -304,14 +339,14 @@ def _written(value: str, tokens: Dict[tuple[str, str], str]) -> str:
                 and (attribute == "arn" or attribute.endswith("_arn"))
             )
             return OTHER_RESOURCE if elsewhere else INTERPOLATED
-        token = tokens.get((resource_type, label), UNDECLARED)
+        token = declared.tokens.get((resource_type, label), UNDECLARED)
         if attribute in ARN_ATTRIBUTES:
-            return f"arn:aws:{kind.service}:::{kind.prefix}{token}"
+            return kind.arn(token)
         if attribute in ("id", kind.name_argument):
             return token
         return INTERPOLATED
 
-    text = REFERENCE.sub(replaced, value)
+    text = REFERENCE.sub(replaced, DATA_REFERENCE.sub(looked_up, value))
     previous = None
     while previous != text:
         previous = text
@@ -414,7 +449,7 @@ def _read(
             continue
         excluding = "NotResource" in statement
         written = [
-            _written(value, declared.tokens)
+            _written(value, declared)
             for value in _strings(
                 [
                     follow(item)
@@ -491,6 +526,10 @@ def _read(
                     continue
                 name = _stated_name(pattern, kind)
                 if not name:
+                    continue
+                if resource_type == BUCKET and name in declared.elsewhere:
+                    for node_id in declared.elsewhere[name]:
+                        found.targets.setdefault(node_id, set()).update(kinds)
                     continue
                 node_id = f"datastore:{resource_type}:{name}"
                 if node_id in declared.taken:

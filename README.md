@@ -927,9 +927,21 @@ is not read for this.
   wildcard relates nothing to a datastore that the scan does not declare,
   because the scan has no node for it: the policy keeps its privilege flag,
   such as `service_wildcard`, and that is what its findings show.
-- **A datastore outside the scan.** A literal ARN that names one bucket or
-  table that the directory does not declare, for example one of another
-  repository, gives a node by that name, `datastore:aws_s3_bucket:<name>` or
+- **A bucket of another directory.** The name of a bucket is unique across
+  accounts and regions, so a literal ARN that names one is related to the
+  bucket of that name wherever the scan declares it, as
+  `datastore:aws_s3_bucket:<directory>/<label>`, and to each of them where
+  two directories declare the name. The name of a table is unique only in an
+  account and a region, and two directories can be two of those, so a table
+  is not looked for in another directory. Neither does a wildcard reach
+  another directory.
+- **A data source.** `data.aws_s3_bucket` and `data.aws_dynamodb_table` stand
+  for the literal ARN of the name that they state: the `arn` and the `id` of
+  one, its `bucket` or `name`, and the `stream_arn` of a table. The `bucket`
+  or `name` argument has to be a literal, or a local for one.
+- **A datastore outside the scan.** A literal ARN that names one bucket that
+  no directory declares, or one table that the directory of the policy does
+  not declare, for example one of another repository, gives a node by that name, `datastore:aws_s3_bucket:<name>` or
   `datastore:aws_dynamodb_table:<name>`, without evidence. Every policy of
   the scan that names it is related to the same node. A bucket or table
   that the scan path itself declares has no directory in its ID either, so
@@ -969,7 +981,8 @@ A `Resource` that the scan cannot match is the coverage gap
 `terraform.datastore_grant_unresolved`, recorded once for a policy and a
 cause, and only for a statement whose actions cover S3 or DynamoDB:
 
-- a variable, a module output, a data source, a function call, or an
+- a variable, a module output, a data source whose name argument is not a
+  literal or that looks up something else, a function call, or an
   interpolation in the place of the name, as in `var.bucket_arn` and
   `"arn:aws:s3:::${var.env}-ledger"`;
 - a reference to a bucket or table that the directory does not declare;
@@ -992,7 +1005,8 @@ not written out. A document that the scan cannot read at all is
 `terraform.iam_policy_unresolved` and is not reported a second time.
 
 In source mode a statement is matched against the buckets and tables of its
-own directory, like every other Terraform reference. With `--terraform-plan`
+own directory, like every other Terraform reference, and a bucket that it
+names against those of the whole scan. With `--terraform-plan`
 it is matched against every bucket and table of the plan, by the planned
 `bucket` or `name`, and a name that is unknown until apply or sensitive is
 treated like one that the source does not write out. The node ID of a
@@ -1027,9 +1041,7 @@ is a Rego rule that refuses a policy that is newly allowed to write a
 datastore.
 
 Not related yet: the bucket policy, public access block, and ACL of a bucket
-([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)), and a
-bucket or table that another directory declares or a data source looks up
-([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
+([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)).
 
 #### Name matching
 
@@ -3161,12 +3173,10 @@ Detection:
 - An AWS managed policy is related to buckets and tables by its name, for the
   policies that [Buckets and tables](#buckets-and-tables) lists. Any other is
   related to none, without a coverage gap.
-- In source mode a grant is matched against the buckets and tables of the
-  directory of the policy. A wildcard does not reach a datastore that
-  another directory declares, a literal ARN of one gives a second node by
-  name unless the scan path itself declares it under that name, and a bucket
-  or table that a data source looks up is a coverage gap
-  ([#81](https://github.com/will-bates11/BoundaryDiff/issues/81)).
+- In source mode a wildcard in a grant does not reach a bucket or table that
+  another directory declares, and the literal ARN of such a table gives a
+  second node by name unless the scan path itself declares it under that
+  name. Two directories can be two accounts, and the scan does not know.
 - The access policy of an OpenSearch or Elasticsearch domain outside a VPC
   is read for whom it lets in, and not further: a `Deny`, a condition other
   than source addresses, and the roles of fine-grained access control are not
