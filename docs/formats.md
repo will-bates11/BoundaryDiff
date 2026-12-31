@@ -190,7 +190,7 @@ so moving a manifest to another file is no change.
 | `excluded` | array of strings | when not empty | The paths left out with `--exclude`. A directory ends with `/`. See [Excluding paths](../README.md#excluding-paths). |
 | `excluded_inputs` | array of strings | with `excluded`, from 0.41.0 | The files under the excluded paths that the scan would otherwise have read, by name, sorted. Empty when there are none. A scan of an earlier version has no such field. See [Files that appear under an excluded path](../README.md#files-that-appear-under-an-excluded-path). |
 
-A gap has four fields, all strings and all present:
+A gap has these fields, all strings. All but `content` are always present:
 
 | Field | Meaning |
 | --- | --- |
@@ -198,6 +198,7 @@ A gap has four fields, all strings and all present:
 | `file` | Input file of the resource, relative to the scan path. |
 | `resource` | Name, address, or node ID of the resource. |
 | `message` | What could not be evaluated, as text. |
+| `content` | SHA-256 of what stands behind the gap, as `sha256:` and 64 hexadecimal digits. Absent where the scan has nothing to compare, as for Kubernetes input. See [Changes behind a gap](../README.md#changes-behind-a-gap). |
 
 ### Input origins
 
@@ -604,13 +605,13 @@ A finding:
 
 | Field | Type | Present | Meaning |
 | --- | --- | --- | --- |
-| `kind` | string | always | `node`, `edge`, or `inputs`. |
-| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. `removed` for a network policy without a workload that the head does not have. `excluded` on an inputs finding. |
-| `id` | string | always | The node ID, `<from_node>-><to_node>:<type>` for a relationship, or `scan:excluded_inputs` for an inputs finding. |
+| `kind` | string | always | `node`, `edge`, `inputs`, or `coverage`. |
+| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. `removed` for a network policy without a workload that the head does not have. `excluded` on an inputs finding, and `modified` on a coverage finding. |
+| `id` | string | always | The node ID, `<from_node>-><to_node>:<type>` for a relationship, `scan:excluded_inputs` for an inputs finding, or `scan:changed_gaps` for a coverage finding. |
 | `score` | integer | always | At most 10. |
 | `severity` | string | always | `low` below 3, `medium` from 3, `high` from 6, `critical` from 9. |
 | `signals` | array of strings | always | What the score is made of. See [Risk signals](#risk-signals). |
-| `reason` | string or null | always | For a relationship its `reason`. For a node a text that says what changed. For an inputs finding a text that names up to five files of each of its lists. |
+| `reason` | string or null | always | For a relationship its `reason`. For a node a text that says what changed. For an inputs finding a text that names up to five files of each of its lists, and for a coverage finding one that names up to five gaps. |
 | `node_type` | string | on a node finding | The `type` of the node. |
 | `from_node` | string | on a relationship finding | ID of the source node. |
 | `to_node` | string | on a relationship finding | ID of the target node. |
@@ -619,16 +620,19 @@ A finding:
 | `to_boundary` | string | on a finding of an RBAC binding | The `to_boundary` of the relationship. |
 | `removed_inputs` | array of strings | on an inputs finding | The `inputs` of the base coverage that the head coverage lacks, sorted. |
 | `excluded_inputs` | array of strings | on an inputs finding | The `excluded_inputs` of the head coverage that the base coverage lacks, sorted. |
+| `gaps` | array of objects | on a coverage finding | The `code`, `file`, and `resource` of each gap behind which something changed, sorted. |
 
 There is at most one inputs finding in a diff, and only when both of its
 lists hold a file and both scans record `excluded_inputs`. See
 [Files that appear under an excluded path](../README.md#files-that-appear-under-an-excluded-path).
+There is at most one coverage finding too. See
+[Changes behind a gap](../README.md#changes-behind-a-gap).
 
 ## Risk signals
 
 A signal is a name, or a name and a value joined by `=`. A score is the
 [base score](#base-scores) of the node or relationship plus the points of its
-signals, and at most 10. An inputs finding has no base score. The table gives
+signals, and at most 10. An inputs or a coverage finding has no base score. The table gives
 the points each signal stands for.
 Where a signal carries a value, the first column is the name in front of the
 `=`. The test suite computes the score of real findings from these tables and
@@ -685,6 +689,7 @@ compares it with the score that was written.
 | `resource_policy` | node | 2 | A bucket or table whose own policy is new, changed, or removed. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
 | `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |
+| `changed_gaps` | coverage | 4 | Carries the number of coverage gaps behind which something changed. |
 | `excluded_inputs_added` | inputs | 0 | Carries the number of files under an excluded path of the head that the base does not list. |
 
 `network_policy_removed` and `subject_narrowed` score what the pods lose: 6

@@ -17,6 +17,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from boundarydiff.parsers.gap_content import ASIDE, digest
 from boundarydiff.parsers.iam_policy import (
     HEREDOC,
     JSONENCODE,
@@ -63,7 +64,7 @@ def marked(mask: Any) -> bool:
     return mask is not False and mask is not None
 
 
-def _of(mask: Any, name: str) -> Any:
+def part_of(mask: Any, name: str) -> Any:
     return mask.get(name) if isinstance(mask, dict) else mask
 
 
@@ -380,10 +381,47 @@ class _Reader:
             return UNRESOLVED
         values, unknown, sensitive = self.of.known[address]
         attribute = rest[0][0]
-        if any(marked(_of(mask, attribute)) for mask in sensitive):
+        if any(marked(part_of(mask, attribute)) for mask in sensitive):
             raise _Withheld
-        if marked(_of(unknown, attribute)):
-            if len(rest) == 1 and _of(unknown, attribute) is True:
+        if marked(part_of(unknown, attribute)):
+            if len(rest) == 1 and part_of(unknown, attribute) is True:
                 return self.keep(f"${{{address}.{attribute}}}")
             return UNRESOLVED
         return _at(values, [step for step, _ in rest])
+
+
+# Stands for a sensitive value.
+WITHHELD = "sensitive"
+
+
+def planned_content(
+    values: Any, expressions: dict | None, unknown: Any, sensitive: list
+) -> str:
+    """The digest of what a plan says of a resource.
+
+    Only what the configuration writes counts, where the plan holds it: the
+    provider fills in the rest. A value that is not known is told by what its
+    expression refers to. One that is sensitive is left out, because the
+    digest of a short secret can be guessed.
+    """
+
+    held = values if isinstance(values, dict) else {}
+    names = held.keys() if expressions is None else expressions.keys()
+    return digest(
+        {
+            name: (
+                WITHHELD
+                if any(marked(part_of(mask, name)) for mask in sensitive)
+                else [
+                    held.get(name),
+                    (
+                        (expressions or {}).get(name)
+                        if marked(part_of(unknown, name))
+                        else None
+                    ),
+                ]
+            )
+            for name in names
+            if name not in ASIDE
+        }
+    )

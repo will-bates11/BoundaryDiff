@@ -81,6 +81,15 @@ and such changes are called out below.
   Lake Formation permissions. So is a resource of a type that is not evaluated
   when it writes a `policy` or an `access_policy`, such as an `aws_kms_key`.
   `require_complete_coverage` blocks them.
+- A Terraform coverage gap records a digest of what stands behind it, in the new
+  optional field `content`. A change behind a gap that both scans have is the
+  new finding `scan:changed_gaps`, of the kind `coverage`, with a score of 4.
+  It was no finding, so a `dynamic` rule or a module input could go to
+  `0.0.0.0/0` unseen.
+- The policy rule `no_new_coverage_gaps` blocks a gap that the base does not
+  have, and with `changed: block` a change behind one that it has. An exception
+  can name a reviewed gap by `gap`, `file`, and `resource`. The example policy
+  names the rules about coverage and what passes without them.
 - `coverage.unmodeled_resources` counts Kubernetes resources of kinds that are
   not evaluated as well.
 - Kubernetes manifests in `.json` files are read. Other JSON files are passed

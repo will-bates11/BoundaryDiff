@@ -12,15 +12,23 @@ from boundarydiff.diff.risk import (
     PUBLIC_NODES,
     SEVERITY_RANK,
     assess_diff_risk,
+    changed_gaps_finding,
     compare_severity,
     excluded_inputs_finding,
+    gap_record,
     isolation_namespace,
     isolation_state,
     lost_isolation,
     matches_marker,
 )
 from boundarydiff.model.boundary import Admits, EdgeType, ExposureState
-from boundarydiff.model.coverage import listed, new_excluded_inputs
+from boundarydiff.model.coverage import (
+    CoverageGap,
+    changed_gaps,
+    listed,
+    new_excluded_inputs,
+    new_gaps,
+)
 from boundarydiff.model.generator import mismatches
 from boundarydiff.model.text import terminal_text
 
@@ -34,6 +42,7 @@ RULE_FIELDS = {
     "require_complete_coverage": set(),
     "require_same_version": set(),
     "no_new_excluded_inputs": set(),
+    "no_new_coverage_gaps": {"changed"},
     "no_new_public_ingress": {
         "public_markers",
         "edge_types",
@@ -53,7 +62,13 @@ HANDLINGS = ("block", "warn", "allow")
 
 RELATIONSHIP_FIELDS = ("from_node", "to_node", "type")
 # What an exception can name: exactly one of these sets of fields.
-EXCEPTION_FORMS = (["node"], list(RELATIONSHIP_FIELDS), ["excluded_input"])
+GAP_FIELDS = ("gap", "file", "resource")
+EXCEPTION_FORMS = (
+    ["node"],
+    list(RELATIONSHIP_FIELDS),
+    ["excluded_input"],
+    list(GAP_FIELDS),
+)
 EXCEPTION_FIELDS = {
     *(field for form in EXCEPTION_FORMS for field in form),
     "reason",
@@ -69,7 +84,8 @@ ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 @dataclass(frozen=True)
 class PolicyException:
     """A reviewed exception: one node, one relationship by its nodes and type,
-    or one file under an excluded path.
+    one file under an excluded path, or one coverage gap by its code, file,
+    and resource.
 
     It names what is accepted and not one state of it, so while it applies
     every change to that node or relationship passes. That is why it has to
@@ -84,15 +100,20 @@ class PolicyException:
     reason: str
     expires: datetime.date | None
     scope: str | None = None
+    gap: Tuple[str, str, str] | None = None
 
     @property
     def kind(self) -> str:
+        if self.gap is not None:
+            return "gap"
         if self.excluded_input is not None:
             return "excluded_input"
         return "node" if self.relationship is None else "relationship"
 
     @property
     def subject(self) -> str:
+        if self.gap is not None:
+            return CoverageGap(*self.gap, "").place
         if self.relationship is None:
             return str(self.excluded_input or self.node)
         source, target, edge_type = self.relationship
@@ -150,7 +171,8 @@ def _read_exceptions(entries: Any) -> List[PolicyException]:
         if named not in EXCEPTION_FORMS:
             raise ValueError(
                 f"Exception {index} must name a node, or a relationship by "
-                "from_node, to_node, and type, or a file by excluded_input"
+                "from_node, to_node, and type, or a file by excluded_input, or "
+                "a coverage gap by gap, file, and resource"
             )
         for key in named:
             value = entry[key]
@@ -190,6 +212,11 @@ def _read_exceptions(entries: Any) -> List[PolicyException]:
                 " ".join(reason.split()),
                 expires,
                 scope,
+                (
+                    (entry["gap"], entry["file"], entry["resource"])
+                    if "gap" in entry
+                    else None
+                ),
             )
         )
     return exceptions
@@ -244,6 +271,8 @@ def _read_policy(
         for key in ("unknown_exposure", "restricted_access"):
             if key in rule and rule[key] not in HANDLINGS:
                 raise ValueError(f"Rule {index} {key} must be block, warn, or allow")
+        if rule.get("changed", "allow") not in ("block", "allow"):
+            raise ValueError(f"Rule {index} changed must be block or allow")
         for key in ("edge_types", "public_markers", "directions", "namespaces"):
             if key not in rule:
                 continue
@@ -322,11 +351,17 @@ def check_policy(
     }
     new_files = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
     reviewed_files: set[str] = set()
+    added_gaps = new_gaps(diff.base_coverage, diff.head_coverage)
+    modified_gaps = changed_gaps(diff.base_coverage, diff.head_coverage)
+    open_gaps = {gap.key for gap in (*added_gaps, *modified_gaps)}
+    reviewed_gaps: set[Tuple[str, str, str]] = set()
     excepted_edges: set[Tuple[str, str, str, str | None]] = set()
     excepted_nodes: set[str] = set()
     for exception in declared:
         if exception.excluded_input is not None:
             met = exception.excluded_input in new_files
+        elif exception.gap is not None:
+            met = exception.gap in open_gaps
         elif exception.relationship is None:
             met = exception.node in changed_nodes
         else:
@@ -350,6 +385,8 @@ def check_policy(
             pass
         elif exception.excluded_input is not None:
             reviewed_files.add(exception.excluded_input)
+        elif exception.gap is not None:
+            reviewed_gaps.add(exception.gap)
         elif exception.relationship is None:
             excepted_nodes.add(str(exception.node))
         else:
@@ -367,6 +404,8 @@ def check_policy(
             ) in excepted_edges
         if finding.get("kind") == "inputs":
             return excluded_inputs_finding(diff, reviewed_files) is None
+        if finding.get("kind") == "coverage":
+            return changed_gaps_finding(diff, reviewed_gaps) is None
         return finding.get("kind") == "node" and finding.get("id") in excepted_nodes
 
     # The findings the score and severity rules count. An excepted node or
@@ -375,15 +414,16 @@ def check_policy(
     excepted_score = sum(
         int(finding.get("score", 0)) for finding in findings if set_aside(finding)
     )
-    findings = [
-        (
-            excluded_inputs_finding(diff, reviewed_files)
-            if reviewed_files and finding.get("kind") == "inputs"
-            else finding
-        )
-        for finding in findings
-        if not set_aside(finding)
-    ]
+
+    def remaining(finding: Dict[str, Any]) -> Dict[str, Any]:
+        """A finding without what was reviewed."""
+        if reviewed_files and finding.get("kind") == "inputs":
+            return excluded_inputs_finding(diff, reviewed_files) or finding
+        if reviewed_gaps and finding.get("kind") == "coverage":
+            return changed_gaps_finding(diff, reviewed_gaps) or finding
+        return finding
+
+    findings = [remaining(finding) for finding in findings if not set_aside(finding)]
 
     risk_by_edge = {}
     for finding in findings:
@@ -598,6 +638,42 @@ def check_policy(
                         {
                             "excluded_inputs": added,
                             "evidence": [{"file": name} for name in added],
+                        },
+                    )
+                )
+
+        elif rule_type == "no_new_coverage_gaps":
+            for side, report in (
+                ("base", diff.base_coverage),
+                ("head", diff.head_coverage),
+            ):
+                if report is None:
+                    message = f"Scan coverage unavailable for {side}"
+                    violations.append(_violation(rule_type, message, "high", 7))
+            for gaps, one, several in (
+                (added_gaps, "coverage gap is new", "coverage gaps are new"),
+                (
+                    modified_gaps if rule.get("changed") == "block" else (),
+                    "coverage gap has a change behind it",
+                    "coverage gaps have a change behind them",
+                ),
+            ):
+                left = [gap for gap in gaps if gap.key not in reviewed_gaps]
+                if not left:
+                    continue
+                count = f"{len(left)} {one if len(left) == 1 else several}"
+                violations.append(
+                    _violation(
+                        rule_type,
+                        f"{count}: {listed([gap.place for gap in left])}",
+                        "high",
+                        7,
+                        {
+                            "gaps": [gap_record(gap) for gap in left],
+                            "evidence": [
+                                {"file": gap.file, "resource_name": gap.resource}
+                                for gap in left
+                            ],
                         },
                     )
                 )

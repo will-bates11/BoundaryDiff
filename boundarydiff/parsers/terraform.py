@@ -2,6 +2,7 @@ import posixpath
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from functools import partial
 from typing import Any, Dict, List
 
 import hcl2
@@ -57,6 +58,7 @@ from boundarydiff.parsers.domain_access import (
     demands_login,
     policies_hash,
 )
+from boundarydiff.parsers.gap_content import Sources, digest
 from boundarydiff.parsers.group_members import (
     ADDRESS_ARGUMENT,
     GROUPS_OF,
@@ -133,6 +135,7 @@ from boundarydiff.parsers.rule_ranges import rule_ranges
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
     PathExclusions,
+    read_beside,
     source_readers,
 )
 from boundarydiff.parsers.terraform_datastores import (
@@ -556,6 +559,7 @@ def security_group_edges(
     resolve_sg_node: Callable[[Any], str],
     gaps: list[CoverageGap],
     values: Values | None = None,
+    content_of: Callable[[str, str], str] = lambda file, address: "",
 ) -> list[Edge]:
     """The relationships of security group rules.
 
@@ -569,7 +573,15 @@ def security_group_edges(
         return [Evidence(file=rule["file"], resource_name=rule["resource_name"])]
 
     def record_gap(rule: dict[str, Any], code: str, message: str) -> None:
-        gaps.append(CoverageGap(code, rule["file"], rule["resource_name"], message))
+        gaps.append(
+            CoverageGap(
+                code,
+                rule["file"],
+                rule["resource_name"],
+                message,
+                content_of(rule["file"], rule.get("address", "")),
+            )
+        )
 
     for rule in sg_rules:
         direction = str(rule.get("type", "")).lower()
@@ -595,7 +607,7 @@ def security_group_edges(
                 continue
             # Who is let in is known, whatever the group is. Nothing else of
             # the rule is related, because it says nothing without the group.
-            label = rule.get("address", rule["resource_name"])
+            label = rule.get("label", rule["resource_name"])
             sg_node_id = f"{UNRESOLVED_GROUP_PREFIX}{label}"
             _add_node(nodes_by_id, sg_node_id, NodeType.BOUNDARY, label)
             rule = {
@@ -853,6 +865,7 @@ def _parse_module(
     access: ResourceAccess | None = None,
     values: Values | None = None,
     instances: Instances | None = None,
+    content_of: Callable[[str, str], str] = lambda file, address: "",
 ) -> tuple[
     list[Node],
     list[Edge],
@@ -871,7 +884,8 @@ def _parse_module(
     holds the nodes of the buckets of the whole scan, by the name they carry.
     access takes the policies, ACLs and blocks of buckets and tables, which
     are evaluated once every directory is read. values works out the ports of
-    a rule, and instances says which resources may not be there.
+    a rule, and instances says which resources may not be there. content_of
+    gives the digest of a resource by its file and address, for the gaps.
     """
     access = access or ResourceAccess()
     unmodeled = 0
@@ -945,7 +959,7 @@ def _parse_module(
                 policy_documents[name] = document
 
     def policy_node_metadata(
-        value: Any, file_path: str, resource_name: str
+        value: Any, file_path: str, resource_name: str, resource_type: str
     ) -> Dict[str, Any]:
         metadata, evaluated = policy_metadata(
             value, policy_documents, _parse_hcl_object, stated_by_input
@@ -957,6 +971,7 @@ def _parse_module(
                     str(file_path),
                     resource_name,
                     "IAM policy document cannot be evaluated from source",
+                    content_of(file_path, f"{resource_type}.{resource_name}"),
                 )
             )
         return metadata
@@ -969,6 +984,7 @@ def _parse_module(
                     file_path,
                     "module",
                     "Child module relationships are outside source-mode analysis",
+                    content_of(file_path, "module"),
                 )
             )
         try:
@@ -981,6 +997,7 @@ def _parse_module(
                     for resource_name, resource in resources.items():
                         if not isinstance(resource, dict):
                             raise ValueError("expected a resource body mapping")
+                        address = f"{resource_type}.{resource_name}"
                         if resource_type not in SOURCE_TYPES:
                             unmodeled += 1
                             message = unevaluated(
@@ -993,6 +1010,7 @@ def _parse_module(
                                         file_path,
                                         f"{resource_type}.{resource_name}",
                                         message,
+                                        content_of(file_path, address),
                                     )
                                 )
                         if resource_type in BASES and is_open(
@@ -1020,6 +1038,7 @@ def _parse_module(
                                         file_path,
                                         f"{resource_type}.{resource_name}",
                                         "Rules of a security group that a dynamic block or an expression gives cannot be read from source",
+                                        content_of(file_path, address),
                                     )
                                 )
                             prefix = (
@@ -1066,6 +1085,7 @@ def _parse_module(
                                             "to_port": rule.get("to_port"),
                                             "file": str(file_path),
                                             "resource_name": resource_name,
+                                            "address": address,
                                         }
                                     )
 
@@ -1099,9 +1119,8 @@ def _parse_module(
                                     "to_port": resource.get("to_port"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
-                                    "address": qualified(
-                                        f"{resource_type}.{resource_name}"
-                                    ),
+                                    "address": address,
+                                    "label": qualified(address),
                                 }
                             )
 
@@ -1124,9 +1143,8 @@ def _parse_module(
                                     "to_port": resource.get("to_port"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
-                                    "address": qualified(
-                                        f"{resource_type}.{resource_name}"
-                                    ),
+                                    "address": address,
+                                    "label": qualified(address),
                                 }
                             )
 
@@ -1155,6 +1173,7 @@ def _parse_module(
                                         str(file_path),
                                         resource_name,
                                         "Load balancer internal argument is not a literal boolean",
+                                        content_of(file_path, address),
                                     )
                                 )
                             edges.append(
@@ -1186,6 +1205,7 @@ def _parse_module(
                                     "resource": resource,
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                 }
                             )
 
@@ -1196,6 +1216,7 @@ def _parse_module(
                                     "resource": resource,
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                 }
                             )
 
@@ -1203,6 +1224,7 @@ def _parse_module(
                             owner = {
                                 "file": str(file_path),
                                 "resource_name": resource_name,
+                                "address": address,
                             }
                             if resource_type != COLLECTION:
                                 kept = resource_type == SECURITY_POLICY
@@ -1221,7 +1243,12 @@ def _parse_module(
                                         owner,
                                         document,
                                         value if document is None else document,
-                                        evidence=[Evidence(**owner)],
+                                        evidence=[
+                                            Evidence(
+                                                file=file_path,
+                                                resource_name=resource_name,
+                                            )
+                                        ],
                                     )
                                 )
                                 continue
@@ -1238,7 +1265,11 @@ def _parse_module(
                                     owner,
                                     node_id,
                                     resource.get("name"),
-                                    [Evidence(**owner)],
+                                    [
+                                        Evidence(
+                                            file=file_path, resource_name=resource_name
+                                        )
+                                    ],
                                 )
                             )
 
@@ -1290,6 +1321,7 @@ def _parse_module(
                                         resource.get("assume_role_policy"),
                                         file_path,
                                         resource_name,
+                                        resource_type,
                                     ),
                                     **_permissions_boundary(resource),
                                     **_role_name(resource),
@@ -1302,6 +1334,7 @@ def _parse_module(
                                     "resource": resource,
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                 }
                             )
 
@@ -1314,7 +1347,10 @@ def _parse_module(
                                 NodeType.BOUNDARY,
                                 resource_name,
                                 policy_node_metadata(
-                                    resource.get("policy"), file_path, resource_name
+                                    resource.get("policy"),
+                                    file_path,
+                                    resource_name,
+                                    resource_type,
                                 ),
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
@@ -1337,15 +1373,15 @@ def _parse_module(
 
                         elif resource_type == "aws_instance":
                             node_id = f"workload:ec2:{qualified(resource_name)}"
-                            address = resource.get(ADDRESS_ARGUMENT)
+                            given = resource.get(ADDRESS_ARGUMENT)
                             if values:
-                                address = values.of(address)[0]
+                                given = values.of(given)[0]
                             _add_node(
                                 nodes_by_id,
                                 node_id,
                                 NodeType.WORKLOAD,
                                 resource_name,
-                                address_metadata(address),
+                                address_metadata(given),
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
                             workload_role_refs.append(
@@ -1355,6 +1391,7 @@ def _parse_module(
                                     "ref": resource.get("iam_instance_profile"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                     "reason": "EC2 instance uses IAM instance profile",
                                 }
                             )
@@ -1372,6 +1409,7 @@ def _parse_module(
                                         resource_name,
                                         "The namespace and the service account of "
                                         "the association cannot be read from source",
+                                        content_of(file_path, address),
                                     )
                                 )
                                 continue
@@ -1388,6 +1426,7 @@ def _parse_module(
                                     "ref": resource.get(argument),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                     "reason": ASSOCIATION_REASON,
                                 }
                                 for argument in ("role_arn", "target_role_arn")
@@ -1413,6 +1452,7 @@ def _parse_module(
                                         "Pod identity associations of the add-on "
                                         "are generated and cannot be read from "
                                         "source",
+                                        content_of(file_path, address),
                                     )
                                 )
                             if given or generated:
@@ -1433,6 +1473,7 @@ def _parse_module(
                                         "ref": ref,
                                         "file": str(file_path),
                                         "resource_name": resource_name,
+                                        "address": address,
                                         "reason": reason,
                                     }
                                     for reason, ref in given
@@ -1451,6 +1492,7 @@ def _parse_module(
                                     "ref": resource.get("role"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                     "reason": "Lambda function assumes IAM role",
                                 }
                             )
@@ -1468,6 +1510,7 @@ def _parse_module(
                                     "ref": resource.get("task_role_arn"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                     "reason": "ECS task assumes IAM task role",
                                 }
                             )
@@ -1478,6 +1521,7 @@ def _parse_module(
                                     "ref": resource.get("execution_role_arn"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                     "reason": "ECS task assumes IAM execution role",
                                 }
                             )
@@ -1489,6 +1533,7 @@ def _parse_module(
                                     "policy_arn": resource.get("policy_arn"),
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                 }
                             )
 
@@ -1500,11 +1545,13 @@ def _parse_module(
                                         resource.get("policy"),
                                         file_path,
                                         resource_name,
+                                        resource_type,
                                     ),
                                     "policy_name": resource.get("name")
                                     or resource_name,
                                     "file": str(file_path),
                                     "resource_name": resource_name,
+                                    "address": address,
                                 }
                             )
 
@@ -1532,7 +1579,13 @@ def _parse_module(
 
     def record_gap(resource: Dict[str, Any], code: str, message: str) -> None:
         gaps.append(
-            CoverageGap(code, resource["file"], resource["resource_name"], message)
+            CoverageGap(
+                code,
+                resource["file"],
+                resource["resource_name"],
+                message,
+                content_of(resource["file"], resource.get("address", "")),
+            )
         )
 
     def resolve_sg_node(ref_value: Any) -> str:
@@ -1543,7 +1596,12 @@ def _parse_module(
 
     edges.extend(
         security_group_edges(
-            sg_rules, nodes_by_id, resolve_sg_node, gaps, values or Values([])
+            sg_rules,
+            nodes_by_id,
+            resolve_sg_node,
+            gaps,
+            values or Values([]),
+            content_of,
         )
     )
 
@@ -1582,7 +1640,11 @@ def _parse_module(
         if not all(found) or (block and is_generated(resource, block)):
             gaps.append(
                 CoverageGap(
-                    MEMBER_UNRESOLVED, file_path, resource_name, UNRESOLVED_MESSAGE
+                    MEMBER_UNRESOLVED,
+                    file_path,
+                    resource_name,
+                    UNRESOLVED_MESSAGE,
+                    content_of(file_path, f"{resource_type}.{resource_name}"),
                 )
             )
         given = resource.get(ADDRESS_ARGUMENT)
@@ -1958,7 +2020,9 @@ def _parse_module(
                 role["node_id"],
                 f"boundary:iam_policy_inline:{qualified(label)}:{suffix}",
                 name if isinstance(name, str) and name else label,
-                policy_node_metadata(block["policy"], role["file"], label),
+                policy_node_metadata(
+                    block["policy"], role["file"], label, "aws_iam_role"
+                ),
                 f"aws_iam_role.{label}",
             )
 
@@ -2116,8 +2180,12 @@ def _parse_module(
         if kind == BUCKET
     }
     for resource_type, file_path, resource_name, resource in access_resources:
-        owner = {"file": file_path, "resource_name": resource_name}
-        evidence = [Evidence(**owner)]
+        owner = {
+            "file": file_path,
+            "resource_name": resource_name,
+            "address": f"{resource_type}.{resource_name}",
+        }
+        evidence = [Evidence(file=file_path, resource_name=resource_name)]
         account = scope, str(resource.get("provider"))
         count, each = expansion(resource)
         # A count that is worked out can be zero, and a for_each empty.
@@ -2303,7 +2371,7 @@ def parse_terraform_files(
         if replacement:
             # Reading both would declare everything twice, and reading only
             # the one OpenTofu loads leaves this one unseen where Terraform
-            # applies the directory. It is not opened, and the gap stands
+            # applies the directory. It is not evaluated, and the gap stands
             # until the file is removed or excluded.
             gaps.append(
                 CoverageGap(
@@ -2312,11 +2380,14 @@ def parse_terraform_files(
                     file_path,
                     f"OpenTofu loads {posixpath.basename(replacement)} in "
                     "place of this file, so it is not read",
+                    # One that cannot be read ends no scan.
+                    digest(read_beside(path, exclusions, file_path)),
                 )
             )
             continue
+        text = read()
         try:
-            content = read_configuration(file_path, read())
+            content = read_configuration(file_path, text)
         except NotConfiguration as exc:
             gaps.append(
                 CoverageGap(
@@ -2325,6 +2396,7 @@ def parse_terraform_files(
                     file_path,
                     f"File is not a configuration in the JSON syntax ({exc}) "
                     "and is not read",
+                    digest(text),
                 )
             )
             continue
@@ -2347,6 +2419,7 @@ def parse_terraform_files(
         scope: Values(content for _, content in parsed)
         for scope, parsed in modules.items()
     }
+    sources = Sources(modules, partial(read_beside, path, exclusions))
     instances: Dict[str, Instances] = {}
     for scope, parsed in modules.items():
         modules[scope], instances[scope] = expand(parsed, values[scope])
@@ -2363,6 +2436,7 @@ def parse_terraform_files(
             access,
             values[scope],
             instances[scope],
+            sources.content,
         )
         if not scope:
             reserved.update(item.node_id for item in granted if item.name != item.label)
@@ -2387,7 +2461,13 @@ def parse_terraform_files(
     for edge in exposed:
         edges.setdefault((edge.from_node, edge.to_node, edge.type, edge.reason), edge)
     gaps.extend(
-        CoverageGap(code, owner["file"], owner["resource_name"], message)
+        CoverageGap(
+            code,
+            owner["file"],
+            owner["resource_name"],
+            message,
+            sources.content(owner["file"], owner["address"]),
+        )
         for owner, code, message in access.gaps
     )
 
@@ -2411,6 +2491,7 @@ def parse_terraform_files(
                     file_path,
                     address,
                     f"Node {node_id} is declared more than once and is merged",
+                    sources.content(file_path, address),
                 )
                 for file_path, address in records
             )

@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -20,6 +21,7 @@ from boundarydiff.model.generator import read_generator
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 ARTIFACT_LIMIT = "64 MiB"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 RULE_DIRECTIONS = frozenset(rule.value for rule in NetworkRule)
 ADMITTED = frozenset(item.value for item in Admits)
 
@@ -164,6 +166,15 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
     return edges
 
 
+def _content(gap: dict[str, Any]) -> str:
+    if "content" not in gap:
+        return ""
+    content = gap["content"]
+    if not isinstance(content, str) or not DIGEST.fullmatch(content):
+        raise ValueError("coverage gap content must be a SHA-256 digest")
+    return content
+
+
 def read_coverage(value: Any) -> ScanCoverage | None:
     if value is None:
         return None
@@ -180,6 +191,7 @@ def read_coverage(value: Any) -> ScanCoverage | None:
             _string(item, "file"),
             _string(item, "resource"),
             _string(item, "message"),
+            _content(item),
         )
         for item in _records(value, "gaps")
     ]

@@ -77,7 +77,14 @@ def coverage_to_dict(coverage: ScanCoverage | None):
     record = {
         "status": coverage.status,
         "inputs": list(coverage.inputs),
-        "gaps": [asdict(gap) for gap in coverage.gaps],
+        "gaps": [
+            {
+                name: value
+                for name, value in asdict(gap).items()
+                if value or name != "content"
+            }
+            for gap in coverage.gaps
+        ],
     }
     if coverage.origins:
         record["origins"] = list(coverage.origins)

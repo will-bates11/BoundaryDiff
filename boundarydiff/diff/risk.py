@@ -49,7 +49,13 @@ from boundarydiff.model.boundary import (
     Node,
     NodeType,
 )
-from boundarydiff.model.coverage import listed, new_excluded_inputs, removed_inputs
+from boundarydiff.model.coverage import (
+    CoverageGap,
+    changed_gaps,
+    listed,
+    new_excluded_inputs,
+    removed_inputs,
+)
 from boundarydiff.model.environment import split_environment
 
 SEVERITY_RANK = {
@@ -1179,6 +1185,47 @@ def excluded_inputs_finding(
     }
 
 
+# Something that is not evaluated is different. It can be an ordinary edit or a
+# grant of everything, so the score puts it in front of a reviewer.
+CHANGED_GAPS_SCORE = 4
+CHANGED_GAPS_ID = "scan:changed_gaps"
+
+
+def changed_gaps_finding(
+    diff: Diff, reviewed: Iterable[Tuple[str, str, str]] = ()
+) -> Dict[str, Any] | None:
+    """The finding for changes behind coverage gaps that both scans have.
+    There is one for all of them, so that a directory full of gaps does not
+    add up. reviewed names gaps that a policy accepts."""
+    accepted = set(reviewed)
+    changed = [
+        gap
+        for gap in changed_gaps(diff.base_coverage, diff.head_coverage)
+        if gap.key not in accepted
+    ]
+    if not changed:
+        return None
+    signals: List[str] = [f"changed_gaps={len(changed)}"]
+    return {
+        "kind": "coverage",
+        "change": "modified",
+        "id": CHANGED_GAPS_ID,
+        "score": CHANGED_GAPS_SCORE,
+        "severity": severity_from_score(CHANGED_GAPS_SCORE),
+        "signals": signals,
+        "reason": (
+            _counted(len(changed), "part", "parts")
+            + " of the input that the scan does not evaluate changed: "
+            + listed([gap.place for gap in changed])
+        ),
+        "gaps": [gap_record(gap) for gap in changed],
+    }
+
+
+def gap_record(gap: CoverageGap) -> Dict[str, str]:
+    return {"code": gap.code, "file": gap.file, "resource": gap.resource}
+
+
 def _network_change_reason(widened: List[str], narrowed: List[str]) -> str:
     parts = []
     if widened:
@@ -1449,6 +1496,9 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     inputs = excluded_inputs_finding(diff)
     if inputs is not None:
         findings.append(inputs)
+    unevaluated = changed_gaps_finding(diff)
+    if unevaluated is not None:
+        findings.append(unevaluated)
 
     findings.sort(key=lambda item: item["score"], reverse=True)
 

@@ -341,6 +341,11 @@
         "message": {
           "description": "What could not be evaluated.",
           "type": "string"
+        },
+        "content": {
+          "description": "SHA-256 of the source behind the gap, so that a change of it shows. Absent where the scan has none to compare.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
         }
       }
     },
@@ -772,6 +777,78 @@
         }
       }
     },
+    "coverage_finding": {
+      "description": "Changes behind coverage gaps that both sides have.",
+      "type": "object",
+      "required": [
+        "kind",
+        "change",
+        "id",
+        "score",
+        "severity",
+        "signals",
+        "reason",
+        "gaps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "coverage"
+        },
+        "change": {
+          "const": "modified"
+        },
+        "id": {
+          "const": "scan:changed_gaps"
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity": {
+          "$ref": "#/definitions/severity"
+        },
+        "signals": {
+          "description": "What the score is made of.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "description": "What changed, as text.",
+          "type": "string"
+        },
+        "gaps": {
+          "description": "The gaps behind which something changed, sorted.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "file",
+              "resource"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "description": "The code of the gap.",
+                "type": "string"
+              },
+              "file": {
+                "description": "The file of the gap.",
+                "type": "string"
+              },
+              "resource": {
+                "description": "The resource of the gap.",
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
     "risk": {
       "description": "The risk report of a diff.",
       "type": "object",
@@ -849,6 +926,9 @@
               },
               {
                 "$ref": "#/definitions/inputs_finding"
+              },
+              {
+                "$ref": "#/definitions/coverage_finding"
               }
             ]
           }

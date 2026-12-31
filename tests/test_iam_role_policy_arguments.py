@@ -666,10 +666,17 @@ def test_narrowed_trust_policy_keeps_the_head_score_when_unread_arguments_change
     findings, _, review = _compare(
         tmp_path, _role(first, TWO_SERVICES), _role(second, ONE_SERVICE)
     )
+    gap = (
+        "terraform.iam_policy_unresolved"
+        if "dynamic" in first
+        else "terraform.iam_attachment_unresolved"
+    )
 
     assert findings == [
         "[MEDIUM score=4] identity:iam_role:app (identity): node modified: "
         "policy_sha256, policy_statements, unmodeled_policies_sha256 changed, "
-        "1 grant removed"
+        "1 grant removed",
+        "[MEDIUM score=4] scan:changed_gaps: 1 part of the input that "
+        f"the scan does not evaluate changed: {gap} in main.tf (app)",
     ]
     assert review.count("    - unmodeled_policies_sha256: ") == 2

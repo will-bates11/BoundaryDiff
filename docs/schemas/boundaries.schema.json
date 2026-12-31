@@ -264,6 +264,11 @@
         "message": {
           "description": "What could not be evaluated.",
           "type": "string"
+        },
+        "content": {
+          "description": "SHA-256 of the source behind the gap, so that a change of it shows. Absent where the scan has none to compare.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
         }
       }
     },

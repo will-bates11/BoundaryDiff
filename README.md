@@ -237,6 +237,7 @@ unknown settings are rejected, and the file is limited to 1 MiB.
 | `require_complete_coverage` | none | Either side has a coverage gap or no coverage data. |
 | `require_same_version` | none | The two scans do not record the same BoundaryDiff version, or either records none. See [Artifact versions](#artifact-versions). |
 | `no_new_excluded_inputs` | none | The head lists a file under an excluded path that the base does not, or either scan does not record such files. See [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path). |
+| `no_new_coverage_gaps` | `changed` (`block` or `allow`; default `allow`) | The head has a coverage gap that the base does not, or either side has no coverage data. Under `block`, also when something changed behind a gap of both sides. See [Changes behind a gap](#changes-behind-a-gap). |
 | `require_network_isolation` | `directions` (`ingress`, `egress`; default both), `namespaces` (default every namespace) | A Kubernetes workload that the change adds is not isolated by a NetworkPolicy in a listed direction, or an existing workload loses isolation in one. |
 | `max_total_risk_score` | `threshold` (required, non-negative integer), `severity` (label for the violation, default `high`) | The sum of all finding scores is greater than `threshold`. |
 | `block_severity_at_or_above` | `severity` (`low`, `medium`, `high`, or `critical`; default `high`) | Any finding is at or above `severity`. |
@@ -264,24 +265,31 @@ exceptions:
   - excluded_input: chart/templates/web.yaml
     reason: Reviewed in the chart migration, CI scans the rendered output
     expires: 2027-03-31
+  - gap: terraform.resource_type_unmodeled
+    file: infra/queue.tf
+    resource: aws_sqs_queue_policy.jobs
+    reason: Lets in the account of the build system, reviewed in SEC-124
 ```
 
 An entry names a relationship by `from_node`, `to_node`, and `type`, a node by
-`node`, or a file under an excluded path by `excluded_input`. The IDs are those
+`node`, a file under an excluded path by `excluded_input`, or a coverage gap by
+`gap`, `file`, and `resource`. The IDs are those
 of `diff.json` and `diff.md`, the file is named as in the
-`coverage.excluded_inputs` of the head, and all of them are compared exactly:
+`coverage.excluded_inputs` of the head, a gap as in its `coverage.gaps`, where
+`gap` is the `code`, and all of them are compared exactly:
 there are no patterns.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `from_node`, `to_node`, `type` | all three, or one of the next two | The relationship that is accepted. `type` is a relationship type, such as `calls`. |
+| `from_node`, `to_node`, `type` | all three, or another form | The relationship that is accepted. `type` is a relationship type, such as `calls`. |
 | `node` | or another form | The node that is accepted. |
 | `excluded_input` | or another form | The file that is accepted under an excluded path (see [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path)). |
+| `gap`, `file`, `resource` | all three, or another form | The coverage gap that is accepted (see [Changes behind a gap](#changes-behind-a-gap)). |
 | `scope` | for an RBAC binding | Where the accepted binding grants its role: `namespace:<name>` for a RoleBinding, `cluster` for a ClusterRoleBinding. It is the `to_boundary` of the relationship. |
 | `reason` | yes | Why it is accepted. It is shown wherever the exception is used. |
 | `expires` | no | The last day the exception applies, as `YYYY-MM-DD`. The day is compared in UTC. From the next day on, the rules evaluate what it names again. |
 
-Unknown fields are rejected, and so are an entry that names two of the three or
+Unknown fields are rejected, and so are an entry that names two of the four or
 none, an `expires` that is not a date, and a second entry for the same thing.
 
 While an exception applies:
@@ -296,6 +304,9 @@ While an exception applies:
   finding `scan:excluded_inputs`. That finding is counted by the rules above
   until every new file is accepted. A side that does not record its excluded
   files is blocked in any case.
+- `no_new_coverage_gaps` does not count the gap, and neither does the finding
+  `scan:changed_gaps`, which is counted until every gap in it is accepted. A
+  side without coverage is blocked in any case.
 - `require_complete_coverage` and `require_same_version` are unchanged. They
   are about the scans and not about a node or a relationship.
 
@@ -2328,7 +2339,19 @@ rules:
   - type: require_complete_coverage
 ```
 
-The rule checks both sides and permits explicitly empty scans. Use trusted base
+A repository that has gaps can block the new ones instead:
+
+```yaml
+rules:
+  - type: no_new_coverage_gaps
+```
+
+A gap is told by its code, its file, and its resource. One that moves to
+another file with everything behind it is not new. Without either rule, a
+change that adds something the scan does not evaluate passes, and the reports
+are the only place that names it.
+
+`require_complete_coverage` checks both sides and permits explicitly empty scans. Use trusted base
 and head snapshots when gating changes. A snapshot pair makes it possible to
 verify both the change set and coverage, and to evaluate a legacy diff against
 newly generated coverage. Coverage describes the analysis of the supplied files
@@ -2337,6 +2360,37 @@ and is limited to what the scan can identify in them.
 The [labeled drift corpus](tests/drift_cases/README.md) specifies expected graph
 changes, coverage, and policy outcomes. It runs through the CLI in the
 installed-wheel validation suite.
+
+### Changes behind a gap
+
+Two scans with the same gap would hide a change of what the gap is about, such
+as another address range in a `dynamic` block. So a Terraform gap records a
+digest of what stands behind it, and a diff with a gap whose digest differs
+has one finding, `scan:changed_gaps`, of the kind `coverage` and with the
+score 4, which is `medium`. It names every such gap and not what changed,
+which only the source shows.
+
+- In source mode the digest covers the resource as it is written, the locals,
+  variables, data sources, and modules of its directory that it names, with
+  what those name in turn, and the files that `file()` and similar functions
+  read from a written path inside the scan. The gap for the modules of a file
+  covers the arguments of each. The scan opens no file outside `--path`, under
+  an [excluded](#excluding-paths) path, or behind a link.
+- In a plan it covers the planned values of the arguments that the
+  configuration writes, and for one that is unknown until apply what its
+  expression refers to. A sensitive value is left out, so a change of one does
+  not show.
+- White space, comments, `tags`, `description`, `depends_on`, `lifecycle`, and
+  `timeouts` are left out.
+- A digest does not say what a change does. An edit that grants nothing is a
+  finding as well, and so is one of a part of the resource that is evaluated.
+- Kubernetes gaps have no digest. A policy or an entry that is not evaluated
+  is a node that records one (see
+  [Policies of other kinds](#policies-of-other-kinds)).
+- An artifact of an older version has no digests, and a diff with one has no
+  such finding.
+
+To block such a change, set `changed: block` on `no_new_coverage_gaps`.
 
 ### Kubernetes workloads
 

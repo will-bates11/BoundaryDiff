@@ -10,6 +10,19 @@ rules:
     description: Fail on high or critical findings
     severity: high
 
+# What the rules above do not see. The scan names in its coverage what it
+# cannot evaluate, and a change that adds such a part passes without one of
+# these rules. "Scan coverage" in the README describes them.
+#
+#   # No new gap. Changes behind an existing gap are a medium finding, and
+#   # changed: block refuses them too.
+#   - type: no_new_coverage_gaps
+#     changed: block
+#   # No gap at all, on either side.
+#   - type: require_complete_coverage
+#   # No new file under a path that --exclude leaves out.
+#   - type: no_new_excluded_inputs
+
 # A reviewed exception accepts one relationship or one node and leaves the
 # rules in place for everything else. See "Exceptions" in the README.
 #

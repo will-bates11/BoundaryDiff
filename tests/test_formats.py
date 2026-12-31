@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import fastjsonschema
@@ -70,7 +71,7 @@ EVIDENCE = Evidence("k8s.yaml", None, "web")
 GENERATOR = Generator("boundarydiff", "0.0.1")
 WHOLE_COVERAGE = ScanCoverage.collect(
     ["k8s.yaml"],
-    [CoverageGap("k8s.service_exposure_unknown", "k8s.yaml", "web", "Unknown")],
+    [CoverageGap("a.b", "k8s.yaml", "web", "Unknown", "sha256:" + "1" * 64)],
     ["kubernetes-source"],
     2,
     ["vendor/"],
@@ -78,7 +79,12 @@ WHOLE_COVERAGE = ScanCoverage.collect(
 )
 # A base that read one more file and lists nothing under the excluded path.
 EARLIER_COVERAGE = ScanCoverage.collect(
-    ["k8s.yaml", "old.yaml"], WHOLE_COVERAGE.gaps, ["kubernetes-source"], 2, ["vendor/"]
+    ["k8s.yaml", "old.yaml"],
+    # The same gap with something else behind it.
+    [replace(WHOLE_COVERAGE.gaps[0], content="sha256:" + "0" * 64)],
+    ["kubernetes-source"],
+    2,
+    ["vendor/"],
 )
 PUBLIC = Node("endpoint:public", NodeType.ENDPOINT, "public", {}, [EVIDENCE])
 WEB = Node("workload:shop:web", NodeType.WORKLOAD, "web", {"host_network": True})
@@ -254,7 +260,8 @@ def test_coverage_writer_and_schema_have_the_same_fields():
     bare = coverage_to_dict(ScanCoverage.collect([], []))
     assert written(bare, schema) == set(schema["required"])
     gap = definition("boundaries", "gap")
-    assert set(whole["gaps"][0]) == set(gap["required"]) == set(gap["properties"])
+    assert set(whole["gaps"][0]) == set(gap["properties"])
+    assert set(gap["properties"]) - set(gap["required"]) == {"content"}
 
 
 def test_generator_writer_and_schema_have_the_same_fields():
@@ -301,11 +308,13 @@ def test_diff_writer_and_schema_have_the_same_fields():
     assert set(summary["required"]) == set(summary["properties"])
     assert sorted(whole["risk"]["summary"]["counts"]) == sorted(SEVERITIES)
     findings = {item["kind"]: item for item in whole["risk"]["findings"]}
-    for kind in ("node", "edge", "inputs"):
+    for kind in ("node", "edge", "inputs", "coverage"):
         finding = definition("diff", f"{kind}_finding")
         assert written(findings[kind], finding) == set(finding["properties"])
     inputs = definition("diff", "inputs_finding")
     assert set(inputs["required"]) == set(inputs["properties"])
+    coverage = definition("diff", "coverage_finding")
+    assert set(coverage["required"]) == set(coverage["properties"])
     # Removed records carry no risk, and a diff of graphs that no scan
     # command built has neither coverage nor a generator of its own scans.
     bare = _payload(head, BoundaryGraph([], []))
@@ -385,6 +394,9 @@ def _tree(root, kind):
     (root / "vendor").mkdir(parents=True)
     (root / "svc.yaml").write_text(SERVICE.format(kind=kind), encoding="utf-8")
     (root / "rbac.yaml").write_text(ROLE, encoding="utf-8")
+    (root / "main.tf").write_text(
+        f'module "a" {{\n  source = "./{kind}"\n}}\n', encoding="utf-8"
+    )
     (root / "vendor" / "bad.yaml").write_text("a: {{ b }}\n", encoding="utf-8")
     return root
 
@@ -445,7 +457,7 @@ def test_real_diff_satisfies_the_schema(outputs):
     VALID["diff"](diff)
     assert diff["added_edges"] and diff["risk"]["findings"]
     kinds = {item["kind"] for item in diff["risk"]["findings"]}
-    assert kinds == {"node", "edge", "inputs"}
+    assert kinds == {"node", "edge", "inputs", "coverage"}
     assert diff["snapshot_generators"]["base"] == diff["generator"]
 
 
@@ -813,10 +825,10 @@ def documented_score(finding):
     """The score of a finding by the tables of the reference alone."""
     base = {row[0].strip("`"): int(row[1]) for row in rows("### Base scores")}
     points = {row[0].strip("`"): row[2] for row in rows("## Risk signals")}
-    # A finding about the inputs of the scan has no base score.
+    # A finding about the scan has no base score.
     score = (
         0
-        if finding["kind"] == "inputs"
+        if finding["kind"] in ("inputs", "coverage")
         else base[finding.get("edge_type") or finding["node_type"]]
     )
     counted = set()

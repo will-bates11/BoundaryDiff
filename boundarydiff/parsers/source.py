@@ -3,7 +3,7 @@ import re
 import stat
 from collections.abc import Callable
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator, Tuple
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -209,6 +209,26 @@ def source_file(path: Path, suffixes: Tuple[str, ...]) -> Tuple[str, str]:
         raise ValueError(f"{path.name}: expected a YAML manifest")
     resolved = path.parent.resolve() / path.name
     return path.name, read_regular(resolved, path.name)
+
+
+def read_beside(root: str, exclusions: PathExclusions, relative: str) -> str | None:
+    """The text of a file that an input names, by its path from the root of
+    the scan. None for one that is outside the root, excluded, no regular file
+    of the scan, or not text. Only a digest of it is kept."""
+    parts = relative.split("/")
+    # Refused before the file system sees it. This reads an absolute path of
+    # either kind of system, whichever the scan runs on.
+    if (
+        ".." in parts
+        or PureWindowsPath(relative).anchor
+        or not SKIPPED_DIRECTORIES.isdisjoint(parts)
+        or exclusions.covering(relative) is not None
+    ):
+        return None
+    try:
+        return read_regular(Path(root).resolve().joinpath(*parts), relative)
+    except ValueError:
+        return None
 
 
 def read_regular(path: Path, relative: str) -> str:

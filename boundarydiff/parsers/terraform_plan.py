@@ -1,6 +1,7 @@
 import re
 from collections.abc import Callable, Sequence
-from functools import partial
+from dataclasses import replace
+from functools import cache, partial
 from pathlib import Path
 
 from boundarydiff.diff.diff import edge_key
@@ -98,7 +99,12 @@ from boundarydiff.parsers.open_endpoints import (
     open_edge,
 )
 from boundarydiff.parsers.open_endpoints import DEFAULT_GROUP as DEFAULT_GROUP_TYPE
-from boundarydiff.parsers.plan_documents import Known, PlanDocuments, marked
+from boundarydiff.parsers.plan_documents import (
+    Known,
+    PlanDocuments,
+    marked,
+    planned_content,
+)
 from boundarydiff.parsers.plan_references import (
     GROUP,
     POLICY,
@@ -2351,7 +2357,30 @@ def parse_terraform_plan(
     edges.extend(collection_policies.relate(nodes, named_principal, endpoint_groups))
     for owner, code, message in collection_policies.gaps:
         record_gap(owner, code, message)
-    coverage = ScanCoverage.collect((path.name,), gaps, ("terraform-plan",), unmodeled)
+    behind = {resource["address"]: (resource, module) for resource, module in resources}
+
+    @cache
+    def content(address: str) -> str:
+        """The digest of what the plan says of a resource."""
+        if address not in behind:
+            return ""
+        resource, module = behind[address]
+        change = changes.get(address, {})
+        return planned_content(
+            resource.get("values"),
+            _expressions(
+                _configured(module.written, resource["type"], resource["name"])
+            ),
+            change.get("after_unknown"),
+            [change.get("after_sensitive"), resource.get("sensitive_values")],
+        )
+
+    coverage = ScanCoverage.collect(
+        (path.name,),
+        (replace(gap, content=content(gap.resource)) for gap in gaps),
+        ("terraform-plan",),
+        unmodeled,
+    )
     return BoundaryGraph(
         list(nodes.values()),
         list({edge_key(edge): edge for edge in edges}.values()),
