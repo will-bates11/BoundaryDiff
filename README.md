@@ -61,6 +61,11 @@ rules may change before 1.0.
     `aws_lightsail_database`, `aws_neptunegraph_graph`, typed as datastores,
     with the security groups they are in and whether they are reached from
     the internet
+  - `aws_efs_mount_target`, `aws_s3files_mount_target`,
+    `aws_fsx_lustre_file_system`, `aws_fsx_ontap_file_system`,
+    `aws_fsx_openzfs_file_system`, `aws_fsx_windows_file_system`,
+    `aws_fsx_file_cache`, `aws_finspace_kx_cluster`, typed as datastores,
+    with the security groups they are in
   - `aws_db_proxy`, `aws_db_proxy_endpoint`, `aws_redshift_endpoint_access`,
     `aws_redshiftserverless_endpoint_access`,
     `aws_neptunegraph_private_graph_endpoint`,
@@ -642,6 +647,14 @@ These Terraform resource types are `datastore` nodes, in source mode and with
 | `aws_lightsail_database` | none, see below | `publicly_accessible`, false when unset |
 | `aws_neptunegraph_graph` | those of its private graph endpoints, which are their own nodes | `public_connectivity`, false when unset |
 | `aws_neptunegraph_private_graph_endpoint` | `vpc_security_group_ids` | none |
+| `aws_efs_mount_target` | `security_groups` | none |
+| `aws_s3files_mount_target` | `security_groups` | none |
+| `aws_fsx_lustre_file_system` | `security_group_ids` | none |
+| `aws_fsx_ontap_file_system` | `security_group_ids` | none |
+| `aws_fsx_openzfs_file_system` | `security_group_ids` | none |
+| `aws_fsx_windows_file_system` | `security_group_ids` | none |
+| `aws_fsx_file_cache` | `security_group_ids` | none |
+| `aws_finspace_kx_cluster` | `security_group_ids` in `vpc_configuration` | none |
 | `aws_db_proxy` | `vpc_security_group_ids` | none |
 | `aws_db_proxy_endpoint` | `vpc_security_group_ids` | none |
 | `aws_redshift_endpoint_access` | `vpc_security_group_ids` | none |
@@ -655,7 +668,9 @@ A message broker is in the table because it holds the messages of its
 clients. An SQS queue is not: IAM alone reaches it. A proxy or a VPC endpoint
 in front of a datastore is in the table because what reaches it reaches the
 data, as a Kubernetes Service in front of a datastore is one. Which datastore
-is behind it is not recorded.
+is behind it is not recorded. A file system is in the table by the resource
+that has the security groups: for EFS and S3 Files that is the mount target,
+and one file system can have a mount target in each zone.
 
 - **Security groups.** A datastore is related to each security group it is
   in, from the group to the datastore, as `crosses_boundary` with the reason
@@ -854,9 +869,9 @@ These AWS types are not datastore nodes:
   `aws_elasticache_global_replication_group` are containers. They have no
   security group and no public setting, and the clusters in them are typed
   themselves. They are counted as resources that are not modeled.
-- File systems (EFS and FSx) and FinSpace kdb clusters are counted as
-  resources that are not modeled
-  ([#87](https://github.com/will-bates11/BoundaryDiff/issues/87)).
+- `aws_efs_file_system` and `aws_s3files_file_system` are in no security
+  group. Their mount targets are typed, and the file systems themselves are
+  counted. Their file system policies are not evaluated.
 - Datastores that IAM alone reaches, other than S3 buckets and DynamoDB
   tables, are counted too: Aurora DSQL, Keyspaces, Timestream for LiveAnalytics,
   QLDB, S3 Tables, and S3 Vectors
@@ -3290,8 +3305,7 @@ Detection:
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
-  File systems ([#87](https://github.com/will-bates11/BoundaryDiff/issues/87))
-  and the datastores that IAM alone reaches, other than buckets and tables
+  The datastores that IAM alone reaches, other than buckets and tables
   ([#88](https://github.com/will-bates11/BoundaryDiff/issues/88)), are counted
   as not modeled.
 - A database proxy or a VPC endpoint is typed as a datastore without a

@@ -6,7 +6,9 @@ plan mode. A datastore that is reached through IAM alone, such as a bucket or
 a table, has neither and is not typed.
 
 A message broker is typed here too: it holds the messages of its clients. So
-is a proxy or a VPC endpoint in front of a datastore, because what reaches it
+is a file system, by what has its security groups, which for EFS and S3 Files
+is the mount target in a subnet and not the file system behind it. So is a
+proxy or a VPC endpoint in front of a datastore, because what reaches it
 reaches the data.
 
 A datastore that names no security group is in the default group of its VPC.
@@ -163,6 +165,17 @@ DATASTORE_TYPES: Dict[str, DatastoreType] = {
             ("public_connectivity",), "public_connectivity", True, False
         ),
     ),
+    # File systems, and the clusters of a kdb database.
+    "aws_efs_mount_target": DatastoreType("security_groups"),
+    "aws_finspace_kx_cluster": DatastoreType(
+        "security_group_ids", block="vpc_configuration"
+    ),
+    "aws_fsx_file_cache": DatastoreType("security_group_ids"),
+    "aws_fsx_lustre_file_system": DatastoreType("security_group_ids"),
+    "aws_fsx_ontap_file_system": DatastoreType("security_group_ids"),
+    "aws_fsx_openzfs_file_system": DatastoreType("security_group_ids"),
+    "aws_fsx_windows_file_system": DatastoreType("security_group_ids"),
+    "aws_s3files_mount_target": DatastoreType("security_groups"),
     # Proxies and VPC endpoints in front of a datastore.
     "aws_db_proxy": DatastoreType("vpc_security_group_ids"),
     "aws_db_proxy_endpoint": DatastoreType("vpc_security_group_ids"),

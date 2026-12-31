@@ -52,11 +52,19 @@ ARGUMENTS = {
     "aws_opensearchserverless_vpc_endpoint": "security_group_ids",
     "aws_redshift_endpoint_access": "vpc_security_group_ids",
     "aws_redshiftserverless_endpoint_access": "vpc_security_group_ids",
+    "aws_efs_mount_target": "security_groups",
+    "aws_fsx_file_cache": "security_group_ids",
+    "aws_fsx_lustre_file_system": "security_group_ids",
+    "aws_fsx_ontap_file_system": "security_group_ids",
+    "aws_fsx_openzfs_file_system": "security_group_ids",
+    "aws_fsx_windows_file_system": "security_group_ids",
+    "aws_s3files_mount_target": "security_groups",
 }
 # Types whose security groups are in a nested block, and that are inside a
 # VPC whatever the block says. tests/test_terraform_datastore_settings.py.
 BLOCKS = [
     "aws_elasticsearch_vpc_endpoint",
+    "aws_finspace_kx_cluster",
     "aws_msk_cluster",
     "aws_msk_serverless_cluster",
     "aws_opensearch_vpc_endpoint",
@@ -209,6 +217,41 @@ def test_reproduction_is_complete_for_the_command(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "Scan coverage: complete (1 inputs, 0 gaps)" in result.output
+
+
+FILES = """
+resource "aws_security_group" "app" {
+  name = "app"
+}
+
+resource "aws_security_group" "files" {
+  name = "files"
+%s}
+
+resource "aws_efs_mount_target" "files" {
+  file_system_id  = aws_efs_file_system.files.id
+  subnet_id       = "subnet-1"
+  security_groups = [aws_security_group.files.id]
+}
+
+resource "aws_efs_file_system" "files" {}
+"""
+
+
+def test_path_to_a_file_system_is_a_path_to_a_datastore(tmp_path):
+    base = source(tmp_path / "base", FILES % "")
+    head = source(tmp_path / "head", FILES % RULE.replace("27017", "2049"))
+
+    found = findings(assess_diff_risk(compute_diff(base, head), head))
+
+    score, severity, signals = found["boundary:app->boundary:files:crosses_boundary"]
+    assert (score, severity) == (8, "high")
+    assert "sensitive_destination" in signals
+    # The mount target has the security groups. The file system is counted.
+    assert types(head)["datastore:aws_efs_mount_target:files"] == NodeType.DATASTORE
+    assert "datastore:aws_efs_file_system:files" not in types(head)
+    assert gaps(head) == []
+    assert head.coverage.unmodeled_resources == 1
 
 
 # A domain in source mode.

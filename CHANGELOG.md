@@ -7,8 +7,21 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- AWS file systems are datastores, in a source scan and with
+  `--terraform-plan`: `aws_efs_mount_target`, `aws_s3files_mount_target`,
+  `aws_fsx_lustre_file_system`, `aws_fsx_ontap_file_system`,
+  `aws_fsx_openzfs_file_system`, `aws_fsx_windows_file_system`, and
+  `aws_fsx_file_cache`, and so is the kdb cluster `aws_finspace_kx_cluster`.
+  They were counted. A rule into a security group of one scores 3 higher, and
+  one that names no security group is a
+  `terraform.datastore_security_group_default` coverage gap. See
+  [Datastores](README.md#datastores).
+
 ### Changed
 
+- The first diff across this upgrade reports every AWS file system as new.
 - A Kubernetes workload that runs a message broker (Kafka, RabbitMQ, Redpanda,
   Pulsar, or ActiveMQ) is a datastore, as the brokers of AWS are, and so is a
   Service in front of it. A new path to one scores 3 higher. The first diff

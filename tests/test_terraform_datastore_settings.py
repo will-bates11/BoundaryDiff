@@ -26,6 +26,7 @@ BLOCKS = {
     SERVERLESS: ("vpc_config", "security_group_ids"),
     "aws_opensearch_vpc_endpoint": ("vpc_options", "security_group_ids"),
     "aws_elasticsearch_vpc_endpoint": ("vpc_options", "security_group_ids"),
+    "aws_finspace_kx_cluster": ("vpc_configuration", "security_group_ids"),
 }
 GRAPH = "aws_neptunegraph_graph"
 # The types whose default a plan leaves null or unknown.

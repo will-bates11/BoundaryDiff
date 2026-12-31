@@ -46,6 +46,14 @@ GROUPS = {
     "aws_mq_broker": "security_groups",
     "aws_rds_shard_group": None,
     "aws_lightsail_database": None,
+    # A file system holds data like a database.
+    "aws_efs_mount_target": "security_groups",
+    "aws_fsx_file_cache": "security_group_ids",
+    "aws_fsx_lustre_file_system": "security_group_ids",
+    "aws_fsx_ontap_file_system": "security_group_ids",
+    "aws_fsx_openzfs_file_system": "security_group_ids",
+    "aws_fsx_windows_file_system": "security_group_ids",
+    "aws_s3files_mount_target": "security_groups",
     # What stands in front of a datastore is a way to its data.
     "aws_db_proxy": "vpc_security_group_ids",
     "aws_db_proxy_endpoint": "vpc_security_group_ids",
