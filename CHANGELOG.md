@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.48.0 - 2026-12-30
+
 ### Added
 
 - `aws_eks_pod_identity_association` relates the service account that it names
