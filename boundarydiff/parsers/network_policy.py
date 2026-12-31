@@ -26,6 +26,8 @@ PRIVATE_RANGES = tuple(
 NAMESPACE_NAME_LABEL = "kubernetes.io/metadata.name"
 NAMESPACE_PEER_PREFIX = "endpoint:namespace:"
 PODS_PEER_PREFIX = "endpoint:pods:"
+# A NetworkPolicy that selects no workload of the scan.
+POLICY_PREFIX = "boundary:network_policy:"
 # Whether the operator of a selector expression takes values.
 OPERATORS = {"In": True, "NotIn": True, "Exists": False, "DoesNotExist": False}
 # The longest record of what the policies of one direction select, as compact
@@ -76,6 +78,43 @@ def _matches(labels: dict[str, str], selector: dict, complete: bool) -> bool | N
         if not checks[operator]:
             return False
     return None if unknown else True
+
+
+def behind_service(service: Workload, pods: list[Workload]) -> Workload:
+    """A Service with the labels that all the pods it selects carry. The pods
+    are those of its namespace.
+
+    It keeps the labels of its selector alone where the scan holds none of
+    these pods, or holds pods that it only may select.
+    """
+    found: list[dict[str, str]] = []
+    complete = True
+    if not isinstance(service.labels, dict):
+        return service
+    for workload in pods:
+        if not isinstance(workload.labels, dict):
+            return service
+        match = _matches(
+            workload.labels, {"matchLabels": service.labels}, workload.complete_labels
+        )
+        if match is None:
+            return service
+        if match:
+            found.append(workload.labels)
+            complete = complete and workload.complete_labels
+    if not found:
+        return service
+    shared = {
+        key: value
+        for key, value in found[0].items()
+        if all(key in labels and labels[key] == value for labels in found)
+    }
+    return Workload(
+        service.id,
+        service.namespace,
+        shared,
+        complete and all(len(labels) == len(shared) for labels in found),
+    )
 
 
 def selects(
@@ -199,6 +238,11 @@ class OutsidePeers:
     naming one more shows although another holds a workload of the scan. A
     workload that the peer may select counts as held: the peer is then a
     coverage gap and no node.
+
+    A peer that selects namespaces by their labels has a node for each
+    declared namespace that it takes and that holds no such workload, next to
+    the one for the selector: a namespace that gains the label is let in, and
+    no policy changes.
     """
 
     def __init__(
@@ -208,56 +252,65 @@ class OutsidePeers:
         self.namespace_labels = namespace_labels
         self.known: dict[str, OutsidePeer] = {}
 
-    def of(self, namespaces: Any, pods: Any) -> list[OutsidePeer]:
-        names = _named_namespaces(namespaces)
-        pod_text = selector_text(pods)
-        pod_labels = _implied_labels(pods)
-        held = {
+    def _held(self, namespaces: Any, pods: Any) -> set[str]:
+        """The namespaces of the workloads that the peer selects or may."""
+        return {
             workload.namespace
             for workload in self.workloads
             if selects((namespaces, pods), workload, self.namespace_labels) is not False
         }
+
+    def in_scan(self, namespaces: Any, pods: Any) -> bool:
+        """Whether a peer that names at most one namespace selects, or may
+        select, a workload of the scan."""
+        return bool(self._held(namespaces, pods))
+
+    def _in_namespace(self, name: str, pods: Any) -> OutsidePeer:
+        pod_text = selector_text(pods)
+        text = f"{NAMESPACE_NAME_LABEL}={name}"
+        scope = f"{text}:{pod_text}"
+        return OutsidePeer(
+            PODS_PEER_PREFIX + scope if pod_text else NAMESPACE_PEER_PREFIX + name,
+            f"pods {scope}" if pod_text else f"namespace {name}",
+            text,
+            pod_text,
+            {**self.namespace_labels.get(name, {}), NAMESPACE_NAME_LABEL: name},
+            name in self.namespace_labels,
+            _implied_labels(pods),
+        )
+
+    def _declared(self, namespaces: Any) -> list[str]:
+        """The declared namespaces that a selector takes by their labels. The
+        selector of every namespace takes a new one without any label."""
+        if not _requirements(namespaces):
+            return []
+        return [
+            name
+            for name, labels in sorted(self.namespace_labels.items())
+            if _matches({**labels, NAMESPACE_NAME_LABEL: name}, namespaces, True)
+        ]
+
+    def of(self, namespaces: Any, pods: Any) -> list[OutsidePeer]:
+        names = _named_namespaces(namespaces)
+        held = self._held(namespaces, pods)
+        found = []
         if names is None:
-            if held:
-                return []
-            text = selector_text(namespaces)
-            scope = f"{text}:{pod_text}"
-            found = [
-                OutsidePeer(
-                    PODS_PEER_PREFIX + scope,
-                    f"pods {scope}",
-                    text,
-                    pod_text,
-                    _implied_labels(namespaces),
-                    False,
-                    pod_labels,
-                )
-            ]
-        else:
-            found = []
-            for name in names:
-                if name in held:
-                    continue
-                text = f"{NAMESPACE_NAME_LABEL}={name}"
-                scope = f"{text}:{pod_text}"
+            names = self._declared(namespaces)
+            if not held:
+                text = selector_text(namespaces)
+                scope = f"{text}:{selector_text(pods)}"
                 found.append(
                     OutsidePeer(
-                        (
-                            PODS_PEER_PREFIX + scope
-                            if pod_text
-                            else NAMESPACE_PEER_PREFIX + name
-                        ),
-                        f"pods {scope}" if pod_text else f"namespace {name}",
+                        PODS_PEER_PREFIX + scope,
+                        f"pods {scope}",
                         text,
-                        pod_text,
-                        {
-                            **self.namespace_labels.get(name, {}),
-                            NAMESPACE_NAME_LABEL: name,
-                        },
-                        name in self.namespace_labels,
-                        pod_labels,
+                        selector_text(pods),
+                        _implied_labels(namespaces),
+                        False,
+                        _implied_labels(pods),
                     )
                 )
+        found += [self._in_namespace(name, pods) for name in names if name not in held]
         for peer in found:
             self.known.setdefault(peer.id, peer)
         return found
@@ -302,7 +355,7 @@ def admitted_records(
             ]
         }
         records.append(
-            {**record, "ports": ports, "in_scan": not outside.of(scope, pods)}
+            {**record, "ports": ports, "in_scan": outside.in_scan(scope, pods)}
         )
     return records
 
@@ -338,6 +391,16 @@ def covers(selectors: Selectors, peer: OutsidePeer) -> bool:
     return _covers(
         namespaces, peer.namespaces, peer.namespace_labels, peer.complete_namespace
     ) and _covers(pods, peer.pods, peer.pod_labels, False)
+
+
+def may_cover(selectors: Selectors, peer: OutsidePeer) -> bool:
+    """Whether the selectors may select a pod of an outside peer."""
+    namespaces, pods = selectors
+    return (
+        _matches(peer.namespace_labels, namespaces, peer.complete_namespace)
+        is not False
+        and _matches(peer.pod_labels, pods, False) is not False
+    )
 
 
 def _workload_peers(
@@ -407,7 +470,8 @@ def cidr_peer(block: dict) -> tuple[Node, str, Exposure] | None:
 
 def _policy_types(spec: dict) -> list[str]:
     policy_types = spec.get("policyTypes")
-    if policy_types is None:
+    if policy_types is None or policy_types == []:
+        # The API server fills in an empty list as it does an absent one.
         policy_types = ["Ingress", "Egress"] if spec.get("egress") else ["Ingress"]
     return policy_types
 
@@ -428,6 +492,10 @@ def _targets(policy: dict, workloads: list[Workload]) -> tuple[list[str], set[st
     return selected, undetermined - set(selected)
 
 
+# The states of a workload, the open one first.
+OPENNESS = ("unrestricted", "unknown", "isolated")
+
+
 def isolation_states(
     policies: list[dict], workloads: list[Workload]
 ) -> dict[str, dict[str, str]]:
@@ -438,21 +506,24 @@ def isolation_states(
     peer otherwise. Removing the last selecting policy therefore widens access
     without adding a relationship, so the state itself has to be recorded.
     """
-    states = {
-        workload.id: {"ingress": "unrestricted", "egress": "unrestricted"}
-        for workload in workloads
-    }
-    for policy in policies:
-        selected, undetermined = _targets(policy, workloads)
-        for policy_type in _policy_types(policy["doc"]["spec"]):
-            direction = str(policy_type).lower()
-            if direction not in ("ingress", "egress"):
-                continue
-            for workload_id in undetermined:
-                if states[workload_id][direction] != "isolated":
-                    states[workload_id][direction] = "unknown"
-            for workload_id in selected:
-                states[workload_id][direction] = "isolated"
+    states: dict[str, dict[str, str]] = {}
+    for workload in workloads:
+        own = {"ingress": "unrestricted", "egress": "unrestricted"}
+        for policy in policies:
+            selected, undetermined = _targets(policy, [workload])
+            for policy_type in _policy_types(policy["doc"]["spec"]):
+                direction = str(policy_type).lower()
+                if direction not in own:
+                    continue
+                if selected:
+                    own[direction] = "isolated"
+                elif undetermined and own[direction] != "isolated":
+                    own[direction] = "unknown"
+        # Two workloads of one name are one node, which is as open as the
+        # more open of them.
+        held = states.setdefault(workload.id, own)
+        for direction, state in own.items():
+            held[direction] = min(held[direction], state, key=OPENNESS.index)
     return states
 
 
@@ -496,6 +567,61 @@ def policy_peers(
     return {target: of_direction for target in _targets(policy, workloads)[0]}
 
 
+def _peer_entries(rule: dict, key: str, namespace: str) -> list[dict]:
+    """The peers of a rule in the form of a record, address ranges as well."""
+    ports = sorted({_port_text(port) for port in rule.get("ports", [])})
+    entries: list[dict] = []
+    for peer in rule.get(key) or [{}]:
+        if "ipBlock" in peer:
+            block = {"network": str(ip_network(peer["ipBlock"]["cidr"]))}
+            excluded = peer["ipBlock"].get("except", [])
+            if excluded:
+                block["except"] = sorted(str(ip_network(cidr)) for cidr in excluded)
+            entries.append(block)
+        elif peer:
+            named = {"matchLabels": {NAMESPACE_NAME_LABEL: namespace}}
+            entries += peer_records(
+                peer.get("namespaceSelector", named), peer.get("podSelector", {})
+            )
+        else:
+            entries += [{"network": "0.0.0.0/0"}, {"network": "::/0"}]
+            entries += peer_records({}, {})
+    return [{**entry, "ports": ports} for entry in entries]
+
+
+def policy_node(policy: dict) -> Node:
+    """A NetworkPolicy that selects no workload of the scan, with what it
+    gives every pod that it selects in the records of a workload. Removing it
+    or changing it shows although no workload does."""
+    spec = policy["doc"]["spec"]
+    isolation = {"ingress": "unrestricted", "egress": "unrestricted"}
+    peers = {}
+    for direction, key in (("ingress", "from"), ("egress", "to")):
+        if direction.capitalize() in _policy_types(spec):
+            isolation[direction] = "isolated"
+            peers[direction] = bounded_record(
+                sorted_records(
+                    [
+                        entry
+                        for rule in spec.get(direction, [])
+                        for entry in _peer_entries(rule, key, policy["namespace"])
+                    ]
+                )
+            )
+    named = {"matchLabels": {NAMESPACE_NAME_LABEL: policy["namespace"]}}
+    return Node(
+        f"{POLICY_PREFIX}{policy['namespace']}:{policy['name']}",
+        NodeType.BOUNDARY,
+        policy["name"],
+        {
+            "network_isolation": isolation,
+            "network_peers": peers,
+            "policy_subject": peer_records(named, spec["podSelector"]),
+        },
+        [Evidence(file=policy["file"], resource_name=policy["name"])],
+    )
+
+
 def network_policy_graph(
     policy: dict,
     workloads: list[Workload],
@@ -516,6 +642,10 @@ def network_policy_graph(
         diagnostics.add("target selector has incomplete pod labels")
     if not targets:
         diagnostics.add("target selector matched no modeled workloads")
+    if not targets and not undetermined:
+        # The state of a workload that it may select is a record already.
+        own = policy_node(policy)
+        nodes[own.id] = own
 
     policy_types = _policy_types(spec)
     for direction, key in (("Ingress", "from"), ("Egress", "to")):

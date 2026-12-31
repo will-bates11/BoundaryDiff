@@ -48,6 +48,7 @@ from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
+    behind_service,
     bounded_record,
     isolation_states,
     network_policy_graph,
@@ -976,6 +977,21 @@ def _parse_k8s_manifests(
             for pod_namespace, labels in host_network_pods
         ):
             host_network.add(node_id)
+    # A Service stands for the pods behind it. Where these are in the scan,
+    # their labels say what a policy selects and its selector does not. The
+    # workload of its own name is the same node and has the state of its pods.
+    owned = {deployment["id"] for deployment in pod_owners}
+    services = [workload for workload in workloads if workload.id not in owned]
+    workloads = [workload for workload in workloads if workload.id in owned]
+    if policies or cluster_policies:
+        pods: dict[str, list[Workload]] = {}
+        for workload in workloads:
+            pods.setdefault(workload.namespace, []).append(workload)
+        services = [
+            behind_service(service, pods.get(service.namespace, []))
+            for service in services
+        ]
+    workloads += services
     # A declaration decides for its node, whatever the scan detected.
     for node_id, is_datastore in datastore_declared.items():
         nodes_by_id[node_id].type = (
@@ -1347,11 +1363,15 @@ def _parse_k8s_manifests(
         # What a policy admits says nothing of a workload that is open to
         # every peer, or that may be, or whose pods a cluster-wide Deny of
         # every pod closes first.
+        # Where a policy that is not read may apply as well, a policy that
+        # selects the pods still says what it admits.
         denied = cluster_wide.denies.get(node_id, {})
         isolated = [
             direction
-            for direction, state in isolation.items()
-            if state == "isolated" and denied.get(direction) != "all_pods"
+            for direction, state in selection[node_id].items()
+            if state == "isolated"
+            and node_id not in host_network
+            and denied.get(direction) != "all_pods"
         ]
         if isolated:
             by_policy = admitted.get(node_id, {})

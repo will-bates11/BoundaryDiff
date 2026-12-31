@@ -40,6 +40,9 @@ KUBERNETES_PREFIXES = (
     "identity:group:",
     "boundary:rbac_role:",
     "boundary:rbac_cluster_role:",
+    # A network policy that selects no workload of the scan.
+    "boundary:network_policy:",
+    "boundary:cluster_network_policy:",
     # The pods that a network policy names and the scan does not hold.
     "endpoint:namespace:",
     "endpoint:pods:",

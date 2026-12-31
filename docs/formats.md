@@ -228,11 +228,13 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:azure_identity:<client ID>` | `identity` | The Azure identity that an `azure.workload.identity/client-id` annotation of a ServiceAccount names, by its client ID in lower case. |
 | `boundary:rbac_role:<namespace>:<name>` | `boundary` | A Role. |
 | `boundary:rbac_cluster_role:<name>` | `boundary` | A ClusterRole. |
+| `boundary:network_policy:<namespace>:<name>` | `boundary` | A NetworkPolicy that selects no workload of the scan. |
+| `boundary:cluster_network_policy:<kind>:<name>` | `boundary` | An evaluated AdminNetworkPolicy, BaselineAdminNetworkPolicy, or ClusterNetworkPolicy that selects no workload of the scan. |
 | `endpoint:public` | `endpoint` | The internet. |
 | `endpoint:private` | `endpoint` | The private network around a cluster or a load balancer. |
 | `endpoint:network:any` | `endpoint` | The peers of a network policy rule that names none, which is every peer. |
 | `endpoint:cidr:<block>` | `endpoint` | A CIDR block that a network policy rule names. |
-| `endpoint:namespace:<namespace>` | `endpoint` | Every pod of a namespace that a network policy rule names and in which it selects no workload of the scan. |
+| `endpoint:namespace:<namespace>` | `endpoint` | Every pod of a namespace that a network policy rule names, or takes by the labels of its Namespace, and in which it selects no workload of the scan. |
 | `endpoint:pods:<namespace selector>:<pod selector>` | `endpoint` | The pods of any other network policy peer that selects no workload of the scan, by its two selectors in the form that kubectl takes, as in `endpoint:pods:team=ops:app=scraper`. An empty selector selects everything. |
 | `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route. `*` for an Ingress rule that names none. |
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
@@ -296,10 +298,12 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `aggregation_rule` | ClusterRole | The `aggregationRule` as written, when there is one. |
 | `aggregation_labels` | ClusterRole | The labels of the role that can decide aggregation, as an object. |
 | `aggregation_label_keys` | ClusterRole | The label keys named with `--aggregation-label-key`, when any are. |
-| `network_isolation` | Kubernetes workload | An object with `ingress` and `egress`, each `isolated`, `unrestricted`, or `unknown`: whether a NetworkPolicy selects the workload in that direction. |
-| `cluster_network_deny` | Kubernetes workload | An object with `ingress` and `egress`, each `all_pods`, `some`, `unknown`, or `none`: what a `Deny` of a cluster-wide network policy covers on the workload. Absent where no `Deny` applies or may apply. |
-| `network_peers` | Kubernetes workload | An object with a key for each direction in which the workload is `isolated`: the list of the label selectors that a NetworkPolicy, or an `Allow` of the admin tier of a cluster-wide policy, admits. An entry has `namespaces` and `pods`, each a list of `[key, operator, values]`, `ports` as text (empty for all), and `in_scan`, which is `false` where a node of its own stands for the peer. A direction that a cluster-wide `Deny` of every pod closes is left out. A list of more than 16384 characters is its digest, as in `sha256:<hex>`. |
-| `cluster_network_rules` | Kubernetes workload | An object with a key for each direction whose `cluster_network_deny` is `some`: the rules up to the last `Deny`, in order. A rule has `action` (`allow`, `deny`, or `pass`), `tier` (`admin` or `baseline`), `order` (the position of its priority, and of its policy among those of that priority), `peers` (each `namespaces` and `pods` as above, or `network`), and `ports`. A direction in which a policy only may select the workload is left out. A long list is a digest, as above. |
+| `policy_subject` | Network policy | The selectors of the pods that the policy selects, as a list of objects with `namespaces` and `pods` as in `network_peers`. |
+| `policy_order` | Cluster-wide network policy | An object with the `tier`, `admin` or `baseline`, and the `priority`. |
+| `network_isolation` | Kubernetes workload, NetworkPolicy without one | An object with `ingress` and `egress`, each `isolated`, `unrestricted`, or `unknown`: whether a NetworkPolicy selects the workload in that direction. |
+| `cluster_network_deny` | Kubernetes workload, cluster-wide network policy | An object with `ingress` and `egress`, each `all_pods`, `some`, `unknown`, or `none`: what a `Deny` of a cluster-wide network policy covers on the workload. Absent where no `Deny` applies or may apply. |
+| `network_peers` | Kubernetes workload, network policy | An object with a key for each direction in which a NetworkPolicy selects the workload: the list of the label selectors that a NetworkPolicy, or an `Allow` of the admin tier of a cluster-wide policy, admits. An entry has `namespaces` and `pods`, each a list of `[key, operator, values]`, `ports` as text (empty for all), and `in_scan`, which is `false` where a node of its own stands for the peer. An `Allow` that a `Pass` stands in front of has `after_pass`, the peers of the `Pass` rules with their ports, or a digest of more than 50 of them. On the node of a policy there is no `in_scan`, and an address range is an entry with `network` and, when it has exceptions, `except`. A direction that a cluster-wide `Deny` of every pod closes is left out. A list of more than 16384 characters is its digest, as in `sha256:<hex>`. |
+| `cluster_network_rules` | Kubernetes workload, cluster-wide network policy | An object with a key for each direction whose `cluster_network_deny` is `some`: the rules up to the last `Deny`, in order. A rule has `action` (`allow`, `deny`, or `pass`), `tier` (`admin` or `baseline`), `order` (the position of its priority, and of its policy among those of that priority), `peers` (each `namespaces` and `pods` as above, or `network`), and `ports`. A direction in which a policy only may select the workload is left out. A long list is a digest, as above. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
 | `policy_sha256` | IAM role, IAM policy, bucket or table with a policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. For a bucket with several policies, of all of them. |
 | `policy_statements` | IAM role, IAM policy, bucket or table with a policy | The statements of that document as written, or as a plan holds them, when the scan can read them. An escaped template start such as `$${aws:username}` keeps its escape in a source scan, which tells it from a reference. Absent for a bucket with several policies. |
@@ -571,7 +575,7 @@ A finding:
 | Field | Type | Present | Meaning |
 | --- | --- | --- | --- |
 | `kind` | string | always | `node`, `edge`, or `inputs`. |
-| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. `excluded` on an inputs finding. |
+| `change` | string | always | `added`, or `modified` for a node or relationship that is on both sides and differs. `removed` for a network policy without a workload that the head does not have. `excluded` on an inputs finding. |
 | `id` | string | always | The node ID, `<from_node>-><to_node>:<type>` for a relationship, or `scan:excluded_inputs` for an inputs finding. |
 | `score` | integer | always | At most 10. |
 | `severity` | string | always | `low` below 3, `medium` from 3, `high` from 6, `critical` from 9. |
@@ -630,6 +634,11 @@ compares it with the score that was written.
 | `cluster_network_deny_removed` | node | 3 for `ingress`, 1 for `egress` | Carries the direction in which a cluster-wide `Deny` applied and none is established any more. |
 | `cluster_network_deny_narrowed` | node | 3 for `ingress`, 1 for `egress` | Carries the direction in which a cluster-wide `Deny` covers some pods on both sides, and `cluster_network_rules` does not show that all of those it covered are still denied. |
 | `network_peers_widened` | node | 3 for `ingress`, 1 for `egress` | Carries the direction in which `network_peers` does not show that the head admits only pods that the base admitted. |
+| `network_policy_removed` | node | see below | Carries the direction that a removed network policy without a workload restricted. |
+| `network_policy_replaced` | node | sets 1 | The head shows such a policy in another node. |
+| `subject_narrowed` | node | see below | A network policy without a workload is not shown to select all the pods that it selected. |
+| `subject_widened` | node | 3 for `ingress` and 1 for `egress`, where it admits peers | Such a policy may select more pods. |
+| `policy_order_changed` | node | 3 for `ingress` and 1 for `egress`, where it admits peers or denied some | The tier or the priority of such a policy differs. |
 | `changed` | node | 0 | Carries one part of a modified node that differs: `type`, `name`, or a metadata key. |
 | `grants_added` | node | 0 | Carries the number of grants that a modified role or policy gains. |
 | `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |
@@ -638,6 +647,11 @@ compares it with the score that was written.
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
 | `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |
 | `excluded_inputs_added` | inputs | 0 | Carries the number of files under an excluded path of the head that the base does not list. |
+
+`network_policy_removed` and `subject_narrowed` score what the pods lose: 6
+points for ingress and 3 for egress in which the policy isolated them, and 3
+and 1 for a `Deny` that covered some pods, twice that for one of every pod. A
+modified node of such a policy has a base score of 1.
 
 ### Base scores
 

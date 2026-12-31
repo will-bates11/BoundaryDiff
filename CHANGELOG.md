@@ -29,8 +29,26 @@ and such changes are called out below.
   characters written out. A line break in a name could write a line of its own
   into a CI log, which a runner can take for a command.
 
+- Removing the NetworkPolicy of a workload is reported although a policy of
+  Cilium, Calico or Antrea reaches the workload. Its state was `unknown`
+  before, and the removal scored 1. `require_network_isolation` blocks it too.
+- A Service no longer hides that the workload of its name lost its isolation.
+  A Service takes its state from the pods it selects, so a policy that selects
+  by a label its selector does not name is no gap any more.
+- An empty `policyTypes` is read like an absent one, as the API server does. It
+  was read as a policy for no direction, which hid what the policy admits.
+- A network policy that selects no workload of the scan is a node, and
+  weakening or removing it is a finding. A repository that holds policies and
+  no workloads could lose its default deny with a score of 0. A baseline policy
+  without a subject is a coverage gap now, as the README said.
+- A declared namespace that gains a label that a policy admits is a new
+  relationship.
+- A `Pass` in front of another cluster-wide rule counts where it takes part of
+  a peer, and one that is removed in front of an `Allow` is reported.
+
 ### Added
 
+- Findings have the change `removed` for a network policy without a workload.
 - Relationships of RBAC bindings record `to_boundary`, and so do their
   findings. The field was reserved before.
 

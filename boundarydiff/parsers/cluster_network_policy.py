@@ -59,10 +59,13 @@ take them leaves the relationship standing.
 Pods on the host network are neither subjects nor peers of these policies.
 """
 
+import json
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field
+from hashlib import sha256
 from ipaddress import ip_network
+from itertools import groupby
 from typing import Any, Iterable
 
 from boundarydiff.model.boundary import (
@@ -73,6 +76,7 @@ from boundarydiff.model.boundary import (
     ExposureState,
     NetworkRule,
     Node,
+    NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.model.text import terminal_text
@@ -83,8 +87,10 @@ from boundarydiff.parsers.network_policy import (
     bounded_record,
     cidr_peer,
     covers,
+    may_cover,
     peer_records,
     selects,
+    sorted_records,
 )
 
 GROUP = "policy.networking.k8s.io"
@@ -121,6 +127,12 @@ UNRESOLVED = "k8s.network_policy_unresolved"
 INCOMPLETE_SUBJECT = "subject selector has incomplete namespace or pod labels"
 NO_SUBJECT = "subject selector matched no modeled workloads"
 INCOMPLETE_PEER = "peer selector has incomplete namespace or pod labels"
+
+# A policy that selects no workload of the scan, by its kind and its name.
+POLICY_PREFIX = "boundary:cluster_network_policy:"
+# The peers of the Pass rules before an Allow that are written with it. More
+# are written as their digest, so that a record grows with the rules alone.
+MAX_PASSES = 50
 
 # The pods of the namespaces that the first selector selects, that the
 # second selects.
@@ -521,9 +533,14 @@ class _Walk:
                 # has no relationship of its own for them.
                 if rule.action == PASS:
                     passed |= named | unknown
+                    passed |= evaluation.in_part(rule) - closed
                 elif rule.action == ALLOW:
                     passed |= unknown
                 continue
+            if rule.action == PASS:
+                # It hands on some of these pods, and a NetworkPolicy may
+                # admit them.
+                passed |= evaluation.in_part(rule) - closed
             if rule.action == DENY and not ranged:
                 # The caller leaves out the peers that a rule may have
                 # decided for, or kept standing, before this one.
@@ -551,6 +568,7 @@ class _Evaluator:
         self.nodes: dict[str, Node] = {}
         self.admitted: set[tuple[str, str, str]] = set()
         self._peers: dict[int, tuple[set[str], set[str]]] = {}
+        self._in_part: dict[int, set[str]] = {}
 
     def diagnose(self, policy: ClusterPolicy, diagnostic: str) -> None:
         key = (policy.file, policy.kind, policy.name)
@@ -597,6 +615,16 @@ class _Evaluator:
             self._peers[id(rule)] = (named, unknown - named)
         named, unknown = self._peers[id(rule)]
         return set(named), set(unknown)
+
+    def in_part(self, rule: Rule) -> set[str]:
+        """The peers outside the scan that a rule may take pods of."""
+        if id(rule) not in self._in_part:
+            self._in_part[id(rule)] = {
+                peer.id
+                for peer in self.outside.known.values()
+                if any(may_cover(pods, peer) for pods in rule.pods)
+            }
+        return self._in_part[id(rule)]
 
     def _admit(
         self,
@@ -673,8 +701,6 @@ def _admin_tier(
         named, unknown = evaluator.selected(policy.subject)
         if unknown:
             evaluator.diagnose(policy, INCOMPLETE_SUBJECT)
-        if not named:
-            evaluator.diagnose(policy, NO_SUBJECT)
         subjects[id(policy)] = (named, unknown)
     priorities = sorted({policy.priority for policy in policies})
     for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
@@ -903,26 +929,122 @@ def _record_rules(
             result.rules.setdefault(workload, {})[direction.value] = read[key]
 
 
+class _Passes:
+    """The peers of the Pass rules that were read, for the Allow rules after
+    them. A Pass hands its peers on to NetworkPolicy, so removing it gives
+    them to a later Allow."""
+
+    def __init__(self) -> None:
+        self.read: list[dict] = []
+        self.digest = sha256()
+
+    def add(self, rule: Rule) -> None:
+        for pods in rule.pods:
+            for record in peer_records(*pods):
+                entry = {**record, "ports": list(rule.ports)}
+                if entry not in self.read[:MAX_PASSES]:
+                    self.read.append(entry)
+                    self.digest.update(json.dumps(entry, sort_keys=True).encode())
+
+    def on(self, record: dict) -> dict:
+        if not self.read:
+            return record
+        if len(self.read) > MAX_PASSES:
+            return {**record, "after_pass": "sha256:" + self.digest.hexdigest()}
+        return {**record, "after_pass": sorted_records(self.read)}
+
+
+def _allowed(
+    policies: list[ClusterPolicy], direction: NetworkRule, outside: OutsidePeers
+) -> list[dict]:
+    """What the Allow rules of policies of the admin tier select, with the
+    Pass rules that may be read before each."""
+    records = []
+    passes = _Passes()
+    for _, tied in groupby(sorted(policies, key=_order), key=_order):
+        group = list(tied)
+        for policy in group:
+            # Any other policy of this priority may be read first.
+            for other in group if len(group) > 1 else ():
+                for rule in _of(other, direction) if other is not policy else ():
+                    if rule.action == PASS:
+                        passes.add(rule)
+            for rule in _of(policy, direction):
+                if rule.action == PASS:
+                    passes.add(rule)
+                elif rule.action == ALLOW:
+                    records += [
+                        passes.on(record)
+                        for pods in rule.pods
+                        for record in admitted_records(*pods, list(rule.ports), outside)
+                    ]
+    return records
+
+
 def _record_admitted(
     policies: list[ClusterPolicy], evaluator: _Evaluator, result: Evaluation
 ) -> None:
     """Record what the Allow rules of the admin tier select, whatever an
-    earlier rule takes from it. A Deny is a record of its own."""
-    for policy in policies:
+    earlier Deny takes from it. A Deny is a record of its own."""
+    selected = {
+        id(policy): evaluator.selected(policy.subject)[0] for policy in policies
+    }
+    # Most workloads are the subject of the same policies.
+    read: dict[tuple, list[dict]] = {}
+    for workload in dict.fromkeys(item.id for item in evaluator.workloads):
+        applying = [policy for policy in policies if workload in selected[id(policy)]]
         for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
-            records = [
-                record
+            key = (direction, *map(id, applying))
+            if key not in read:
+                read[key] = _allowed(applying, direction, evaluator.outside)
+            if read[key]:
+                result.admitted.setdefault(workload, {})[direction.value] = read[key]
+
+
+def policy_node(policy: ClusterPolicy, outside: OutsidePeers) -> Node:
+    """A policy that selects no workload of the scan, with what it gives every
+    pod that it selects in the records of a workload. Removing it or changing
+    it shows although no workload does."""
+    denies = {}
+    rules = {}
+    peers = {}
+    for direction in (NetworkRule.INGRESS, NetworkRule.EGRESS):
+        read = _summary(_of(policy, direction))
+        whole = read.every_pod and not read.allows and not read.passes
+        denies[direction.value] = (
+            ALL_PODS if whole else SOME if read.denies else NOT_DENIED
+        )
+        if denies[direction.value] == SOME:
+            rules[direction.value] = bounded_record(_rule_records([policy], direction))
+        if policy.tier == ADMIN:
+            admitted = _allowed([policy], direction, outside)
+            admitted += [
+                {"network": network, "ports": list(rule.ports)}
                 for rule in _of(policy, direction)
                 if rule.action == ALLOW
-                for pods in rule.pods
-                for record in admitted_records(
-                    *pods, list(rule.ports), evaluator.outside
-                )
+                for network in rule.networks
             ]
-            for workload in evaluator.selected(policy.subject)[0] if records else ():
-                result.admitted.setdefault(workload, {}).setdefault(
-                    direction.value, []
-                ).extend(records)
+            peers[direction.value] = bounded_record(
+                sorted_records(
+                    [
+                        {key: held for key, held in entry.items() if key != "in_scan"}
+                        for entry in admitted
+                    ]
+                )
+            )
+    return Node(
+        f"{POLICY_PREFIX}{policy.kind}:{policy.name}",
+        NodeType.BOUNDARY,
+        policy.name,
+        {
+            "cluster_network_deny": denies,
+            **({"cluster_network_rules": rules} if rules else {}),
+            **({"network_peers": peers} if peers else {}),
+            "policy_order": {"tier": policy.tier.lower(), "priority": policy.priority},
+            "policy_subject": peer_records(*policy.subject),
+        },
+        [Evidence(file=policy.file, resource_name=policy.name)],
+    )
 
 
 def evaluate_cluster_policies(
@@ -962,6 +1084,12 @@ def evaluate_cluster_policies(
     _admin_tier(admin, evaluator, result)
     _record_admitted(admin, evaluator, result)
     result.nodes = list(evaluator.nodes.values())
+    for policy in policies:
+        named, unknown = evaluator.selected(policy.subject)
+        if not named and (policy.tier == ADMIN or not unknown):
+            evaluator.diagnose(policy, NO_SUBJECT)
+        if not named and not unknown:
+            result.nodes.append(policy_node(policy, outside))
     for (file, kind, name), diagnostics in sorted(evaluator.diagnostics.items()):
         for diagnostic in sorted(diagnostics):
             warnings.warn(

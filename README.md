@@ -2065,9 +2065,17 @@ the manifests do not establish it:
   policy that is not evaluated (see
   [Cluster-wide network policies](#cluster-wide-network-policies)).
 
+A Service has the state of the pods it selects. If the scan holds them, a
+policy is compared with the labels that all of them carry, and otherwise with
+the selector of the Service, which leaves out what it does not name. A
+workload with the name of a Service is one node with it and keeps the state of
+its own pods.
+
 A default-deny policy
 makes its workloads `isolated` without adding relationships. A change from
-`isolated` to any other state is a risk finding. So is a new workload that is
+`isolated` to any other state is a risk finding. So is a change from `unknown`
+to `unrestricted`, unless the pods were on the host network: a policy that
+selected the workload, or may have, is gone. So is a new workload that is
 not isolated when the change removes an isolated workload from the same
 namespace, because isolation is compared by node ID and a renamed workload has
 no earlier state. Any other new workload that no policy selects is reported as
@@ -2992,7 +3000,10 @@ so that the relationship exists and a diff shows it:
   relationships to its workloads, and each other namespace gets its node.
   Naming one more namespace therefore shows as a new relationship.
 - Any other peer gets its node only if it selects no workload of the scan at
-  all. A selector that selects one records the relationships to the
+  all. A declared Namespace whose labels it selects, and in which it selects no
+  workload of the scan, gets a node either way, so that giving a namespace the
+  label that a policy admits shows as a new relationship. The selector of
+  every namespace is left out of this. A selector that selects one records the relationships to the
   workloads it selects, and is recorded on the workload that admits it (see
   [What the policies of a workload select](#what-the-policies-of-a-workload-select)).
 - A peer that may select a workload, because the manifests do not show the
@@ -3004,7 +3015,9 @@ so that the relationship exists and a diff shows it:
   `NetworkPolicy ingress on all ports with peer namespace monitoring`. The
   node is new with the first rule that names the peer, and is then a
   finding of its own, as any new endpoint is.
-- The admin tier is read in order for these peers too. A `Deny` or a `Pass`
+- The admin tier is read in order for these peers too. A `Pass` that may take
+  some of the pods keeps the relationship of a NetworkPolicy standing after a
+  `Deny`. A `Deny` or a `Pass`
   before an `Allow` leaves no relationship where it certainly takes every
   pod of the peer: it selects every pod, names the same namespace, or is
   written with the same selector. A `Deny` for all ports likewise takes away
@@ -3013,8 +3026,10 @@ so that the relationship exists and a diff shows it:
   that only may take the pods, for example by a namespace label that no
   Namespace manifest shows, leaves the relationship standing. Declare the
   Namespace with its labels to have it decided.
-- A node is written only for a policy that selects a workload, and the
-  baseline tier adds no relationship.
+- A node for a peer is written only for a policy that selects a workload, and
+  the baseline tier adds no relationship. The policy itself has a node where
+  it selects none (see
+  [Policies without a workload](#policies-without-a-workload)).
 - A selector that the API does not accept stops the scan, as any other
   malformed NetworkPolicy does: an operator that is none of the four, a
   label or a value that is not text, or values where the operator takes
@@ -3029,10 +3044,10 @@ so that the relationship exists and a diff shows it:
 The relationships of a policy show the workloads of the scan that a selector
 takes, and not the pods that it takes elsewhere. Changing `team=ops` to
 `team in (ops,partners)`, or to the selector of every namespace, can leave
-them all as they are. Each workload that is `isolated` in a direction
-therefore records the selectors that are admitted in it, as `network_peers`:
-those of its NetworkPolicies and of the `Allow` rules of the admin tier, with
-their ports.
+them all as they are. Each workload that a NetworkPolicy selects in a
+direction therefore records the selectors that are admitted in it, as
+`network_peers`: those of its NetworkPolicies and of the `Allow` rules of the
+admin tier, with their ports. Pods on the host network have no record.
 
 - A diff reports a selector that the base is not shown to have admitted, with
   the signal `network_peers_widened` and 3 points for ingress or 1 for
@@ -3052,6 +3067,10 @@ their ports.
 - A peer that has a node of its own is recorded and not reported again: its
   relationship is the finding. An address range is not recorded, since it
   always has a node.
+- A `Pass` of the admin tier hands its peers on to NetworkPolicy, so they
+  reach no later `Allow`. The record of an `Allow` lists the `Pass` rules
+  before it as `after_pass`, and removing one is reported like a wider
+  selector.
 - What an earlier `Deny` of the admin tier takes from a selector is not
   subtracted, except that a direction in which a `Deny` covers every pod has
   no record.
@@ -3062,6 +3081,51 @@ their ports.
   shows no widened selector, and the first diff across the upgrade reports
   each isolated workload as a modified node with a score of 1. Compared as the
   head it reads as wider, so regenerate both sides with one version.
+
+#### Policies without a workload
+
+A repository that holds the policies of a cluster often holds none of its
+workloads. A NetworkPolicy or a policy of the
+[cluster-wide kinds](#cluster-wide-network-policies) that selects no workload
+of the scan, and may select none, is a node of its own, and a
+`k8s.network_policy_unresolved` gap:
+
+| Policy | Node |
+| --- | --- |
+| NetworkPolicy `deny` of the namespace `shop` | `boundary:network_policy:shop:deny` |
+| AdminNetworkPolicy `gate` | `boundary:cluster_network_policy:AdminNetworkPolicy:gate` |
+
+- The node carries what the policy alone gives the pods that it selects, in
+  the records of a workload: `network_isolation` and `network_peers`, with the
+  address ranges, for a NetworkPolicy, and `cluster_network_deny`,
+  `cluster_network_rules` and `network_peers` for a cluster-wide one.
+  `policy_subject` holds the selectors of the subject, and `policy_order` the
+  tier and the priority of a cluster-wide policy.
+- A change of the node starts at a score of 1 and is compared like that of a
+  workload: isolation that is given up, a `Deny` that covers less, a selector
+  that admits more. Three signals are its own. `subject_narrowed` says that
+  the policy is not shown to select all the pods that it selected, and scores
+  what those pods lose. `subject_widened` says that a policy that admits peers
+  selects more pods. `policy_order_changed` says that the tier or the priority
+  differs.
+- Removing such a policy is a finding with the change `removed`, the only one
+  for a node that the head does not have. It scores 1 and 6 points for lost
+  ingress isolation, 3 for egress, and for a `Deny` those of the signals
+  `cluster_network_deny_reduced` and `cluster_network_deny_removed`. The
+  signal is `network_policy_removed`. A policy that isolates and denies
+  nothing gives no finding.
+- The score is 1, with the signal `network_policy_replaced`, where the change
+  shows the policy in another place: a policy node of the same scope that
+  restricts as much, or a new or changed workload of the namespace that is
+  isolated in the same directions and admits everything that the policy
+  admitted. For a cluster-wide policy it is a workload that a `Deny` covers in
+  the same directions. The scan does not record which policy isolates a
+  workload, so read such a finding: the policy may be gone while the new
+  workload has one of its own.
+- A policy exception for the node accepts its removal as well.
+- An artifact of a version before 0.52.0 has no such node. The first diff
+  across the upgrade reports each as a new node, so regenerate both sides
+  with one version.
 
 ### Cluster-wide network policies
 
@@ -3225,7 +3289,10 @@ Each of these makes the scan incomplete:
   establishes nothing for it, and neither does any rule after it. A policy
   that may select a workload establishes nothing for that workload, and
   neither does any policy of the same or a later priority.
-- A subject that selects no workload of the scan is a gap as well.
+- A subject that selects no workload of the scan is a gap as well, and the
+  policy is a node of its own (see
+  [Policies without a workload](#policies-without-a-workload)). A baseline
+  policy that may select one and has no `Deny` is no gap.
 
 ### Policies of other kinds
 
@@ -3247,6 +3314,8 @@ traffic that a NetworkPolicy would drop. The scan does not evaluate them:
   NetworkPolicy drops. A change that adds such a policy over an isolated
   workload is therefore a finding (`network_isolation_removed`), and
   `require_network_isolation` does not accept the workload as isolated.
+  Removing the NetworkPolicy while the other policy stays is one too, and so
+  is a wider selector in it.
 - A direction that no NetworkPolicy selects stays `unrestricted`, whatever
   the other policy would do to it. The scan never reports isolation that it
   did not evaluate.

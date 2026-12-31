@@ -993,7 +993,7 @@ def test_documentation_describes_the_record():
     for text in ("`cluster_network_deny`", "`all_pods`", "`some`"):
         assert text in readme, text
     for row in (
-        "| `cluster_network_deny` | Kubernetes workload |",
+        "| `cluster_network_deny` | Kubernetes workload, cluster-wide network policy |",
         "| `cluster_network_deny_reduced` | node | 3 for `ingress`, 1 for `egress` |",
         "| `cluster_network_deny_removed` | node | 3 for `ingress`, 1 for `egress` |",
     ):

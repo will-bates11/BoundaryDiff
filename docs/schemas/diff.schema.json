@@ -577,10 +577,11 @@
           "const": "node"
         },
         "change": {
-          "description": "added, or modified for a record on both sides that differs.",
+          "description": "added, modified for a record on both sides that differs, or removed for a network policy that the head no longer shows.",
           "enum": [
             "added",
-            "modified"
+            "modified",
+            "removed"
           ]
         },
         "id": {

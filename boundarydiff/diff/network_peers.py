@@ -68,6 +68,18 @@ class _Label:
             and not (self.among - self.none_of) & wanted.none_of
         )
 
+    def excludes(self, other: "_Label") -> bool:
+        """Whether no label fits both."""
+        return (
+            self.absent
+            and other.present
+            or self.present
+            and other.absent
+            or self.among is not None
+            and other.among is not None
+            and not (self.among - self.none_of) & (other.among - other.none_of)
+        )
+
 
 Selector = dict[str, _Label]
 
@@ -180,22 +192,96 @@ def _ports_cover(wide: Sequence[str], narrow: Sequence[str], steps: _Steps) -> b
     )
 
 
-# The peers of the record that can be read, with their ports.
-Entries = list[tuple[Peer, list[str]]]
+@dataclass(frozen=True)
+class _Entry:
+    """A peer that is admitted, with its ports."""
+
+    peer: Peer
+    ports: list[str]
+    # Whether the peer is all that is admitted: a range may have exceptions.
+    whole: bool
+    # What Pass rules hand on before it is read. None when that is not known.
+    passes: tuple["_Entry", ...] | None
 
 
-def _entry(value: Any) -> tuple[Peer, list[str]] | None:
+def _entry(value: Any) -> _Entry | None:
     peer = _peer(value)
     ports = _texts(value.get("ports")) if isinstance(value, dict) else None
-    return None if peer is None or ports is None else (peer, ports)
-
-
-def _covered(value: Any, by: Entries, steps: _Steps) -> bool:
-    entry = _entry(value)
-    return entry is not None and any(
-        _peer_covers(peer, entry[0], steps) and _ports_cover(ports, entry[1], steps)
-        for peer, ports in by
+    if peer is None or ports is None:
+        return None
+    held = value.get("after_pass", [])
+    passes = [_entry(item) for item in held] if isinstance(held, list) else [None]
+    read = tuple(item for item in passes if item is not None)
+    return _Entry(
+        peer,
+        ports,
+        "except" not in value,
+        read if len(read) == len(passes) else None,
     )
+
+
+def _entry_covers(wide: _Entry, narrow: _Entry, steps: _Steps) -> bool:
+    return (
+        wide.whole
+        and _peer_covers(wide.peer, narrow.peer, steps)
+        and _ports_cover(wide.ports, narrow.ports, steps)
+    )
+
+
+def _disjoint(one: Peer, other: Peer) -> bool:
+    """Whether no pod fits both peers."""
+    return (
+        isinstance(one, _Pods)
+        and isinstance(other, _Pods)
+        and any(
+            left[key].excludes(right[key])
+            for left, right in (
+                (one.namespaces, other.namespaces),
+                (one.pods, other.pods),
+            )
+            for key in left.keys() & right.keys()
+        )
+    )
+
+
+def _passes_kept(base: _Entry, head: _Entry, steps: _Steps) -> bool:
+    """Whether what a Pass of the base took from an entry never reaches the
+    one of the head."""
+    if base.passes is None:
+        return False
+    for taken in base.passes:
+        steps.take(1 + len(head.passes or ()))
+        if _disjoint(taken.peer, head.peer):
+            continue
+        if not any(
+            _entry_covers(item, taken, steps) or _entry_covers(item, head, steps)
+            for item in head.passes or ()
+        ):
+            return False
+    return True
+
+
+def _covered(value: Any, base: list, by: list[_Entry], steps: _Steps) -> bool:
+    entry = _entry(value)
+    if entry is None:
+        return False
+    if any(
+        _entry_covers(held, entry, steps) and _passes_kept(held, entry, steps)
+        for held in by
+    ):
+        return True
+    # What is not compared in parts is the same where it is written alike.
+    steps.take(len(base))
+    return value in base
+
+
+def _has_own_node(value: Any, by: list[_Entry], steps: _Steps) -> bool:
+    """Whether a new relationship shows an entry: it is with a peer outside
+    the scan, and the base had none with that peer."""
+    if not isinstance(value, dict) or value.get("in_scan") is not False:
+        return False
+    entry = _entry(value)
+    return entry is None or not any(_entry_covers(held, entry, steps) for held in by)
 
 
 def admits_no_more(base: Any, head: Any, shown_elsewhere: bool = False) -> bool:
@@ -212,13 +298,34 @@ def admits_no_more(base: Any, head: Any, shown_elsewhere: bool = False) -> bool:
     try:
         return all(
             shown_elsewhere
-            and isinstance(entry, dict)
-            and entry.get("in_scan") is False
-            or _covered(entry, by, steps)
+            and _has_own_node(entry, by, steps)
+            or _covered(entry, base, by, steps)
             for entry in head
         )
     except _TooLong:
         return False
+
+
+def selects_all_of(base: Any, head: Any) -> bool:
+    """Whether the selectors of the head certainly take every pod that those
+    of the base took."""
+    if not isinstance(base, list) or not isinstance(head, list):
+        return base == head
+    return admits_no_more(
+        *(
+            [{**item, "ports": []} for item in side if isinstance(item, dict)]
+            for side in (head, base)
+        )
+    )
+
+
+def holds_entries(base: Any, head: Any) -> bool:
+    """Whether the head holds every entry of the base as it is written."""
+    if not isinstance(base, list) or not isinstance(head, list):
+        return False
+    if len(base) * len(head) > MAX_STEPS:
+        return False
+    return all(entry in head for entry in base)
 
 
 @dataclass(frozen=True)

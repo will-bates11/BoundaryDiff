@@ -5,7 +5,12 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 from boundarydiff.diff.diff import Diff
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
-from boundarydiff.diff.network_peers import admits_no_more, denies_kept
+from boundarydiff.diff.network_peers import (
+    admits_no_more,
+    denies_kept,
+    holds_entries,
+    selects_all_of,
+)
 from boundarydiff.diff.privilege_reach import (
     aggregated_flags,
     identity_flags,
@@ -125,6 +130,15 @@ POLICY_PARTS = frozenset({"policy_sha256", "policy_statements", "privileges"})
 NOT_WIDENED_SCORE = 1
 # The nodes of a scan that stand for pods outside it.
 OUTSIDE_PEER_PREFIXES = ("endpoint:namespace:", "endpoint:pods:")
+# The nodes of the network policies that select no workload of the scan.
+NAMESPACED_POLICY_PREFIX = "boundary:network_policy:"
+CLUSTER_POLICY_PREFIX = "boundary:cluster_network_policy:"
+NETWORK_POLICY_PREFIXES = (NAMESPACED_POLICY_PREFIX, CLUSTER_POLICY_PREFIX)
+POLICY_CHANGES = {
+    "subject_narrowed": "it is not shown to select all the pods that it selected",
+    "subject_widened": "it may admit its peers to more pods",
+    "policy_order_changed": "it is read in another order",
+}
 # Added to a node that was a datastore and no longer is. The type comes from
 # the scanned source, so the change under review is what says so, and every
 # later call to the node scores lower for it.
@@ -405,16 +419,30 @@ def lost_isolation(previous: Node | None, node: Node) -> List[Tuple[str, str]]:
     Artifacts are untrusted input. A head state that is missing or malformed
     is reported as unknown and counts as lost, so it cannot hide a removal.
     """
-    before = _network_isolation(previous)
-    after = _network_isolation(node)
+    if previous is None:
+        return []
     return [
-        (
-            direction,
-            "unrestricted" if after.get(direction) == "unrestricted" else "unknown",
-        )
+        (direction, isolation_state(node, direction))
         for direction in ISOLATION_LOSS_SCORE
-        if before.get(direction) == "isolated" and after.get(direction) != "isolated"
+        if _was_isolated(previous, direction, isolation_state(node, direction))
     ]
+
+
+def _was_isolated(previous: Node, direction: str, state: str) -> bool:
+    """Whether the isolation of a node is lost with a state.
+
+    A state is unknown where a NetworkPolicy selects the pods, or may, and
+    the scan cannot say what that comes to. One that is unrestricted later has
+    lost that policy. On the host network there was nothing to lose.
+    """
+    before = _network_isolation(previous).get(direction)
+    if before == "isolated":
+        return state != "isolated"
+    return (
+        before == "unknown"
+        and state == "unrestricted"
+        and not (previous.metadata or {}).get("host_network")
+    )
 
 
 def _cluster_deny(node: Node | None, direction: str) -> str:
@@ -459,18 +487,18 @@ def widened_peers(previous: Node | None, node: Node) -> List[str]:
     """Directions in which the policies of a workload are not shown to admit
     only pods that they admitted before.
 
-    A workload that was not isolated was open to every peer, and one that is
-    no longer isolated is reported for that. Behind a cluster-wide Deny of
+    A workload that no policy selected was open to every peer, and one that
+    is no longer isolated is reported for that. Behind a cluster-wide Deny of
     every pod nothing is admitted. A base without the record is an artifact of
     an earlier version, or had such a Deny, and says nothing.
     """
     widened = []
+    lost = {direction for direction, _ in lost_isolation(previous, node)}
     for direction in ISOLATION_LOSS_SCORE:
         before = _network_record(previous, "network_peers", direction)
         if (
             before is not None
-            and isolation_state(previous, direction) == "isolated"
-            and isolation_state(node, direction) == "isolated"
+            and direction not in lost
             and _cluster_deny(node, direction) != "all_pods"
             and not admits_no_more(
                 before,
@@ -576,13 +604,134 @@ def unreplaced_isolation(
     isolated: set[str] = set()
     for direction in ISOLATION_LOSS_SCORE:
         state = isolation_state(node, direction)
-        were = [
-            item.id for item in peers if isolation_state(item, direction) == "isolated"
-        ]
-        if state != "isolated" and were:
+        were = [item.id for item in peers if _was_isolated(item, direction, state)]
+        if were:
             directions.append((direction, state))
             isolated.update(were)
     return directions, sorted(isolated)
+
+
+def _policy_scope(node_id: str) -> str:
+    """The namespace of a network policy node, within its environment, and
+    the environment alone for a policy of the whole cluster."""
+    if node_id.startswith(NAMESPACED_POLICY_PREFIX):
+        return node_id[len(NAMESPACED_POLICY_PREFIX) :].rpartition(":")[0]
+    return split_environment(node_id[len(CLUSTER_POLICY_PREFIX) :])[0]
+
+
+def _denied_steps(node: Node, direction: str) -> int:
+    return CLUSTER_DENY_RANK.get(_cluster_deny(node, direction), 0)
+
+
+def policy_losses(node: Node) -> List[Tuple[str, int]]:
+    """What the pods that a network policy selects lose without it, as each
+    direction with its score."""
+    losses = []
+    for direction, score in ISOLATION_LOSS_SCORE.items():
+        lost = score if isolation_state(node, direction) == "isolated" else 0
+        lost += CLUSTER_DENY_STEP_SCORE[direction] * _denied_steps(node, direction)
+        if lost:
+            losses.append((direction, lost))
+    return losses
+
+
+def _policy_part(node: Node, part: str) -> Any:
+    return (node.metadata or {}).get(part)
+
+
+def policy_rewritten(previous: Node | None, node: Node) -> List[Tuple[str, int]]:
+    """How the change of a network policy node may weaken it apart from its
+    rules, as signals with their scores: it selects fewer pods, admits peers
+    to more of them, or is read in another place."""
+    if previous is None or not node.id.startswith(NETWORK_POLICY_PREFIXES):
+        return []
+    signals = []
+    before, after = (_policy_part(item, "policy_subject") for item in (previous, node))
+    if not selects_all_of(before, after):
+        lost = sum(score for _, score in policy_losses(previous))
+        signals.append(("subject_narrowed", lost))
+    admitting = [
+        direction
+        for direction in ISOLATION_LOSS_SCORE
+        if _network_record(node, "network_peers", direction)
+    ]
+    widened = sum(CLUSTER_DENY_STEP_SCORE[direction] for direction in admitting)
+    if admitting and not selects_all_of(after, before):
+        signals.append(("subject_widened", widened))
+    if _policy_part(previous, "policy_order") != _policy_part(node, "policy_order"):
+        steps = sum(
+            CLUSTER_DENY_STEP_SCORE[direction]
+            for direction in CLUSTER_DENY_STEP_SCORE
+            if direction in admitting or _denied_steps(previous, direction)
+        )
+        signals.append(("policy_order_changed", steps))
+    return signals
+
+
+def _stands_for(policy: Node, other: Node) -> bool:
+    """Whether another node of the head shows what a removed network policy
+    gave: the same policy under another name, or a workload that it selects
+    now, which has the records in its place."""
+    if other.id.startswith(NETWORK_POLICY_PREFIXES):
+        return (
+            _policy_scope(other.id) == _policy_scope(policy.id)
+            and other.id.startswith(CLUSTER_POLICY_PREFIX)
+            == policy.id.startswith(CLUSTER_POLICY_PREFIX)
+            and not lost_isolation(policy, other)
+            and not lost_cluster_deny(policy, other)
+            and not widened_peers(policy, other)
+            and not narrowed_cluster_deny(policy, other)
+            and not policy_rewritten(policy, other)
+        )
+    scope = isolation_scope(other)
+    if scope is None:
+        return False
+    if policy.id.startswith(NAMESPACED_POLICY_PREFIX):
+        return scope == _policy_scope(policy.id) and all(
+            holds_entries(
+                *(
+                    _network_record(item, "network_peers", direction)
+                    for item in (policy, other)
+                )
+            )
+            for direction, _ in policy_losses(policy)
+        )
+    return split_environment(scope)[0] == _policy_scope(policy.id) and all(
+        _denied_steps(other, direction) for direction, _ in policy_losses(policy)
+    )
+
+
+def removed_policy_finding(
+    policy: Node, changed: Iterable[Node]
+) -> Dict[str, Any] | None:
+    """The finding for a network policy that is gone from the graph, when it
+    isolated or denied anything. changed holds the new nodes of the head."""
+    losses = policy_losses(policy)
+    if not losses:
+        return None
+    replaced = next((item for item in changed if _stands_for(policy, item)), None)
+    signals = [f"node_type={policy.type.value}"]
+    score = NOT_WIDENED_SCORE
+    if replaced is not None:
+        signals.append("network_policy_replaced")
+        reason = f"network policy has no node of its own now: {replaced.id} shows it"
+    else:
+        score += sum(lost for _, lost in losses)
+        signals.extend(f"network_policy_removed={direction}" for direction, _ in losses)
+        reason = "network policy removed: it restricted " + " and ".join(
+            direction for direction, _ in losses
+        )
+    score = min(score, 10)
+    return {
+        "kind": "node",
+        "change": "removed",
+        "id": policy.id,
+        "node_type": policy.type.value,
+        "score": score,
+        "severity": severity_from_score(score),
+        "signals": signals,
+        "reason": reason,
+    }
 
 
 def changed_parts(previous: Node, node: Node) -> List[str]:
@@ -775,7 +924,9 @@ def score_node(
         score = 4
         signals.append(f"{state}_identity")
     elif node.type == NodeType.BOUNDARY:
-        score = 3
+        # What a change of a network policy admits is scored below.
+        policy = previous is not None and node.id.startswith(NETWORK_POLICY_PREFIXES)
+        score = NOT_WIDENED_SCORE if policy else 3
         signals.append(f"{state}_boundary")
     elif node.type == NodeType.DATASTORE and _resource_policy_differs(previous, node):
         # As much in all as the node of an IAM policy that is new or modified.
@@ -819,6 +970,10 @@ def score_node(
     for direction in narrowed_cluster_deny(previous, node):
         score += CLUSTER_DENY_STEP_SCORE[direction]
         signals.append(f"cluster_network_deny_narrowed={direction}")
+
+    for signal, added_score in policy_rewritten(previous, node):
+        score += added_score
+        signals.append(signal)
 
     if previous is None:
         for direction, _ in unreplaced_isolation(node, removed)[0]:
@@ -1061,6 +1216,10 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             reason = _network_change_reason(
                 widened_peers(previous, node), narrowed_cluster_deny(previous, node)
             )
+        elif policy_rewritten(previous, node):
+            reason = "network policy changed: " + ", ".join(
+                POLICY_CHANGES[signal] for signal, _ in policy_rewritten(previous, node)
+            )
         elif unreplaced:
             reason = (
                 "NetworkPolicy isolation not replaced: "
@@ -1090,6 +1249,12 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 "reason": reason,
             }
         )
+
+    for node in removed_only:
+        if node.id.startswith(NETWORK_POLICY_PREFIXES):
+            removal = removed_policy_finding(node, diff.added_nodes)
+            if removal is not None:
+                findings.append(removal)
 
     inputs = excluded_inputs_finding(diff)
     if inputs is not None:

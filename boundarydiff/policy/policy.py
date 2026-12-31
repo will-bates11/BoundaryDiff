@@ -16,6 +16,7 @@ from boundarydiff.diff.risk import (
     excluded_inputs_finding,
     isolation_namespace,
     isolation_state,
+    lost_isolation,
     matches_marker,
 )
 from boundarydiff.model.boundary import Admits, EdgeType, ExposureState
@@ -313,7 +314,12 @@ def check_policy(
         added_edges.setdefault(
             (edge.from_node, edge.to_node, edge.type.value), set()
         ).add(edge.to_boundary)
-    added_nodes = {node.id for node in diff.added_nodes}
+    # A network policy that is gone has a finding like a node of the head.
+    changed_nodes = {node.id for node in diff.added_nodes} | {
+        finding.get("id")
+        for finding in findings
+        if finding.get("kind") == "node" and finding.get("change") == "removed"
+    }
     new_files = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
     reviewed_files: set[str] = set()
     excepted_edges: set[Tuple[str, str, str, str | None]] = set()
@@ -322,7 +328,7 @@ def check_policy(
         if exception.excluded_input is not None:
             met = exception.excluded_input in new_files
         elif exception.relationship is None:
-            met = exception.node in added_nodes
+            met = exception.node in changed_nodes
         else:
             scopes = added_edges.get(exception.relationship, set())
             met = exception.scope in scopes
@@ -335,7 +341,7 @@ def check_policy(
                         | {"scopes": sorted(filter(None, scopes))}
                     )
         if not met:
-            # A removal is not evaluated, and an exception for something the
+            # Any other removal is not evaluated, and an exception for something the
             # change does not touch has nothing to say about this decision.
             continue
         # An exception applies through the day it names.
@@ -486,6 +492,7 @@ def check_policy(
                 if node.id in excepted_nodes:
                     continue
                 previous = before.get(node.id)
+                lost = {direction for direction, _ in lost_isolation(previous, node)}
                 # A workload that was open before the change is not this
                 # change's doing. A new one has to be isolated, and an
                 # existing one must not lose isolation.
@@ -494,10 +501,7 @@ def check_policy(
                     for direction in ISOLATION_LOSS_SCORE
                     if direction in wanted
                     and isolation_state(node, direction) != "isolated"
-                    and (
-                        previous is None
-                        or isolation_state(previous, direction) == "isolated"
-                    )
+                    and (previous is None or direction in lost)
                 ]
                 if not missing:
                     continue
