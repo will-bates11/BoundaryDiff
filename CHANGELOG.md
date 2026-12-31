@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.51.0 - 2026-12-31
+
 ### Added
 
 - The IAM bindings of a Google service account, and in a plan the federated
