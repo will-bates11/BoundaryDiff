@@ -41,6 +41,8 @@ POLICY = Target("aws_iam_policy", IDENTIFYING)
 PROFILE = Target("aws_iam_instance_profile", IDENTIFYING)
 # The name of a group is not its ID.
 GROUP = Target("aws_security_group", frozenset({"id"}))
+BUCKET_NAME = Target("aws_s3_bucket", frozenset({"bucket", "id"}))
+TABLE_ARN = Target("aws_dynamodb_table", frozenset({"arn"}))
 
 
 # The address of a module below its parent: the name of its call, and the

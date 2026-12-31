@@ -124,6 +124,8 @@ OUTSIDE_PEER_PREFIXES = ("endpoint:namespace:", "endpoint:pods:")
 # the scanned source, so the change under review is what says so, and every
 # later call to the node scores lower for it.
 DATASTORE_RETYPED_SCORE = 3
+# Added to a bucket or table whose own policy is new, changed or removed.
+RESOURCE_POLICY_SCORE = 2
 
 
 def broad_subject(node_id: str) -> bool:
@@ -682,11 +684,30 @@ def node_grant_changes(
     previous: Node | None, node: Node, merged: set[str], iam_merged: bool
 ) -> Tuple[Tuple[int, int] | None, frozenset[str]]:
     """Grant counts of a modified node, and the changed parts they explain."""
+    if node.type == NodeType.DATASTORE:
+        # The policy of a bucket or a table, which is on its own node.
+        return policy_grant_changes(previous, node), POLICY_PARTS
     if node.id.startswith(IAM_NODE_PREFIXES):
         changes = None if iam_merged else policy_grant_changes(previous, node)
         return changes, POLICY_PARTS
     changes = None if node.id in merged else role_grant_changes(previous, node)
     return changes, ROLE_PARTS
+
+
+def _resource_policy_differs(previous: Node | None, node: Node) -> bool:
+    """Whether a change adds, edits or removes the policy on a datastore.
+
+    One that is removed can hold a Deny, and what it took away is then open.
+    """
+    before, after = (
+        (
+            [(item.metadata or {}).get(part) for part in sorted(POLICY_PARTS)]
+            if item
+            else [None] * len(POLICY_PARTS)
+        )
+        for item in (previous, node)
+    )
+    return before != after
 
 
 def _grant_counts(changes: Tuple[int, int]) -> List[str]:
@@ -737,6 +758,10 @@ def score_node(
     elif node.type == NodeType.BOUNDARY:
         score = 3
         signals.append(f"{state}_boundary")
+    elif node.type == NodeType.DATASTORE and _resource_policy_differs(previous, node):
+        # As much in all as the node of an IAM policy that is new or modified.
+        score += RESOURCE_POLICY_SCORE
+        signals.append("resource_policy")
 
     gained: List[str] = []
     if node.type in (NodeType.BOUNDARY, NodeType.IDENTITY):
@@ -945,6 +970,13 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         """
         if edge.type not in (EdgeType.READS, EdgeType.WRITES):
             return False
+        source = node_lookup.get(edge.from_node)
+        if source is not None and source.type == NodeType.IDENTITY:
+            # The policy is that of the datastore itself, and a principal
+            # that it names had the access before, as part of everyone.
+            return (
+                "access_not_widened" in scored_nodes.get(edge.to_node, (None, 0, []))[2]
+            )
         signals = scored_nodes.get(edge.from_node, (None, 0, []))[2]
         if "access_not_widened" not in signals:
             return False

@@ -9,6 +9,16 @@ and such changes are called out below.
 
 ### Added
 
+- The policy and the ACL of an S3 bucket, its public access block, and that of
+  the account decide whether the bucket is public, in a source scan and with
+  `--terraform-plan`. A new public bucket is a critical finding. The accounts,
+  roles, and other principals that the policy names are related to the bucket,
+  and `aws_dynamodb_resource_policy` is read in the same way for a table. The
+  resources were coverage gaps. The new gap
+  `terraform.resource_policy_unresolved` stands for what is not written out.
+  See [Bucket policies and ACLs](README.md#bucket-policies-and-acls).
+- A bucket or table whose own policy is new or changed scores 3 with the
+  signal `resource_policy`, and 1 when the change adds no grant.
 - `aws_opensearchserverless_collection` is a datastore, and its network
   policies decide whether it is on the internet, in a source scan and with
   `--terraform-plan`. It and its policies were coverage gaps. The new gap
@@ -28,6 +38,9 @@ and such changes are called out below.
 
 ### Changed
 
+- The first diff across this upgrade reports every bucket that has a policy,
+  an ACL, or a public access block as modified, and the public exposure and
+  the principals that it already had as new.
 - The first diff across this upgrade reports the relationships of the managed
   policies that a role already has as new. Regenerate both sides with one
   version.

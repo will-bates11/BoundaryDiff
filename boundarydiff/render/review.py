@@ -128,9 +128,15 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
                 + ", ".join(markdown_text(flag) for flag in privileges)
                 + "\n"
             )
+        if "public_access_block" in item.metadata:
+            block = json.dumps(
+                item.metadata["public_access_block"], sort_keys=True, default=str
+            )
+            file.write(f"{indent}- Public access block: {markdown_text(block)}\n")
         for key in (
             "declared_scheme",
             "policy_sha256",
+            "acl_sha256",
             "permissions_boundary",
             "unmodeled_policies_sha256",
         ):

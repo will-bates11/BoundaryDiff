@@ -78,6 +78,12 @@ rules may change before 1.0.
   - `aws_s3_bucket` and `aws_dynamodb_table`, typed as datastores, with the
     IAM policies whose statements allow reading or writing them (see
     [Buckets and tables](#buckets-and-tables))
+  - `aws_s3_bucket_policy`, `aws_s3_bucket_acl`,
+    `aws_s3_bucket_public_access_block`,
+    `aws_s3_account_public_access_block`, and
+    `aws_dynamodb_resource_policy`: whether a bucket is public, and which
+    accounts, roles, and other principals its own policy lets in (see
+    [Bucket policies and ACLs](#bucket-policies-and-acls))
   - IAM policy documents written as JSON, `jsonencode`, or an
     `aws_iam_policy_document` data source, classified for broad grants and
     recorded statement by statement
@@ -318,7 +324,9 @@ zero, except for NetworkPolicy isolation as described below.
   words of a reason do not, so a Service named `ingress-nginx-controller` or
   an environment variable named `EGRESS_PROXY` does not add it to a call.
 - An added node scores 3 for an endpoint (6 when public), 4 for an identity,
-  3 for a boundary, and 1 otherwise.
+  3 for a boundary, 3 for a bucket or table with a policy of its own
+  (`resource_policy`), and 1 otherwise. A modified bucket or table scores 3
+  when its policy is what changed.
 - A node that was a datastore in the base and is not one in the head gains 3
   and carries `datastore_retyped`; see [Datastores](#datastores).
 - A workload that a NetworkPolicy isolated in the base and that is no longer
@@ -1006,8 +1014,8 @@ is not read for this.
   December 2026.
 - **What is not evaluated.** A relationship says what the document allows. A
   `Deny` statement, a `Condition`, a permissions boundary, a service control
-  policy, and the resource policy of the bucket or table can take access
-  away, and none of them removes a relationship. A statement with a
+  policy, and a `Deny` in the resource policy of the bucket or table can take
+  access away, and none of them removes a relationship. A statement with a
   `Condition` is related like one without.
 
 A `Resource` that the scan cannot match is the coverage gap
@@ -1073,8 +1081,101 @@ change declares, at the full score: the policy now reaches a new datastore.
 is a Rego rule that refuses a policy that is newly allowed to write a
 datastore.
 
-Not related yet: the bucket policy, public access block, and ACL of a bucket
-([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)).
+#### Bucket policies and ACLs
+
+An IAM policy says what a role may reach. The policy of a bucket or a table
+says who may reach it, and that can be everyone or another account. The scan
+reads it in source mode and with `--terraform-plan`:
+
+```hcl
+resource "aws_s3_bucket_policy" "ledger" {
+  bucket = aws_s3_bucket.ledger.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "s3:GetObject"
+      Resource  = "${aws_s3_bucket.ledger.arn}/*"
+    }]
+  })
+}
+```
+
+```text
+endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore is publicly accessible
+```
+
+- **Public.** A bucket has a relationship from `endpoint:public` with public
+  exposure and `"admits": "anyone"` when an `Allow` statement of its policy
+  names every principal (`"*"`, `{ AWS = "*" }`, or a `NotPrincipal`), or its
+  ACL lets everyone or every AWS account in: `public-read`,
+  `public-read-write`, `authenticated-read`, or a grant to the group
+  `AllUsers` or `AuthenticatedUsers`. A new one is a critical finding (10),
+  and `no_new_public_ingress` blocks it.
+- **Source addresses.** With a `Condition` on `aws:SourceIp` alone the
+  relationship has `"admits": "addresses"`, a high finding (7) that
+  `restricted_access` covers. Any other `Condition` on such a statement is
+  not evaluated: the exposure is unknown, with a
+  `terraform.datastore_public_access_unresolved` gap
+  ([#94](https://github.com/will-bates11/BoundaryDiff/issues/94)).
+- **Public access blocks.** `restrict_public_buckets = true`, on the bucket
+  or on the account, takes a public policy out of effect, and
+  `ignore_public_acls = true` a public ACL. The bucket then has no such
+  relationship. `block_public_policy` and `block_public_acls` refuse a policy
+  or an ACL that is new and leave one that is there in effect, so they change
+  nothing here. A policy with source addresses is not public to AWS and stays
+  in effect too. An argument that is not a literal gives unknown exposure
+  with a gap where the policy or the ACL is public, and is no gap elsewhere.
+  A block with a `for_each`, or with a `count` that is not a positive number,
+  counts as one that may not exist, unless its bucket is written with the
+  same one. In source mode one node stands for every instance of a bucket,
+  and a block of one instance counts for all of them.
+- **The account block** covers the buckets whose policy or ACL is in the same
+  directory, or plan, with the same `provider`. One with an `account_id`
+  other than `data.aws_caller_identity` may be about another account, and
+  counts as not known.
+- **A bucket without a block** is taken to have none. AWS turns all four
+  settings on for a new bucket, so applying a public policy to one without a
+  block resource can fail where the scan reports it as public.
+- **Principals.** Each AWS principal that an `Allow` statement names is
+  related to the bucket or table as `reads` or `writes`, with the reason
+  `Resource policy allows reading` or `Resource policy allows writing`. A role
+  is the node that it has elsewhere in the graph. An account is
+  `identity:aws_account:<id>`, and any other principal, such as a user, is
+  `identity:aws_principal:<arn>`. A new relationship is a high finding (6).
+  AWS services, federated and canonical users, and the account of
+  `data.aws_caller_identity` are not related and are no gap: letting the own
+  account in leaves the decision to its IAM policies. A `Condition` does not
+  remove a relationship.
+- **Tables.** `aws_dynamodb_resource_policy` is read in the same way. AWS
+  refuses a public policy on a table, so a statement for everyone gives no
+  public exposure there.
+- **The bucket or table** is found by a reference, by its literal name or
+  ARN, or by the same expression as its own `bucket` or `name` argument. The
+  name of a bucket is looked for in every directory of the scan. One that
+  nothing declares is a node by its name. Anything else is a
+  `terraform.resource_policy_unresolved` gap, and so are a policy and a
+  principal that are not written out. A policy that is not written out gives
+  unknown exposure as well, unless a block restricts it.
+- **The arguments of the bucket.** `policy`, `acl`, and `grant` of
+  `aws_s3_bucket` are read like the resources. With a plan they count only
+  where the configuration writes them, because the provider reads back what
+  the bucket has.
+- **Changes.** The node of the bucket or table records the statements, a hash
+  of the ACL, and the arguments of the block. A change of the policy scores 3
+  (medium) with the signal `resource_policy`, like that of an IAM policy, and
+  1 with `access_not_widened` when the statements show that no grant is
+  added. The relationship of a principal that such a change names in place of
+  everyone scores 1 too. Two policies of one bucket are not compared. A
+  change of an ACL or a block that changes no exposure scores 1.
+- **In a plan** a policy that takes the ARN of a bucket which the same plan
+  creates is unknown until apply, as described above. The bucket then has
+  unknown exposure unless a block restricts public policies.
+
+Not evaluated: the `Resource` of a statement, a `Deny`, the policy of an
+access point, and `aws_s3_bucket_ownership_controls`, with which an ACL can
+have no effect.
 
 #### Name matching
 
@@ -3200,10 +3301,11 @@ Detection:
   service control policy are not evaluated and remove no relationship, and
   whether an action reads or writes is decided by its name. See
   [Buckets and tables](#buckets-and-tables).
-- The bucket policy, the public access block, and the ACL of an S3 bucket
-  are not evaluated. Each is a coverage gap, and a bucket that a change
-  makes public adds no relationship
-  ([#79](https://github.com/will-bates11/BoundaryDiff/issues/79)).
+- A condition of a bucket policy other than source addresses is not
+  evaluated. Where the statement names everyone, the exposure is unknown
+  ([#94](https://github.com/will-bates11/BoundaryDiff/issues/94)). A bucket
+  without a public access block in the scan is taken to have none. See
+  [Bucket policies and ACLs](#bucket-policies-and-acls).
 - An AWS managed policy is related to buckets and tables by its name, for the
   policies that [Buckets and tables](#buckets-and-tables) lists. Any other is
   related to none, without a coverage gap.

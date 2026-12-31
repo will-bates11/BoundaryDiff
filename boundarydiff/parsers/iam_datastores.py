@@ -288,7 +288,7 @@ def _action(action: str) -> tuple[str, str] | None:
     return (service, name) if colon else None
 
 
-def _access(statement: dict, service: str) -> set:
+def access_kinds(statement: dict, service: str) -> set:
     """Whether an Allow statement reads, writes, or both, on a service."""
     if "NotAction" in statement:
         # Everything but the listed actions. Only a listed entry that is the
@@ -461,7 +461,7 @@ def _read(
             if not any(stand_in in value for stand_in in STAND_INS)
         ]
         for resource_type, kind in GRANTED_TYPES.items():
-            kinds = _access(statement, kind.service)
+            kinds = access_kinds(statement, kind.service)
             if not kinds:
                 continue
             patterns = []

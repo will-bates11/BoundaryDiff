@@ -47,11 +47,13 @@ ANONYMOUS = (LOGIN_BLOCK, "anonymous_auth_enabled")
 
 UNDECIDED = "terraform.datastore_public_access_unresolved"
 UNMATCHED = "terraform.domain_policy_unresolved"
-NOT_WRITTEN = "Domain access policy is not written out"
-PRINCIPAL = "Domain access policy has a principal that is not written out"
-CONDITION = "Domain access policy has a Condition that is not evaluated"
-UNREADABLE = "Domain access policy has a statement that cannot be read"
-NO_STATEMENT = "Domain access policy has no Statement"
+# What a message calls the policy, and what it says of one.
+SUBJECT = "Domain access policy"
+NOT_WRITTEN = "is not written out"
+PRINCIPAL = "has a principal that is not written out"
+CONDITION = "has a Condition that is not evaluated"
+UNREADABLE = "has a statement that cannot be read"
+NO_STATEMENT = "has no Statement"
 LOGIN_NOT_KNOWN = (
     f"Domain {LOGIN_BLOCK} cannot be read, so whether the domain demands a "
     "login is not known"
@@ -71,13 +73,13 @@ OPEN_VALUES = frozenset(
 Result = Tuple[Any, Admits | None, str, str]
 
 
-def _values(value: Any) -> list:
+def values_of(value: Any) -> list:
     if value is None:
         return []
     return value if isinstance(value, list) else [value]
 
 
-def _is_star(value: Any) -> bool | None:
+def is_star(value: Any) -> bool | None:
     """Whether a principal is the star. None where Terraform decides."""
     if not isinstance(value, str):
         return None
@@ -130,7 +132,7 @@ def _addresses(condition: Any) -> list | None:
     if not isinstance(key, str) or key.lower() != "aws:sourceip":
         return None
     blocks = []
-    for value in _values(values):
+    for value in values_of(values):
         if not isinstance(value, str):
             return None
         try:
@@ -140,15 +142,15 @@ def _addresses(condition: Any) -> list | None:
     return blocks or None
 
 
-def _allows_requests(statement: dict) -> bool:
+def _allows_requests(statement: dict, expected: str) -> bool:
     """Whether a statement allows an action of the service, or may."""
     if "NotAction" in statement:
         return True
-    for action in _values(statement.get("Action")):
+    for action in values_of(statement.get("Action")):
         if not isinstance(action, str) or "${" in action:
             return True
         service = action.lower().partition(":")[0]
-        if service == SERVICE or "*" in service or "?" in service:
+        if service == expected or "*" in service or "?" in service:
             return True
     return False
 
@@ -159,13 +161,13 @@ def _statement(statement: dict) -> tuple[Admits | None, str, list]:
     if "NotPrincipal" not in statement:
         principal = statement.get("Principal")
         principals = (
-            [item for group in principal.values() for item in _values(group)]
+            [item for group in principal.values() for item in values_of(group)]
             if isinstance(principal, dict)
-            else _values(principal)
+            else values_of(principal)
         )
         if not principals:
             return None, UNREADABLE, []
-        stars = [_is_star(item) for item in principals]
+        stars = [is_star(item) for item in principals]
         if True not in stars:
             if None in stars:
                 return None, PRINCIPAL, []
@@ -180,7 +182,15 @@ def _statement(statement: dict) -> tuple[Admits | None, str, list]:
     return Admits.ADDRESSES, "", blocks
 
 
-def admitted(document: Any) -> tuple[Admits | None, str]:
+def admitted(
+    document: Any, subject: str = SUBJECT, service: str = SERVICE
+) -> tuple[Admits | None, str]:
+    """Who a policy document lets into a service, or None with the message."""
+    found, cause = _admitted(document, service)
+    return found, f"{subject} {cause}" if cause else ""
+
+
+def _admitted(document: Any, service: str) -> tuple[Admits | None, str]:
     """Who a policy document lets in: the most that an Allow statement admits.
 
     None with the cause where a statement cannot be decided and no other
@@ -193,18 +203,18 @@ def admitted(document: Any) -> tuple[Admits | None, str]:
     widest = Admits.PRINCIPALS
     cause = ""
     listed: list = []
-    for statement in _values(document["Statement"]):
+    for statement in values_of(document["Statement"]):
         if not isinstance(statement, dict):
             cause = cause or UNREADABLE
             continue
         # A Deny lets nobody in. An effect that Terraform fills in may allow.
         if statement.get("Effect") == "Deny":
             continue
-        if "NotAction" not in statement and not _values(statement.get("Action")):
+        if "NotAction" not in statement and not values_of(statement.get("Action")):
             # What it allows is not said, so it is not one for other services.
             cause = cause or UNREADABLE
             continue
-        if not _allows_requests(statement):
+        if not _allows_requests(statement, service):
             continue
         found, problem, blocks = _statement(statement)
         listed.extend(blocks)

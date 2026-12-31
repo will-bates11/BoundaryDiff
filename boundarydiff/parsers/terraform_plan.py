@@ -47,7 +47,9 @@ from boundarydiff.parsers.domain_access import (
     policies_hash,
 )
 from boundarydiff.parsers.iam_datastores import (
+    BUCKET,
     GRANTED_TYPES,
+    NAME,
     UNRESOLVED,
     Declarations,
     Declared,
@@ -62,15 +64,35 @@ from boundarydiff.parsers.iam_policy import (
     unread_policies_hash,
 )
 from boundarydiff.parsers.plan_references import (
+    BUCKET_NAME,
     GROUP,
     POLICY,
     PROFILE,
     ROLE,
+    TABLE_ARN,
     Module,
     Planned,
     PlanReferences,
     Target,
 )
+from boundarydiff.parsers.resource_policy import (
+    ACCESS_TYPES,
+    ACCOUNT_BLOCK,
+    ACL,
+    BLOCK,
+    BLOCK_ARGUMENTS,
+    BUCKET_GRANTEES,
+    CANNED,
+    GRANTEES,
+    MAY_NOT_APPLY,
+    POLICY_OF,
+    UNKNOWN_TARGET,
+    ResourceAccess,
+    outside_principal,
+    public_acl,
+)
+from boundarydiff.parsers.resource_policy import TABLE_ARN as TABLE_ARN_PATTERN
+from boundarydiff.parsers.resource_policy import UNRESOLVED as POLICY_UNRESOLVED
 from boundarydiff.parsers.terraform import (
     LOAD_BALANCER_TYPES,
     POLICY_ARN_PATTERN,
@@ -163,18 +185,23 @@ def _resources(root: dict, configuration: object = None) -> list[tuple[dict, Mod
     return result
 
 
-def _expressions(written: object, resource_type: str, name: str) -> dict | None:
+def _configured(written: object, resource_type: str, name: str) -> dict:
+    """What the configuration section holds for a resource, or nothing."""
+    resources = written.get("resources") if isinstance(written, dict) else None
+    for item in resources if isinstance(resources, list) else []:
+        if isinstance(item, dict) and item.get("address") == f"{resource_type}.{name}":
+            return item
+    return {}
+
+
+def _expressions(configured: dict) -> dict | None:
     """The arguments that the configuration writes for a resource.
 
     None where the plan does not say: it has no configuration, or not the
     module or the resource, or holds something else in its place.
     """
-    resources = written.get("resources") if isinstance(written, dict) else None
-    for item in resources if isinstance(resources, list) else []:
-        if isinstance(item, dict) and item.get("address") == f"{resource_type}.{name}":
-            expressions = item.get("expressions", {})
-            return expressions if isinstance(expressions, dict) else None
-    return None
+    expressions = configured.get("expressions", {}) if configured else None
+    return expressions if isinstance(expressions, dict) else None
 
 
 def _unwritten(expressions: dict | None, field: str) -> bool:
@@ -318,6 +345,35 @@ def _open_list(field: str, found: Planned) -> str:
         f"Planned field {field} is unknown, and nothing shows that it lists "
         f"only {found.address}"
     )
+
+
+def access_targets(
+    resource_type: str, value: object, granted: list[Declared]
+) -> list[tuple[str, str, str]]:
+    """The buckets or tables of a plan that an argument names: the type, the
+    node ID, and the name of each. One outside the plan is known by its name.
+    """
+    items = [item for item in granted if item.resource_type == resource_type]
+    if isinstance(value, Planned):
+        return [
+            (resource_type, item.node_id, item.label)
+            for item in items
+            if item.label == value.address
+        ]
+    if not isinstance(value, str):
+        return []
+    name = value
+    if resource_type != BUCKET:
+        arn = TABLE_ARN_PATTERN.fullmatch(value)
+        name = arn.group(1) if arn else ""
+    if not NAME.fullmatch(name):
+        return []
+    found = [item.node_id for item in items if item.name == name]
+    outside = f"datastore:{resource_type}:{name}"
+    if not found and any(item.node_id == outside for item in granted):
+        # The ID is that of a planned one with another name.
+        return []
+    return [(resource_type, node_id, name) for node_id in found or [outside]]
 
 
 class _PlannedIam:
@@ -972,6 +1028,11 @@ def parse_terraform_plan(
     domains: list[dict] = []
     domain_policies: list[dict] = []
     collection_policies = Policies()
+    # Who the policies and the ACLs of buckets and tables let in, each added
+    # once the names of the buckets and tables are known.
+    access = ResourceAccess()
+    # (type, address, what the resource names, what to do with the target)
+    named_targets: list[tuple[str, str, object, Callable]] = []
     resources = _resources(root, data.get("configuration"))
 
     def unknown_attribute(address: str, attribute: str) -> bool:
@@ -1038,7 +1099,8 @@ def parse_terraform_plan(
         )
         actions = change.get("actions")
         created = isinstance(actions, list) and "create" in actions
-        expressions = _expressions(module.written, resource_type, name)
+        configured = _configured(module.written, resource_type, name)
+        expressions = _expressions(configured)
 
         def reference(target: Target, argument: str) -> Planned | None:
             """The planned resource that an unknown argument stands for."""
@@ -1266,6 +1328,111 @@ def parse_terraform_plan(
                 value if document is None else document
             ]
 
+        def writes(field: str) -> bool:
+            """Whether an argument is written, and not one that the provider
+            reads back from what exists."""
+            return expressions is None or not _unwritten(expressions, field)
+
+        def resource_access(owner: str, source: list[Evidence]) -> None:
+            """Record the policy, the ACL, or the block that this is or has.
+
+            What is recorded is added after the last resource is read, so the
+            address and the evidence are arguments here.
+            """
+            # One provider is one account.
+            account = str(configured.get("provider_config_key"))
+            if resource_type in (BLOCK, ACCOUNT_BLOCK):
+                # The account that is named can be another one.
+                certain = resource_type == BLOCK or not writes("account_id")
+                switches: dict = {}
+                known = {}
+                for argument in BLOCK_ARGUMENTS:
+                    if any(_field_marked(mask, argument) for mask in masks):
+                        switches[argument] = (
+                            UNAVAILABLE,
+                            f"Planned field {argument} is unknown or sensitive",
+                        )
+                    elif values.get(argument) is not None:
+                        value = known[argument] = values[argument]
+                        if not isinstance(value, bool):
+                            switches[argument] = (
+                                "terraform.plan_value_unmodeled",
+                                f"Planned field {argument} is not boolean",
+                            )
+                        elif value and not certain:
+                            switches[argument] = UNDECIDED, MAY_NOT_APPLY
+                        else:
+                            switches[argument] = value
+                if resource_type == ACCOUNT_BLOCK:
+                    access.add_account_block(account, owner, switches)
+                else:
+                    add_to_target(
+                        lambda target: access.add_block(target, owner, switches, known)
+                    )
+                return
+            own = resource_type == BUCKET
+            if resource_type in POLICY_OF or (own and expressions and writes("policy")):
+                withheld = any(_field_marked(mask, "policy") for mask in masks)
+                value = None if withheld else values.get("policy")
+                metadata, _ = policy_metadata(value, {}, lambda text: None)
+                # The flags are of a policy that a role has.
+                metadata.pop("privileges", None)
+                gap = (
+                    UNAVAILABLE,
+                    "Planned field policy is unknown or sensitive",
+                )
+                add_to_target(
+                    lambda target: access.add_policy(
+                        target,
+                        owner,
+                        source,
+                        account,
+                        planned_document(value),
+                        metadata,
+                        named_principal,
+                        gap if withheld else None,
+                    )
+                )
+            paths = [
+                path
+                for path in (CANNED, BUCKET_GRANTEES if own else GRANTEES)
+                if writes(path[0]) and (expressions or not own)
+            ]
+            if resource_type == ACL or (own and paths):
+                found = [_planned_at(values, masks, path) for path in paths]
+                listed = [value for part in found for value in part]
+                written = {
+                    path[0]: values.get(path[0])
+                    for path in paths
+                    if values.get(path[0]) is not None
+                }
+                acl_gap = (
+                    (UNAVAILABLE, "Planned ACL is unknown or sensitive")
+                    if WITHHELD in listed
+                    else None
+                )
+                # A canned ACL and a group are never the same text.
+                public = public_acl(listed, listed)
+                add_to_target(
+                    lambda target: access.add_acl(
+                        target, owner, source, account, public, written, acl_gap
+                    )
+                )
+
+        def add_to_target(add: Callable) -> None:
+            """Do something once the bucket or table of this one is known."""
+            if resource_type == BUCKET:
+                named_targets.append((BUCKET, address, Planned(address), add))
+                return
+            kind, argument = POLICY_OF.get(resource_type, (BUCKET, "bucket"))
+            wanted = BUCKET_NAME if kind == BUCKET else TABLE_ARN
+            named = available(argument, target=wanted)
+            if named is not None or not any(
+                _field_marked(mask, argument) for mask in masks
+            ):
+                # A masked one was reported by available().
+                named_targets.append((kind, address, named, add))
+
         label = name if address == f"{resource_type}.{name}" else address
         evidence = [Evidence(file=path.name, resource_name=address)]
         if resource_type in IAM_TYPES:
@@ -1388,8 +1555,13 @@ def parse_terraform_plan(
                     node_id,
                     resource_type,
                     stated if isinstance(stated, str) and stated else None,
+                    address,
                 )
             )
+            if resource_type == BUCKET:
+                resource_access(address, evidence)
+        elif resource_type in ACCESS_TYPES:
+            resource_access(address, evidence)
         elif resource_type in POLICY_TYPES:
             named = not any(_field_marked(mask, NAME_ARGUMENT) for mask in masks)
             results, hashed = access_policy(optional=False)
@@ -1659,6 +1831,23 @@ def parse_terraform_plan(
 
     lb_edges.extend(collection_policies.relate(nodes))
     for owner, code, message in collection_policies.gaps:
+        record_gap(owner, code, message)
+
+    def named_principal(value: object) -> tuple[str, Node | None, str]:
+        """The node of a principal that a statement names."""
+        if isinstance(value, str) and ":role/" in value:
+            node_id, node, problem = iam.find("role", value)
+            return node_id, node, f"names a role, and {problem}" if problem else ""
+        return outside_principal(value)
+
+    for kind, address, value, add in named_targets:
+        targets = access_targets(kind, value, granted)
+        if not targets:
+            record_gap(address, POLICY_UNRESOLVED, UNKNOWN_TARGET)
+        for target in targets:
+            add(target)
+    lb_edges.extend(access.relate(nodes))
+    for owner, code, message in access.gaps:
         record_gap(owner, code, message)
 
     edges = lb_edges + security_group_edges(rules, nodes, resolve_group, gaps)

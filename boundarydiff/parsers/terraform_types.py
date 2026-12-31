@@ -9,10 +9,12 @@ grant access or expose an endpoint. The rest are counted.
 from boundarydiff.parsers.collection_access import COLLECTION_TYPES
 from boundarydiff.parsers.domain_access import POLICY_TYPES
 from boundarydiff.parsers.iam_datastores import GRANTED_TYPES
+from boundarydiff.parsers.resource_policy import ACCESS_TYPES
 from boundarydiff.parsers.terraform_datastores import DATASTORE_TYPES
 
 SOURCE_TYPES = frozenset(
     {
+        *ACCESS_TYPES,
         *COLLECTION_TYPES,
         *DATASTORE_TYPES,
         *GRANTED_TYPES,
@@ -59,10 +61,6 @@ AWS_ACCESS_TYPES = frozenset(
         "aws_kms_grant",
         "aws_kms_key_policy",
         "aws_lambda_permission",
-        "aws_s3_account_public_access_block",
-        "aws_s3_bucket_acl",
-        "aws_s3_bucket_policy",
-        "aws_s3_bucket_public_access_block",
         "aws_secretsmanager_secret_policy",
         "aws_sns_topic_policy",
         "aws_sqs_queue_policy",

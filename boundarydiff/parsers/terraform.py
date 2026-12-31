@@ -52,6 +52,7 @@ from boundarydiff.parsers.domain_access import (
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
+    NAME,
     UNRESOLVED,
     Declarations,
     Declared,
@@ -59,6 +60,7 @@ from boundarydiff.parsers.iam_datastores import (
     gap_messages,
     grant_edges,
 )
+from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
     data_policy_document,
     managed_policy_privileges,
@@ -69,6 +71,27 @@ from boundarydiff.parsers.iam_policy import (
     unread_policies_hash,
 )
 from boundarydiff.parsers.plain import plain
+from boundarydiff.parsers.resource_policy import (
+    ACCESS_TYPES,
+    ACCOUNT_BLOCK,
+    ACL,
+    BLOCK,
+    BLOCK_ARGUMENTS,
+    BUCKET_GRANTEES,
+    CALLER_ID,
+    CANNED,
+    GRANTEES,
+    MAY_NOT_APPLY,
+    POLICY_OF,
+    TABLE,
+    TABLE_ARN,
+    UNKNOWN_TARGET,
+    ResourceAccess,
+    outside_principal,
+    public_acl,
+    with_principals,
+)
+from boundarydiff.parsers.resource_policy import UNRESOLVED as POLICY_UNRESOLVED
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
     PathExclusions,
@@ -593,6 +616,7 @@ def _parse_module(
     scope: str,
     reserved: frozenset[str] = frozenset(),
     elsewhere: Dict[str, list[str]] | None = None,
+    access: ResourceAccess | None = None,
 ) -> tuple[
     list[Node],
     list[Edge],
@@ -609,7 +633,10 @@ def _parse_module(
     tables that it declares. reserved holds node IDs that a bucket or table
     which a statement names without declaring it must not be given. elsewhere
     holds the nodes of the buckets of the whole scan, by the name they carry.
+    access takes the policies, ACLs and blocks of buckets and tables, which
+    are evaluated once every directory is read.
     """
+    access = access or ResourceAccess()
     unmodeled = 0
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
@@ -646,6 +673,10 @@ def _parse_module(
     iam_profile_role_lookup: Dict[str, Any] = {}
     # The buckets and tables of the directory, which IAM alone reaches.
     granted: List[Declared] = []
+    # The resources that say who reaches one of them, and the node of each by
+    # its type and its name argument as it is written.
+    access_resources: List[tuple[str, str, str, Dict[str, Any]]] = []
+    written_names: Dict[tuple[str, str], list[str]] = {}
     # Node ID of each policy whose document can name one -> the resource
     # that declares it, as (file, resource name).
     grant_documents: Dict[str, tuple[str, str]] = {}
@@ -933,6 +964,22 @@ def _parse_module(
                                 item.node_id
                             )
                             granted.append(item)
+                            named = resource.get(
+                                GRANTED_TYPES[resource_type].name_argument
+                            )
+                            if isinstance(named, str):
+                                written_names.setdefault(
+                                    (resource_type, named), []
+                                ).append(item.node_id)
+                            if resource_type == BUCKET:
+                                access_resources.append(
+                                    (BUCKET, str(file_path), resource_name, resource)
+                                )
+
+                        elif resource_type in ACCESS_TYPES:
+                            access_resources.append(
+                                (resource_type, str(file_path), resource_name, resource)
+                            )
 
                         elif resource_type == "aws_iam_role":
                             node_id = f"identity:iam_role:{qualified(resource_name)}"
@@ -1544,11 +1591,173 @@ def _parse_module(
                 "unmodeled_policies_sha256", unread_policies_hash(unread)
             )
 
+    looked_up = looked_up_names(parsed, follow)
+    labels = {item.node_id: item.label for item in granted}
+
+    def access_targets(resource_type: str, value: Any) -> list[tuple[str, str, str]]:
+        """The buckets or tables that an argument names."""
+        value = follow(value)
+        if not isinstance(value, str):
+            return []
+        text = value.strip()
+        node_id = _resolve_ref(text, resource_map)
+        found = (
+            [node_id] if node_id in labels else written_names.get((resource_type, text))
+        )
+        if found:
+            return [(resource_type, node_id, labels[node_id]) for node_id in found]
+        lookup = DATA_LOOKUP.fullmatch(text)
+        arn = TABLE_ARN.fullmatch(text)
+        if lookup and lookup.group(1) == resource_type:
+            name = looked_up.get((resource_type, lookup.group(2)))
+        elif resource_type == TABLE:
+            name = arn.group(1) if arn else None
+        else:
+            name = text
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            return []
+        found = [
+            item.node_id
+            for item in granted
+            if (item.resource_type, item.name) == (resource_type, name)
+        ]
+        if resource_type == BUCKET:
+            found = found or (elsewhere or {}).get(name, [])
+        outside = f"datastore:{resource_type}:{name}"
+        if not found and (outside in labels or outside in reserved):
+            # The ID is that of a declared one with another name.
+            return []
+        return [(resource_type, node_id, name) for node_id in found or [outside]]
+
+    def named_principal(value: Any) -> tuple[str, Node | None, str]:
+        """The node of a principal that a statement names."""
+        named: Dict[str, Node] = {}
+        node_id = (
+            _resolve_role_node_id(value, resource_map, named)
+            if _resolve_ref(value, resource_map)
+            or (isinstance(value, str) and ":role/" in value)
+            else ""
+        )
+        if node_id:
+            return node_id, named.get(node_id), ""
+        return outside_principal(value)
+
+    def switches(resource: Dict[str, Any], certain: bool) -> Dict[str, Any]:
+        """What each argument of a public access block says. An argument that
+        is on counts as not known where the block may not apply."""
+        found: Dict[str, Any] = {}
+        for argument in BLOCK_ARGUMENTS:
+            value = resource.get(argument)
+            if value is None:
+                continue
+            if not isinstance(value, bool):
+                found[argument] = (
+                    UNDECIDED,
+                    f"{argument} is not a literal boolean",
+                )
+            else:
+                found[argument] = (
+                    (UNDECIDED, MAY_NOT_APPLY) if value and not certain else value
+                )
+        return found
+
+    def expansion(resource: Dict[str, Any]) -> tuple[Any, Any]:
+        """What decides how many of a resource there are."""
+        return resource.get("count"), resource.get("for_each")
+
+    expansions = {
+        resource_map[f"{BUCKET}.{name}"]: expansion(resource)
+        for kind, _, name, resource in access_resources
+        if kind == BUCKET
+    }
+    for resource_type, file_path, resource_name, resource in access_resources:
+        owner = {"file": file_path, "resource_name": resource_name}
+        evidence = [Evidence(**owner)]
+        account = scope, str(resource.get("provider"))
+        count, each = expansion(resource)
+        # A count that is worked out can be zero, and a for_each empty.
+        certain = each is None and (count is None or (type(count) is int and count > 0))
+        if resource_type == ACCOUNT_BLOCK:
+            account_id = resource.get("account_id")
+            certain = certain and (
+                account_id is None
+                or (
+                    isinstance(account_id, str)
+                    and CALLER_ID.fullmatch(account_id) is not None
+                )
+            )
+            access.add_account_block(account, owner, switches(resource, certain))
+            continue
+        if resource_type == BUCKET:
+            node_id = resource_map[f"{BUCKET}.{resource_name}"]
+            targets = [(BUCKET, node_id, resource_name)]
+        else:
+            kind, argument = POLICY_OF.get(resource_type, (BUCKET, "bucket"))
+            targets = access_targets(kind, resource.get(argument))
+        if not targets:
+            record_gap(owner, POLICY_UNRESOLVED, UNKNOWN_TARGET)
+            continue
+        for target in targets:
+            if resource_type == BLOCK:
+                access.add_block(
+                    target,
+                    owner,
+                    # One that is expanded like its bucket is there whenever
+                    # the bucket is.
+                    switches(
+                        resource,
+                        certain or expansions.get(target[1]) == expansion(resource),
+                    ),
+                    {
+                        argument: plain(resource[argument])
+                        for argument in BLOCK_ARGUMENTS
+                        if resource.get(argument) is not None
+                    },
+                )
+            if resource_type in POLICY_OF or resource.get("policy") is not None:
+                value = follow(resource.get("policy"))
+                metadata, _ = policy_metadata(
+                    value, policy_documents, _parse_hcl_object
+                )
+                # The flags are of a policy that a role has.
+                metadata.pop("privileges", None)
+                access.add_policy(
+                    target,
+                    owner,
+                    evidence,
+                    account,
+                    with_principals(
+                        read_policy_document(
+                            value, policy_documents, _parse_hcl_object
+                        ),
+                        lambda principal: follow(principal, ROLE_DATA),
+                    ),
+                    metadata,
+                    named_principal,
+                )
+            canned = [follow(value) for value in setting_values(resource, CANNED)]
+            groups = [
+                follow(value)
+                for path in (GRANTEES, BUCKET_GRANTEES)
+                for value in setting_values(resource, path)
+            ]
+            if canned or groups or resource_type == ACL:
+                access.add_acl(
+                    target,
+                    owner,
+                    evidence,
+                    account,
+                    public_acl(canned, groups),
+                    {
+                        argument: resource.get(argument)
+                        for argument in ("acl", "access_control_policy", "grant")
+                        if resource.get(argument) is not None
+                    },
+                )
+
     # Process what the policy documents allow on buckets and tables. A trust
     # policy says who may use a role and grants nothing on a datastore.
-    grantable = Declarations(
-        granted, reserved, elsewhere, looked_up_names(parsed, follow)
-    )
+    grantable = Declarations(granted, reserved, elsewhere, looked_up)
     for policy_node_id, (file_path, resource_name) in grant_documents.items():
         # A policy that the directory declares under the name of a managed one
         # has its node, and what is written out counts.
@@ -1688,9 +1897,10 @@ def parse_terraform_files(
     # for the bucket or table of that name, so its ID is kept from them.
     reserved: set[str] = set()
     elsewhere = buckets_by_name(modules)
+    access = ResourceAccess()
     for scope in sorted(modules):
         nodes, module_edges, module_gaps, declarations, count, granted = _parse_module(
-            modules[scope], scope, frozenset(reserved), elsewhere
+            modules[scope], scope, frozenset(reserved), elsewhere, access
         )
         if not scope:
             reserved.update(item.node_id for item in granted if item.name != item.label)
@@ -1708,6 +1918,13 @@ def parse_terraform_files(
         gaps.extend(module_gaps)
         for node_id, file_path, address in declarations:
             declared.setdefault(node_id, []).append((file_path, address))
+
+    for edge in access.relate(nodes_by_id):
+        edges.setdefault((edge.from_node, edge.to_node, edge.type, edge.reason), edge)
+    gaps.extend(
+        CoverageGap(code, owner["file"], owner["resource_name"], message)
+        for owner, code, message in access.gaps
+    )
 
     for node_id, records in declared.items():
         if len(records) > 1:
