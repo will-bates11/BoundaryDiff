@@ -200,6 +200,12 @@ REFERENCE = re.compile(
     r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?"
     r"((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}"
 )
+# A reference to a resource by the address that a plan has for it.
+PLANNED_REFERENCE = re.compile(
+    r"\$\{((?:module\.[\w-]+(?:\[(?:[0-9]+|\"(?:[^\"\\]|\\.)*\")\])?\.)*"
+    r"(aws_[a-z0-9_]+)\.[\w-]+(?:\[(?:[0-9]+|\"(?:[^\"\\]|\\.)*\")\])?)\.(\w+)\}",
+    re.S,
+)
 # The data sources that look one up by the argument that also names it in a
 # resource.
 LOOKED_UP_TYPES = (BUCKET, "aws_dynamodb_table")
@@ -251,6 +257,7 @@ class Declarations:
         elsewhere: Mapping[str, List[str]] | None = None,
         looked_up: Mapping[tuple[str, str], Any] | None = None,
         related: Mapping[tuple[str, str], Any] | None = None,
+        by_address: bool = False,
     ) -> None:
         """reserved holds node IDs that a datastore outside this directory
         has and that a bucket or table of that name must not be given.
@@ -258,7 +265,9 @@ class Declarations:
         directory of the scan. looked_up holds the name that each data source
         of a bucket or table states, by its type and label. related holds
         what each resource of RELATED_ARGUMENTS states, in the same way.
+        by_address says that a label is the address of a planned resource.
         """
+        self.by_address = by_address
         self.related = related or {}
         self.elsewhere = elsewhere or {}
         self.looked_up = looked_up or {}
@@ -469,6 +478,25 @@ def _written(value: str, declared: Declarations) -> str:
                 return name
         return INTERPOLATED
 
+    def planned(match: re.Match) -> str:
+        address, resource_type, attribute = match.groups()
+        if resource_type in GRANTED_TYPES:
+            return token_of(resource_type, address, attribute)
+        # Only the kind of resource decides what is said of any other.
+        return REFERENCE.sub(replaced, f"${{{resource_type}.planned.{attribute}}}")
+
+    def token_of(resource_type: str, label: str, attribute: str) -> str:
+        kind = GRANTED_TYPES[resource_type]
+        token = declared.tokens.get((resource_type, label), UNDECLARED)
+        if attribute in ARN_ATTRIBUTES:
+            return kind.arn(token)
+        # The ID that Terraform gives one with two names is neither.
+        if attribute == kind.name_argument or (
+            attribute == "id" and not kind.container_argument
+        ):
+            return token
+        return INTERPOLATED
+
     def replaced(match: re.Match) -> str:
         resource_type, label = match.group(1), match.group(2)
         attribute = match.group(3).lstrip(".")
@@ -495,15 +523,7 @@ def _written(value: str, declared: Declarations) -> str:
                 and (attribute == "arn" or attribute.endswith("_arn"))
             )
             return OTHER_RESOURCE if elsewhere else INTERPOLATED
-        token = declared.tokens.get((resource_type, label), UNDECLARED)
-        if attribute in ARN_ATTRIBUTES:
-            return kind.arn(token)
-        # The ID that Terraform gives one with two names is neither.
-        if attribute == kind.name_argument or (
-            attribute == "id" and not kind.container_argument
-        ):
-            return token
-        return INTERPOLATED
+        return token_of(resource_type, label, attribute)
 
     def part(resource_type: str, label: str, attribute: str) -> str:
         """The ARN of a part, as that of what it is in with a slash."""
@@ -527,6 +547,8 @@ def _written(value: str, declared: Declarations) -> str:
             return INTERPOLATED
         return _written(named, declared)
 
+    if declared.by_address:
+        value = PLANNED_REFERENCE.sub(planned, value)
     text = REFERENCE.sub(replaced, DATA_REFERENCE.sub(looked_up, value))
     previous = None
     while previous != text:

@@ -358,7 +358,7 @@ Terraform input, `scan` for the two together.
 | `terraform.plan_incomplete` | Terraform reports that the plan is incomplete or holds deferred changes. |
 | `terraform.plan_peer_unmodeled` | A planned security group rule has a self reference or a prefix list as its peer. |
 | `terraform.plan_resource_unmodeled` | A planned resource is of a type that is not evaluated. |
-| `terraform.plan_value_unavailable` | A planned field that the scan needs is absent or sensitive, or is unknown until apply and does not lead to one resource of the plan. A list that is unknown and leads to one resource is reported too while it may hold more. |
+| `terraform.plan_value_unavailable` | A planned field that the scan needs is absent or sensitive, or is unknown until apply and does not lead to one resource of the plan. A list that is unknown and leads to one resource is reported too while it may hold more, and so is a policy document that the directory of `--terraform-configuration` shows in part. |
 | `terraform.plan_value_unmodeled` | A planned field has a value of a type that the scan does not read. |
 | `terraform.plan_values_unavailable` | A planned resource has no values, and the plan does not list them as unknown until apply. |
 | `terraform.resource_policy_unresolved` | The policy of a bucket, a table, or another datastore that IAM alone reaches, or a principal in it, is not written out, or the datastore of a policy, an ACL, or a public access block is not known. |

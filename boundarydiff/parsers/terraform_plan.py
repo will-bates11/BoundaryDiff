@@ -50,6 +50,7 @@ from boundarydiff.parsers.domain_access import (
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
+    PLANNED_REFERENCE,
     UNRESOLVED,
     Declarations,
     Declared,
@@ -63,6 +64,7 @@ from boundarydiff.parsers.iam_policy import (
     policy_metadata,
     unread_policies_hash,
 )
+from boundarydiff.parsers.plan_documents import Known, PlanDocuments, marked
 from boundarydiff.parsers.plan_references import (
     GROUP,
     POLICY,
@@ -185,6 +187,33 @@ def _resources(root: dict, configuration: object = None) -> list[tuple[dict, Mod
     return result
 
 
+def _known_values(
+    resources: list[tuple[dict, Module]], changes: dict, prior_state: object
+) -> dict[str, Known]:
+    """The values of the planned resources and of the data sources that the
+    plan has read, by address, with what is unknown and what is sensitive."""
+    known: dict[str, Known] = {}
+    values = prior_state.get("values") if isinstance(prior_state, dict) else None
+    root = values.get("root_module") if isinstance(values, dict) else None
+    read = _resources(root) if isinstance(root, dict) else []
+    for items, mode in ((read, "data"), (resources, "managed")):
+        for item, _ in items:
+            address = item.get("address")
+            if not isinstance(address, str) or item.get("mode") != mode:
+                continue
+            if mode == "data" and address in changes:
+                # It is read again during apply, and the state is older.
+                continue
+            held = item.get("values")
+            change = changes.get(address, {}) if mode == "managed" else {}
+            known[address] = (
+                held if isinstance(held, dict) else {},
+                change.get("after_unknown", {}),
+                (item.get("sensitive_values", {}), change.get("after_sensitive", {})),
+            )
+    return known
+
+
 def _configured(written: object, resource_type: str, name: str) -> dict:
     """What the configuration section holds for a resource, or nothing."""
     resources = written.get("resources") if isinstance(written, dict) else None
@@ -225,20 +254,12 @@ def _unwritten(expressions: dict | None, field: str) -> bool:
     )
 
 
-def _marked(mask: object) -> bool:
-    if isinstance(mask, dict):
-        return any(_marked(item) for item in mask.values())
-    if isinstance(mask, list):
-        return any(_marked(item) for item in mask)
-    return mask is not False and mask is not None
-
-
 def _mark(mask: object, field: str) -> object:
     return mask.get(field) if isinstance(mask, dict) else mask
 
 
 def _field_marked(mask: object, field: str) -> bool:
-    return _marked(_mark(mask, field))
+    return marked(_mark(mask, field))
 
 
 # Stands for a planned value that is unknown or sensitive.
@@ -253,7 +274,7 @@ def _planned_at(values: dict, masks: Sequence[object], path: tuple[str, ...]) ->
     """
     name, *inner = path
     marks = [_mark(mask, name) for mask in masks]
-    if any(_marked(mark) and not (inner and isinstance(mark, list)) for mark in marks):
+    if any(marked(mark) and not (inner and isinstance(mark, list)) for mark in marks):
         return [WITHHELD]
     value = values.get(name)
     if not inner:
@@ -264,7 +285,7 @@ def _planned_at(values: dict, masks: Sequence[object], path: tuple[str, ...]) ->
         return [None]
     # The values leave out a block that is unknown, and its mark stays.
     left_out = any(
-        isinstance(mark, list) and _marked(mark[len(value) :]) for mark in marks
+        isinstance(mark, list) and marked(mark[len(value) :]) for mark in marks
     )
     return [WITHHELD] * left_out + [
         found
@@ -319,6 +340,10 @@ IAM_TYPES = frozenset(
     }
 )
 UNAVAILABLE = "terraform.plan_value_unavailable"
+READ_IN_PART = (
+    "Planned field {} is unknown until apply, and the configuration directory "
+    "does not show all of it"
+)
 # In place of a value that the plan leaves unknown or marks sensitive. The
 # coverage gap is recorded where the field is read.
 WITHHELD = object()
@@ -345,6 +370,23 @@ def _open_list(field: str, found: Planned) -> str:
         f"Planned field {field} is unknown, and nothing shows that it lists "
         f"only {found.address}"
     )
+
+
+def _others(listed: object, mark: object) -> list[str] | None:
+    """The known entries of a list with one entry that is unknown.
+
+    Some providers plan the entries of a list apart, so that the plan shows
+    how many it has. None for any other list.
+    """
+    if (
+        not isinstance(listed, list)
+        or not isinstance(mark, list)
+        or len(listed) != len(mark)
+        or [item for item in mark if item is not False] != [True]
+    ):
+        return None
+    known = [item for item, unknown in zip(listed, mark) if not unknown]
+    return known if _string_list(known) else None
 
 
 def access_targets(
@@ -462,6 +504,8 @@ class _PlannedIam:
         unlisted: Callable[[str], str],
         reference: Callable[..., Planned | None],
         lists_one: Callable[..., bool],
+        from_files: Callable[..., str | None],
+        from_blocks: Callable[[str], dict[str, str]],
     ) -> None:
         """Record one planned resource and the fields that relate it.
 
@@ -470,7 +514,9 @@ class _PlannedIam:
         unknown block that the configuration section does not list, or ""
         where nothing writes it. reference gives the planned resource that an
         unknown argument stands for, and lists_one says whether the files show
-        that such a list has no other entry.
+        that such a list has no other entry. from_files gives a document that
+        is unknown until apply, and from_blocks those of the blocks of a type
+        by their names.
         """
 
         def field(name: str, report: bool = True, target: Target | None = None):
@@ -485,6 +531,10 @@ class _PlannedIam:
                     )
                 return WITHHELD
             return values.get(name)
+
+        def document(name: str, in_part: bool = True):
+            found = from_files(name, in_part)
+            return field(name) if found is None else found
 
         def computed(name: str) -> bool:
             """Whether a field is unknown only because the provider fills it."""
@@ -507,7 +557,9 @@ class _PlannedIam:
             self.workloads.append((node_id, address, evidence, reason, value, profile))
 
         if resource_type == "aws_iam_role":
-            metadata = self.document(address, field("assume_role_policy"))
+            # Whom a role trusts can take a relationship away, so a document
+            # that is known in part says too little.
+            metadata = self.document(address, document("assume_role_policy", False))
             boundary = field("permissions_boundary")
             if boundary is not WITHHELD and boundary is not None:
                 metadata["permissions_boundary"] = boundary
@@ -532,7 +584,7 @@ class _PlannedIam:
             problem = "Planned field inline_policy is unknown or sensitive"
             if computed("inline_policy"):
                 problem = unlisted("inline_policy")
-            blocks = self.blocks(address, values, masks, problem)
+            blocks = self.blocks(address, values, masks, problem, from_blocks)
             filled = set()
             if _unwritten(expressions, "managed_policy_arns"):
                 filled.add("managed_policy_arns")
@@ -550,7 +602,7 @@ class _PlannedIam:
             node_id = declare(
                 "boundary:iam_policy:",
                 NodeType.BOUNDARY,
-                self.document(address, field("policy")),
+                self.document(address, document("policy")),
             )
             self.documents[node_id] = evidence
             self.resources[address] = node_id
@@ -625,7 +677,7 @@ class _PlannedIam:
                     f"boundary:iam_policy_inline:{label}",
                     known or label,
                     known,
-                    self.document(address, field("policy")),
+                    self.document(address, document("policy")),
                     field("role", target=ROLE),
                 )
             )
@@ -646,7 +698,12 @@ class _PlannedIam:
         return metadata
 
     def blocks(
-        self, address: str, values: dict, masks: tuple, problem: str
+        self,
+        address: str,
+        values: dict,
+        masks: tuple,
+        problem: str,
+        from_blocks: Callable[[str], dict[str, str]],
     ) -> list[tuple[str, dict]]:
         """The inline policies in the blocks of a role: (name, metadata).
 
@@ -654,7 +711,7 @@ class _PlannedIam:
         """
         field = "inline_policy"
         marks = [_mark(mask, field) for mask in masks]
-        if any(_marked(mark) and not isinstance(mark, list) for mark in marks):
+        if any(marked(mark) and not isinstance(mark, list) for mark in marks):
             if problem:
                 self.record_gap(address, UNAVAILABLE, problem)
             return []
@@ -688,6 +745,8 @@ class _PlannedIam:
                     "terraform.plan_value_unmodeled",
                     f"Planned {field} block has a policy and no name",
                 )
+            elif withheld["policy"] and name in (texts := from_blocks(field)):
+                result.append((name, self.document(address, texts[name])))
             elif withheld["policy"]:
                 self.record_gap(
                     address,
@@ -890,7 +949,7 @@ class _PlannedIam:
         datastore, so the documents of the roles themselves are not read.
         """
         edges = []
-        declarations = Declarations(declared)
+        declarations = Declarations(declared, by_address=True)
         documents = [
             (node_id, self.nodes[node_id].metadata.get("policy_statements"), evidence)
             for node_id, evidence in self.documents.items()
@@ -1042,6 +1101,17 @@ def parse_terraform_plan(
         mask = changes.get(address, {}).get("after_unknown")
         return _mark(mask, attribute) is True
 
+    documents = None
+    if configuration is not None:
+        documents = PlanDocuments(
+            configuration,
+            data.get("variables"),
+            _known_values(resources, changes, data.get("prior_state")),
+            {
+                address: change.get("after_sensitive")
+                for address, change in changes.items()
+            },
+        )
     references = PlanReferences(unknown_attribute)
     for resource, module in resources:
         if isinstance(resource.get("address"), str) and resource.get("mode") != "data":
@@ -1146,6 +1216,39 @@ def parse_terraform_plan(
                 )
             return f"Planned field {block} is unknown or sensitive" if generated else ""
 
+        def from_files(argument: str, in_part: bool = True) -> str | None:
+            """The policy document of an argument that is unknown until
+            apply, or None where the files do not show it. in_part is whether
+            a document counts that was not resolved as a whole."""
+            unknown, *sensitive = masks
+            if (
+                documents is None
+                or _mark(unknown, argument) is not True
+                or any(_field_marked(mask, argument) for mask in sensitive)
+            ):
+                return None
+            found = documents.document(
+                module, resource_type, name, references.planned[address][2], argument
+            )
+            if found is None or not (found[1] or in_part):
+                return None
+            if not found[1]:
+                record_gap(address, UNAVAILABLE, READ_IN_PART.format(argument))
+            return found[0]
+
+        def from_blocks(block: str) -> dict[str, str]:
+            """The same for the policies in the blocks of a resource."""
+            if documents is None or any(
+                _field_marked(mask, block) for mask in masks[1:]
+            ):
+                return {}
+            found = documents.blocks(
+                module, resource_type, name, references.planned[address][2], block
+            )
+            return {
+                label: text for label, (text, complete) in found.items() if complete
+            }
+
         def available(
             field: str, *, diagnostic: bool = True, target: Target | None = None
         ):
@@ -1222,7 +1325,7 @@ def parse_terraform_plan(
             for mark in marks:
                 peers = _mark(mark, PEERS)
                 rest = mark | {PEERS: None} if isinstance(mark, dict) else mark
-                if _marked(rest) or (_marked(peers) and peers is not True):
+                if marked(rest) or (marked(peers) and peers is not True):
                     return None
                 withheld.append(peers is True)
             expression = (expressions or {}).get(direction)
@@ -1284,7 +1387,7 @@ def parse_terraform_plan(
             # The provider fills in what the configuration of a new domain
             # leaves out, which is that no login is asked for and, with the
             # block, that nobody gets past it.
-            if created and not any(map(_marked, withheld)):
+            if created and not any(map(marked, withheld)):
                 if unknown is True and _unwritten(expressions, LOGIN_BLOCK):
                     enabled = []
                 elif (
@@ -1318,7 +1421,8 @@ def parse_terraform_plan(
                 # The configuration writes no policy, and the provider reads
                 # back what the new domain has, which is none.
                 return [], []
-            if unknown or any(withheld):
+            text = from_files(POLICY_ARGUMENT)
+            if text is None and (unknown or any(withheld)):
                 return [
                     (
                         address,
@@ -1327,7 +1431,7 @@ def parse_terraform_plan(
                         f"Planned field {POLICY_ARGUMENT} is unknown or sensitive",
                     )
                 ], []
-            value = values.get(POLICY_ARGUMENT)
+            value = values.get(POLICY_ARGUMENT) if text is None else text
             if optional and value in (None, ""):
                 return [], []
             document = planned_document(value)
@@ -1381,8 +1485,13 @@ def parse_terraform_plan(
             own = resource_type == BUCKET
             policy = POLICY_OF.get(resource_type, OF_BUCKET).document
             if resource_type in POLICY_OF or (own and expressions and writes(policy)):
-                withheld = any(_field_marked(mask, policy) for mask in masks)
-                value = None if withheld else values.get(policy)
+                text = from_files(policy)
+                withheld = text is None and any(
+                    _field_marked(mask, policy) for mask in masks
+                )
+                value = (
+                    None if withheld else values.get(policy) if text is None else text
+                )
                 metadata, _ = policy_metadata(value, {}, lambda text: None)
                 # The flags are of a policy that a role has.
                 metadata.pop("privileges", None)
@@ -1458,6 +1567,8 @@ def parse_terraform_plan(
                 unlisted,
                 reference,
                 lists_one,
+                from_files,
+                from_blocks,
             )
         elif resource_type == "aws_security_group":
             node_id = f"boundary:{label}"
@@ -1547,7 +1658,8 @@ def parse_terraform_plan(
             network = resource_type == SECURITY_POLICY
             if network and available("type", diagnostic=False) == ENCRYPTION:
                 continue
-            value = available("policy", diagnostic=False)
+            text = from_files("policy")
+            value = available("policy", diagnostic=False) if text is None else text
             document = planned_document(value)
             (
                 collection_policies.network if network else collection_policies.access
@@ -1556,7 +1668,7 @@ def parse_terraform_plan(
                     address,
                     document,
                     value if document is None else document,
-                    withheld("policy"),
+                    withheld("policy") if text is None else None,
                     evidence,
                 )
             )
@@ -1595,8 +1707,10 @@ def parse_terraform_plan(
             kind = DATASTORE_TYPES[resource_type]
             if resource_type == VPC_ENDPOINT:
                 endpoint_id = available("id", diagnostic=False)
-                if isinstance(endpoint_id, str):
-                    vpc_endpoints[endpoint_id] = f"datastore:{resource_type}:{label}"
+                if not isinstance(endpoint_id, str):
+                    # What a document that is read from the files calls it.
+                    endpoint_id = f"${{{address}.id}}"
+                vpc_endpoints[endpoint_id] = f"datastore:{resource_type}:{label}"
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
             # What holds the groups argument: its values, their masks, the
@@ -1628,7 +1742,7 @@ def parse_terraform_plan(
                 blocks = values.get(kind.block)
                 problem = None
                 if any(
-                    _marked(mark) and not isinstance(mark, (dict, list))
+                    marked(mark) and not isinstance(mark, (dict, list))
                     for mark in marks
                 ):
                     problem = (
@@ -1699,9 +1813,12 @@ def parse_terraform_plan(
                     continue
                 if any(_field_marked(mask, kind.groups) for mask in holder_masks):
                     unknown, *sensitive = holder_masks
+                    others = _others(
+                        holder.get(kind.groups), _mark(unknown, kind.groups)
+                    )
                     found = None
                     if (
-                        _mark(unknown, kind.groups) is True
+                        (others is not None or _mark(unknown, kind.groups) is True)
                         and isinstance(holder_expressions, dict)
                         and not any(
                             _field_marked(mask, kind.groups) for mask in sensitive
@@ -1712,9 +1829,11 @@ def parse_terraform_plan(
                         )
                     message = f"Planned field {field} is unknown or sensitive"
                     if found:
-                        group_ids.append(found)
+                        group_ids += [found, *(others or [])]
                         message = _open_list(field, found)
-                    if not found or not lists_one(*field.split(".")):
+                    if not found or (
+                        others is None and not lists_one(*field.split("."))
+                    ):
                         record_gap(address, "terraform.plan_value_unavailable", message)
                     known = False
                 elif (listed := holder.get(kind.groups)) is None:
@@ -1850,6 +1969,11 @@ def parse_terraform_plan(
 
     def named_principal(value: object) -> tuple[str, Node | None, str]:
         """The node of a principal that a statement names."""
+        planned = PLANNED_REFERENCE.fullmatch(value) if isinstance(value, str) else None
+        if planned and planned.group(2) == "aws_iam_role":
+            value = Planned(planned.group(1))
+            node_id, node, problem = iam.find("role", value)
+            return node_id, node, f"names a role, and {problem}" if problem else ""
         if isinstance(value, str) and ":role/" in value:
             node_id, node, problem = iam.find("role", value)
             return node_id, node, f"names a role, and {problem}" if problem else ""

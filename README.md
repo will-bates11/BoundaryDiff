@@ -871,7 +871,9 @@ it is on the internet:
   `terraform.datastore_public_access_unresolved` gap, unless another policy
   makes it public. With a plan, a policy that is unknown until apply does too,
   with a `terraform.plan_value_unavailable` gap. That is the case for one that
-  refers to the ID of a VPC endpoint which the same plan creates.
+  refers to the ID of a VPC endpoint which the same plan creates, unless
+  `--terraform-configuration` shows
+  [the document](#policy-documents-that-are-unknown-until-apply).
 - The node records `network_policy_sha256` and `access_policy_sha256`, so an
   edit of a policy that names the collection is a low finding for it.
 - A policy that names no collection of its directory, or of the plan, is a
@@ -1130,10 +1132,11 @@ it is matched against every bucket and table of the plan, by the planned
 treated like one that the source does not write out. The node ID of a
 datastore in a module is its address, as for the other resources of a plan.
 A document that takes the ARN of a bucket or table that the same plan
-creates is unknown until apply. It is the gap
-`terraform.plan_value_unavailable`, and nothing is related until the bucket
-or table exists, or unless the document writes the ARN out
-([#92](https://github.com/will-bates11/BoundaryDiff/issues/92)).
+creates is unknown until apply. **Name the configuration with
+`--terraform-configuration`** to have it read from the files, as described
+under [Policy documents](#policy-documents-that-are-unknown-until-apply).
+Without the option it is the gap `terraform.plan_value_unavailable`, and
+nothing is related until the bucket or table exists.
 
 A new relationship is scored like any other: 3 for `reads` or `writes`, and
 3 more because the destination is a datastore, a high finding (6). A policy
@@ -1279,8 +1282,9 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   everyone scores 1 too. Two policies of one bucket are not compared. A
   change of an ACL or a block that changes no exposure scores 1.
 - **In a plan** a policy that takes the ARN of a bucket which the same plan
-  creates is unknown until apply, as described above. The bucket then has
-  unknown exposure unless a block restricts public policies.
+  creates is unknown until apply, as described above. Without
+  `--terraform-configuration` the bucket then has unknown exposure unless a
+  block restricts public policies.
 
 Not evaluated: the `Resource` of a statement, a `Deny`, the policy of an
 access point, and `aws_s3_bucket_ownership_controls`, with which an ACL can
@@ -1367,11 +1371,12 @@ Sensitive values are omitted from graph evidence. **Keep plan JSON private**, as
 Terraform plan files can contain secrets and unrelated resource data.
 
 `--terraform-configuration` names the directory of the root module that the
-plan was made from. A plan leaves out two things that decide coverage: a
-`dynamic` block whose `for_each` is unknown until apply, and how many entries
-a list has that is unknown until apply. The scan looks for these in the files
-of the directory and takes nothing else from them. See
-[IAM in a plan](#iam-in-a-plan) and
+plan was made from. A plan leaves out three things that decide coverage: a
+`dynamic` block whose `for_each` is unknown until apply, how many entries a
+list has that is unknown until apply, and
+[a policy document](#policy-documents-that-are-unknown-until-apply) that is
+unknown until apply. The scan looks for these in the files of the directory
+and takes nothing else from them. See [IAM in a plan](#iam-in-a-plan) and
 [Values that are unknown until apply](#values-that-are-unknown-until-apply)
 for what it finds. Run it in the directory where `terraform init` ran, so that
 every module is there:
@@ -1444,7 +1449,9 @@ the resource that it refers to and stays a gap that says so. This holds for
 `managed_policy_arns`, the security groups of a datastore, and
 `security_groups` in an inline rule. **Name the configuration with
 `--terraform-configuration`** to close it: the gap goes away where the
-resource itself writes the list with that one entry.
+resource itself writes the list with that one entry. Some resources, such as
+`aws_opensearchserverless_vpc_endpoint`, plan the entries of a list apart. One
+unknown entry among known ones is then followed without the option.
 
 The inline rules of a security group are followed where their peer groups are
 the only thing that is unknown, and all of them refer to the same group. Rules
@@ -1453,6 +1460,65 @@ gap, and so do rules of a block whose `for_each` is unknown. A group that the
 plan creates and that writes no block for a direction has no rule there, which
 is no gap, although the plan holds the direction as unknown. For a group that
 exists, or in a plan without its `configuration` section, it is a gap.
+
+#### Policy documents that are unknown until apply
+
+A policy that takes the ARN of a resource which the same plan creates is
+unknown as a whole, and the plan lists only what it refers to. With
+`--terraform-configuration` the document is read from the files:
+
+```hcl
+variable "stage" {
+  default = "dev"
+}
+
+resource "aws_s3_bucket" "ledger" {
+  bucket_prefix = "ledger-"
+}
+
+resource "aws_iam_policy" "read" {
+  name = "read"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = "${aws_s3_bucket.ledger.arn}/${var.stage}/*"
+    }]
+  })
+}
+```
+
+`boundary:iam_policy:read` reads `datastore:aws_s3_bucket:ledger`. In a plan
+made with `-var stage=prod`, its recorded `Resource` is
+`${aws_s3_bucket.ledger.arn}/prod/*`.
+
+- **Which documents.** The policies of IAM policies, roles, and `inline_policy`
+  blocks, the trust policy of a role, and the policies of the
+  [datastores](#datastores): of buckets, tables, domains, and collections.
+- **What is read.** `jsonencode`, JSON text, and an
+  `aws_iam_policy_document` data source that the plan reads during apply. A
+  local, a variable, a module argument or output, `each.key`, and
+  `count.index` are followed where the reference is on its own or in a text.
+- **Values come from the plan.** That is the value of a variable, an attribute
+  of a resource, and what a data source found. The files hold only how a
+  document is put together. An attribute that is unknown as well stays a
+  reference to the address of its resource.
+- **What is not read.** Any other expression: a function, a condition, a
+  `for`, `each.value`, `path.module`, or a `file`. Where that is a part of a
+  document, the rest is read, and a `terraform.plan_value_unavailable` gap
+  says that the directory does not show all of it. A trust policy and the
+  policy of an `inline_policy` block are read whole or not at all. Where nothing of a document can be read, or its
+  resource is declared twice (as with an override file) or not at all, the gap
+  is the same as without the option.
+- **Sensitive values.** A document that the plan marks as sensitive, or that
+  uses a sensitive variable, attribute, or output, or the `sensitive` or
+  `nonsensitive` function, is not read and not written to the artifact. A plan
+  does not mark every such document itself.
+- **Differences.** The directory has to be the one that the plan was made
+  from. The scan cannot tell whether a file was edited since. The recorded
+  statements hold references until the resource exists and ARNs after that, so
+  a later plan shows the policy as changed.
 
 ### IAM in a plan
 
@@ -1518,8 +1584,9 @@ resource "aws_lambda_function" "deploy" {
   takes in this way is the resource that the argument
   [refers to](#values-that-are-unknown-until-apply). A value that cannot be
   followed is a coverage gap, `terraform.plan_value_unavailable`, and no node
-  or relationship is made for it. So is a policy document or a permissions
-  boundary that is unknown. A sensitive value is a gap as well, and is not
+  or relationship is made for it. So is a permissions boundary that is
+  unknown, and a policy document that `--terraform-configuration` does not
+  [show](#policy-documents-that-are-unknown-until-apply). A sensitive value is a gap as well, and is not
   written to the artifact.
 - **Policies in the arguments of a role.** `managed_policy_arns` and the
   `inline_policy` blocks of a role are read as the plan holds them, and are
@@ -3440,6 +3507,10 @@ Coverage and identity:
   `dynamic "inline_policy"` block of a new role whose `for_each` is unknown
   until apply is read as no inline policy, without a coverage gap (see
   [IAM in a plan](#iam-in-a-plan)).
+- In a plan scan with `--terraform-configuration`, functions, conditions, and
+  `for` expressions in a policy document that is unknown until apply are not
+  evaluated (see
+  [Policy documents that are unknown until apply](#policy-documents-that-are-unknown-until-apply)).
 - In a plan scan without `--terraform-configuration`, a role that exists
   keeps an inline policy whose resource the same plan destroys.
 - Several Kubernetes environments in one scan have to be named with

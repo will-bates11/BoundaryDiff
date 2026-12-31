@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Tuple
 
 from boundarydiff.model.boundary import Admits
-from boundarydiff.parsers.iam_datastores import BRACED, REFERENCE
+from boundarydiff.parsers.iam_datastores import BRACED, PLANNED_REFERENCE, REFERENCE
 from boundarydiff.parsers.terraform_datastores import (
     LOGIN_UNRESOLVED_BASIS,
     POLICY_UNRESOLVED_BASIS,
@@ -122,6 +122,9 @@ def is_star(value: Any) -> bool | None:
         return False
     reference = REFERENCE.fullmatch(value.strip())
     if reference and reference.group(1) not in OPEN_VALUES:
+        return False
+    if PLANNED_REFERENCE.fullmatch(value):
+        # A planned resource inside a module.
         return False
     return None
 

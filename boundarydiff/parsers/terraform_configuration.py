@@ -5,7 +5,8 @@ block out, and the planned values show the blocks that it generates. While
 their number is unknown until apply, neither shows that the resource has any.
 The files say so. A plan also does not show the entries of a list that is
 unknown until apply, and only what the list refers to. The files say how many
-entries it has, and nothing else is read from them here.
+entries it has. plan_documents reads from them the policy documents that the
+plan does not know, and nothing else of them is used.
 """
 
 import json
@@ -65,7 +66,7 @@ class PlanConfiguration:
         place both count, and so does an override file: one that generates
         the block is enough.
         """
-        bodies = self._bodies(modules, resource_type, name)
+        bodies = self.bodies(modules, resource_type, name)
         if not bodies:
             return None
         return any(
@@ -89,7 +90,7 @@ class PlanConfiguration:
         variable gives, a dynamic block, a resource that is not found.
         """
         *blocks, argument = path
-        holders = self._bodies(modules, resource_type, name)
+        holders = self.bodies(modules, resource_type, name)
         for block in blocks:
             if self.generates(modules, resource_type, name, block) is not False:
                 return False
@@ -110,15 +111,24 @@ class PlanConfiguration:
         ]
         return bool(open_lists) and all(len(value) == 1 for value in open_lists)
 
-    def _bodies(
+    def blocks(self, modules: tuple[str, ...] | None, kind: str) -> list[dict]:
+        """Every top-level block of a kind in the files of a module, or none
+        if the module is not found."""
+        module = self._module(modules) if modules is not None else None
+        return [
+            block
+            for content in (module[1] if module else [])
+            for block in _listed(content.get(kind))
+            if isinstance(block, dict)
+        ]
+
+    def bodies(
         self, modules: tuple[str, ...] | None, resource_type: str, name: str
     ) -> list[dict]:
         """Every block that declares a resource, or none if it is not found."""
-        module = self._module(modules) if modules is not None else None
         return [
             declared[resource_type][name]
-            for content in (module[1] if module else [])
-            for declared in _listed(content.get("resource"))
+            for declared in self.blocks(modules, "resource")
             if name in declared.get(resource_type, {})
         ]
 

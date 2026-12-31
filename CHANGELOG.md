@@ -9,6 +9,17 @@ and such changes are called out below.
 
 ### Added
 
+- With `--terraform-configuration`, a policy document that is unknown until
+  apply is read from the files that the plan was made from, with the values of
+  the plan. A policy for a bucket or table that the same plan creates is then
+  related to it. It was a `terraform.plan_value_unavailable` coverage gap, and
+  stays one without the option, for a sensitive document, and for each part
+  that is not resolved. See
+  [Policy documents that are unknown until apply](README.md#policy-documents-that-are-unknown-until-apply).
+- In a plan, a security group that is the one unknown entry of a list is
+  followed where the plan holds the entries apart, as for
+  `aws_opensearchserverless_vpc_endpoint`. It was a
+  `terraform.plan_value_unavailable` coverage gap.
 - The IAM principals and SAML identities of a data access policy of OpenSearch
   Serverless are related to the collections that it names, as reading, writing,
   or both, and the security groups of a VPC endpoint that a network policy

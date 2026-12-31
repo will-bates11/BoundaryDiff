@@ -623,7 +623,8 @@ def scan(
         "--terraform-configuration",
         help=(
             "Directory of the root module that the plan was made from. Read "
-            "for the dynamic blocks that a plan leaves out."
+            "for the dynamic blocks and the policy documents that a plan "
+            "leaves out."
         ),
     ),
     rendered_kubernetes: Optional[Path] = typer.Option(

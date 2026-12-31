@@ -1317,3 +1317,45 @@ def test_inline_rules_that_refer_to_two_groups_stay_a_gap(tmp_path):
 
     assert related(graph) == []
     assert gaps(graph) == [withheld(f"{GROUP}.db", "ingress")]
+
+
+ENDPOINT = "aws_opensearchserverless_vpc_endpoint"
+
+
+@pytest.mark.parametrize(
+    "marks, listed, joined",
+    [
+        ([True], [None], ["boundary:db"]),
+        ([False, True], ["sg-1", None], ["boundary:db", "boundary:web"]),
+        # Which of the two the reference is does not show.
+        ([True, True], [None, None], None),
+        ([True], [], None),
+        ([True], ["sg-1", None], None),
+        (["x"], [None], None),
+    ],
+)
+def test_one_unknown_entry_of_a_known_list_is_followed(tmp_path, marks, listed, joined):
+    """Some providers plan the entries of a list apart. The number of entries
+    is then known without the configuration."""
+    endpoint = resource(
+        ENDPOINT,
+        "e",
+        values={"security_group_ids": listed},
+        unknown={"security_group_ids": marks},
+        security_group_ids=references(f"{GROUP}.db.id"),
+    )
+    graph = scan(
+        tmp_path,
+        endpoint,
+        resource(GROUP, "db", unknown=("id",)),
+        resource(GROUP, "web", values={"id": "sg-1"}),
+    )
+    target = f"datastore:{ENDPOINT}:e"
+
+    if joined is None:
+        assert withheld(f"{ENDPOINT}.e", "security_group_ids") in gaps(graph)
+    else:
+        assert [pair for pair in related(graph) if pair[1] == target] == [
+            (group, target) for group in joined
+        ]
+        assert not [gap for gap in gaps(graph) if gap[0] == f"{ENDPOINT}.e"]
