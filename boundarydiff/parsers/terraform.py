@@ -131,6 +131,8 @@ from boundarydiff.parsers.terraform_types import SOURCE_TYPES, access_relevant
 HCL_OPTIONS = SerializationOptions(
     strip_string_quotes=True, explicit_blocks=False, with_comments=False
 )
+# Characters that Unicode gives no meaning.
+PRIVATE_USE = range(0xE000, 0xF900)
 
 PUBLIC_CIDRS = {"0.0.0.0/0", "::/0"}
 ROLE_ARN_PATTERN = re.compile(r":role/(.+)$")
@@ -359,11 +361,41 @@ def _permissions_boundary(resource: Dict[str, Any]) -> Dict[str, Any]:
     return {} if boundary is None else {"permissions_boundary": plain(boundary)}
 
 
+def _load_hcl(source: str) -> Dict[str, Any]:
+    """The blocks of a source text, with its template escapes as written.
+
+    The parser undoes $${ and %%{ in some places and leaves them in others,
+    and which ones depends on its version. An escape that is undone reads like
+    a reference, so a character that the source does not hold stands for the
+    two signs of each while it is parsed.
+    """
+    escapes = [sign for sign in "$%" if f"{sign * 2}{{" in source]
+    if not escapes:
+        return hcl2.loads(source, serialization_options=HCL_OPTIONS)
+    unused = (char for char in map(chr, PRIVATE_USE) if char not in source)
+    stand_ins = {}
+    for sign in escapes:
+        stand_in = next(unused, None)
+        if stand_in is None:
+            raise ValueError("no character is left to stand for an escape")
+        stand_ins[ord(stand_in)] = sign * 2
+        source = source.replace(f"{sign * 2}{{", f"{stand_in}{{")
+
+    def restored(value: Any) -> Any:
+        if isinstance(value, str):
+            return value.translate(stand_ins)
+        if isinstance(value, list):
+            return [restored(item) for item in value]
+        if isinstance(value, dict):
+            return {restored(key): restored(item) for key, item in value.items()}
+        return value
+
+    return restored(hcl2.loads(source, serialization_options=HCL_OPTIONS))
+
+
 def _parse_hcl_object(expression: str) -> Any:
     try:
-        return hcl2.loads(
-            f"value = {expression}\n", serialization_options=HCL_OPTIONS
-        ).get("value")
+        return _load_hcl(f"value = {expression}\n").get("value")
     except Exception:
         return None
 
@@ -1946,7 +1978,7 @@ def read_configuration(file_path: str, source: str) -> dict:
     try:
         if json_syntax:
             return load_configuration(source)
-        return hcl2.loads(source, serialization_options=HCL_OPTIONS)
+        return _load_hcl(source)
     except NotConfiguration:
         raise
     except Exception as exc:

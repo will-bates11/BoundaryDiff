@@ -34,12 +34,6 @@ WHOLE = re.compile(r"\$\{([^{}]*)\}", re.S)
 # The parts of a template: an escaped start, an expression, and a start that
 # belongs to a directive or to an expression with braces of its own.
 PART = re.compile(r"\$\$\{|%%\{|\$\{([^{}]*)\}|\$\{|%\{", re.S)
-# A variable of the IAM policy language, which is written $${aws:username} in
-# Terraform. python-hcl2 leaves the escape out from version 8.4 on. None of
-# them is an expression, so that the two are not confused.
-POLICY_VARIABLE = re.compile(
-    r"[A-Za-z0-9-]+:[A-Za-z][^\s,{}\"]*(?:\s*,\s*'[^'{}]*')?|[*?$]"
-)
 MARKING = re.compile(r"\b(?:non)?sensitive\s*\(")
 # Stands for text that stays in the document as it is written, while the
 # document is put together. A quote in it would end the JSON text around it.
@@ -259,8 +253,6 @@ class _Reader:
     def expression(self, text: str, module: Module, key: str) -> Any:
         """The value of an expression that is one reference."""
         self.spend(1)
-        if POLICY_VARIABLE.fullmatch(text):
-            return self.keep(f"${{{text}}}")
         match = REFERENCE.fullmatch(text)
         if match is None:
             return UNRESOLVED

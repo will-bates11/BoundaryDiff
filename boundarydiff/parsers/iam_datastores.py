@@ -196,8 +196,9 @@ OTHER_RESOURCE = "\x02"
 UNDECLARED = "\x03"
 STAND_INS = (INTERPOLATED, MARK, OTHER_RESOURCE, UNDECLARED)
 
+# A second $ in front of a reference makes it text.
 REFERENCE = re.compile(
-    r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?"
+    r"(?<!\$)\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?"
     r"((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}"
 )
 # A reference to a resource by the address that a plan has for it.
@@ -211,7 +212,9 @@ PLANNED_REFERENCE = re.compile(
 LOOKED_UP_TYPES = (BUCKET, "aws_dynamodb_table")
 # A data source that looks up a bucket or a table, and the attribute of it.
 DATA_REFERENCE = re.compile(
-    r"\$\{\s*data\.(" + "|".join(LOOKED_UP_TYPES) + r")\.([A-Za-z_][A-Za-z0-9_-]*)"
+    r"(?<!\$)\$\{\s*data\.("
+    + "|".join(LOOKED_UP_TYPES)
+    + r")\.([A-Za-z_][A-Za-z0-9_-]*)"
     r"(?:\[[^\[\]]*\])?\.([A-Za-z_][A-Za-z0-9_]*)\s*\}"
 )
 # The name of a bucket or a table. A star or a slash in the place of one would

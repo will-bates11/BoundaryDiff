@@ -7,6 +7,17 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Fixed
+
+- A policy with an escaped template start, such as the policy variable
+  `$${aws:username}`, is recorded as the file has it whichever version of
+  python-hcl2 is installed. From version 8.4 on the escape was left out in
+  some places, so a base scan with one version and a head scan with the other
+  reported a change of every such policy. The first diff across this upgrade
+  reports it once more for scans that were made with 8.4.
+- Escaped text in the form of a reference, such as
+  `$${aws_s3_bucket.logs.arn}`, no longer relates a policy to that bucket.
+
 ## 0.51.0 - 2026-12-31
 
 ### Added

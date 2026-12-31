@@ -489,7 +489,8 @@ established:
 - A value in the statements that Terraform fills in, such as a reference to a
   variable or to another resource, even when the same reference is on both
   sides, because what it refers to can change. A policy variable such as
-  `${aws:username}` counts as one.
+  `${aws:username}` counts as one. A source scan records it with the escape of
+  the file, `$${aws:username}`, and a plan holds it without.
 - A document that cannot be read, for example one that is passed in as a
   variable, which records no statements, and more than 10,000 grants on one
   side.

@@ -432,11 +432,18 @@ def test_json_syntax(tmp_path):
 
 @pytest.mark.parametrize(
     "variable",
-    ["aws:username", "aws:PrincipalTag/team, 'none'", "saml:sub", "*", "?", "$"],
+    [
+        "aws:username",
+        "aws:PrincipalTag/team, 'none'",
+        "saml:sub",
+        "*",
+        "?",
+        "$",
+        "aws_s3_bucket.b.arn",
+    ],
 )
 def test_policy_variable_is_text(tmp_path, variable):
-    """The parser gives an escaped start as it is written up to version 8.3,
-    and without the escape from 8.4 on."""
+    """What is escaped is no reference, whatever its form."""
     text = f'"${{aws_s3_bucket.b.arn}}/$${{{variable}}}/*"'
     graph = plan(
         tmp_path,
