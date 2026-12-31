@@ -3457,8 +3457,11 @@ for the first push of a branch, which has no commit to compare with.
 
 A pull or merge request runs the job as its own branch defines it, so a change
 can edit or remove the job. Have the owners of the gate review changes to the
-job, for example with a code owners rule. The templates have not yet been exercised on
-hosted runners ([#1](https://github.com/will-bates11/BoundaryDiff/issues/1)).
+job, for example with a code owners rule.
+
+On GitLab, a merge request from a fork reads the policy from the project that it
+targets, without credentials. If that project is private, the job of the fork
+cannot read it and fails.
 
 The GitHub template names each action by a full commit SHA, with the release as
 a comment, so a moved tag cannot change what your job runs. To be offered newer

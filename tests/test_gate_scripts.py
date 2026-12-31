@@ -489,6 +489,17 @@ def test_workflow_runs_the_gate_on_three_systems():
     assert all("shell" not in step for step in job["steps"])
 
 
+def test_workflow_verifies_the_image_on_both_architectures():
+    # The names are fixed: branch protection requires the check "image".
+    systems = {"image": "ubuntu-latest", "image-arm64": "ubuntu-24.04-arm"}
+    jobs = workflow()["jobs"]
+    assert set(jobs) == {"check", *systems}
+    for name, system in systems.items():
+        assert jobs[name]["runs-on"] == system
+        runs = [step["run"] for step in jobs[name]["steps"] if "run" in step]
+        assert runs == ["make verify-image"]
+
+
 def test_workflow_runs_the_supported_python_and_a_newer_one():
     with open(ROOT / "pyproject.toml", "rb") as handle:
         import tomllib

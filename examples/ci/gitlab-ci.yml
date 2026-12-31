@@ -30,7 +30,8 @@ boundary_scan:
       policy_sha="$base_sha"
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
         target=origin
-        # The pipeline of a fork has the fork as its origin.
+        # The pipeline of a fork has the fork as its origin. It has no
+        # credentials for the target, so it fails if the target is private.
         if [ "$CI_PROJECT_ID" != "$CI_MERGE_REQUEST_PROJECT_ID" ]; then
           target="${CI_MERGE_REQUEST_PROJECT_URL}.git"
         fi

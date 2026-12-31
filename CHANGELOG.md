@@ -18,6 +18,8 @@ and such changes are called out below.
   could be started from a commit with a weaker policy.
 - Both templates say so when the base commit is not in the checkout or when the
   base branch has no policy.
+- The README says that the GitLab job of a fork fails if the project that it
+  targets is private.
 - The documentation again matches the tool. The README named the exposure of a
   Gateway API route as always unknown, and said that S3 bucket policies and
   every type of a provider other than AWS are not evaluated. It did not
