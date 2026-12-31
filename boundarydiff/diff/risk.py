@@ -19,6 +19,7 @@ from boundarydiff.diff.privilege_reach import (
 )
 from boundarydiff.diff.rbac_grants import grant_changes
 from boundarydiff.model.boundary import (
+    SERVICE_BACKEND,
     Admits,
     BoundaryGraph,
     Edge,
@@ -344,6 +345,17 @@ def _is_sensitive_destination(
         if node and node.type == NodeType.DATASTORE:
             return True
     return matches_marker(node_id, SENSITIVE_MARKERS)
+
+
+def _openness(edge: Edge) -> int:
+    """How far away the callers of a relationship can be."""
+    if edge.exposure is None:
+        return 0
+    return 1 + [
+        ExposureState.PRIVATE,
+        ExposureState.UNKNOWN,
+        ExposureState.PUBLIC,
+    ].index(edge.exposure.state)
 
 
 def score_edge(
@@ -1235,6 +1247,23 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         )
         return not declared_by_change
 
+    # How widely each backend of a Service was reached before the change.
+    new_edges = {edge_key(edge) for edge in diff.added_edges}
+    kept_edges = (edge for edge in head_edges if edge_key(edge) not in new_edges)
+    reached_before: Dict[str, int] = {}
+    for edge in (*kept_edges, *diff.removed_edges):
+        if edge.reason == SERVICE_BACKEND:
+            reached_before[edge.to_node] = max(
+                _openness(edge), reached_before.get(edge.to_node, 0)
+            )
+
+    def reached_already(edge: Edge) -> bool:
+        """Whether a Service reached the same pods from as far away before,
+        as one that is renamed did."""
+        return edge.reason == SERVICE_BACKEND and _openness(edge) <= (
+            reached_before.get(edge.to_node, -1)
+        )
+
     for edge in diff.added_edges:
         score, signals = score_edge(
             edge, node_lookup, reach, previous_nodes, boundaries
@@ -1242,8 +1271,12 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         subject = (
             edge.to_node if edge.network_rule is NetworkRule.INGRESS else edge.from_node
         )
-        if already_granted(edge) or admitted_before(
-            edge, previous_nodes.get(subject), node_lookup.get(subject)
+        if (
+            already_granted(edge)
+            or reached_already(edge)
+            or admitted_before(
+                edge, previous_nodes.get(subject), node_lookup.get(subject)
+            )
         ):
             score, signals = NOT_WIDENED_SCORE, [signals[0], "access_not_widened"]
         modified = removed_pairs[pair(edge)] == added_pairs[pair(edge)] == 1

@@ -4,6 +4,7 @@ metadata:
   name: admin
   namespace: prod
 spec:
+  selector: {app: admin}
   ports:
     - port: 8080
 ---

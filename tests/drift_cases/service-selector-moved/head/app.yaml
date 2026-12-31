@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: front
+  namespace: prod
+spec:
+  type: LoadBalancer
+  selector: {app: admin}
+  ports:
+    - port: 443
+      targetPort: 8443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: prod
+spec:
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: web
+          image: example.invalid/web:1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin
+  namespace: prod
+spec:
+  selector:
+    matchLabels: {app: admin}
+  template:
+    metadata:
+      labels: {app: admin}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: admin
+          image: example.invalid/admin:1

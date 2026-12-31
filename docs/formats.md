@@ -239,10 +239,10 @@ so read an ID from its prefix and do not split it on colons.
 | `endpoint:public` | `endpoint` | The internet. |
 | `endpoint:private` | `endpoint` | The private network around a cluster or a load balancer. |
 | `endpoint:network:any` | `endpoint` | The peers of a network policy rule that names none, which is every peer. |
-| `endpoint:cidr:<block>` | `endpoint` | A CIDR block that a network policy rule names. |
+| `endpoint:cidr:<block>` | `endpoint` | A CIDR block that a network policy rule or the source ranges of a Service name, or an address that an Endpoints or an EndpointSlice gives a Service. |
 | `endpoint:namespace:<namespace>` | `endpoint` | Every pod of a namespace that a network policy rule names, or takes by the labels of its Namespace, and in which it selects no workload of the scan. |
 | `endpoint:pods:<namespace selector>:<pod selector>` | `endpoint` | The pods of any other network policy peer that selects no workload of the scan, by its two selectors in the form that kubectl takes, as in `endpoint:pods:team=ops:app=scraper`. An empty selector selects everything. |
-| `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route. `*` for an Ingress rule that names none. |
+| `endpoint:<host>` | `endpoint` | A hostname of an Ingress rule or of a Gateway API route, or one that a Service stands for as its `externalName` or in an EndpointSlice. `*` for an Ingress rule that names none. |
 | `workload:ec2:<name>` | `workload` | An `aws_instance`. |
 | `workload:lambda:<name>` | `workload` | An `aws_lambda_function`. |
 | `workload:ecs_task:<name>` | `workload` | An `aws_ecs_task_definition`. |
@@ -312,6 +312,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `network_peers` | Kubernetes workload, network policy | An object with a key for each direction in which a NetworkPolicy selects the workload: the list of the label selectors that a NetworkPolicy, or an `Allow` of the admin tier of a cluster-wide policy, admits. An entry has `namespaces` and `pods`, each a list of `[key, operator, values]`, `ports` as text (empty for all), and `in_scan`, which is `false` where a node of its own stands for the peer. An `Allow` that a `Pass` stands in front of has `after_pass`, the peers of the `Pass` rules with their ports, or a digest of more than 50 of them. On the node of a policy there is no `in_scan`, and an address range is an entry with `network` and, when it has exceptions, `except`. A direction that a cluster-wide `Deny` of every pod closes is left out. A list of more than 16384 characters is its digest, as in `sha256:<hex>`. |
 | `cluster_network_rules` | Kubernetes workload, cluster-wide network policy | An object with a key for each direction whose `cluster_network_deny` is `some`: the rules up to the last `Deny`, in order. A rule has `action` (`allow`, `deny`, or `pass`), `tier` (`admin` or `baseline`), `order` (the position of its priority, and of its policy among those of that priority), `peers` (each `namespaces` and `pods` as above, or `network`), and `ports`. A direction in which a policy only may select the workload is left out. A long list is a digest, as above. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
+| `service` | Kubernetes Service | An object with the `selector` as written and `ports`, a sorted array of text such as `443/TCP to 8443`. |
 | `policy_sha256` | IAM role, IAM policy, bucket or table with a policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. For a bucket with several policies, of all of them. |
 | `policy_statements` | IAM role, IAM policy, bucket or table with a policy | The statements of that document as written, or as a plan holds them, when the scan can read them. An escaped template start such as `$${aws:username}` keeps its escape in a source scan, which tells it from a reference. Absent for a bucket with several policies. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
@@ -356,6 +357,7 @@ Terraform input, `scan` for the two together.
 | `k8s.service_account_identity_unresolved` | An annotation of a ServiceAccount that gives it a cloud identity does not name one. |
 | `k8s.service_account_role_ambiguous` | Several declared IAM roles carry the name that an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names. |
 | `k8s.service_account_trust_unresolved` | The trust policy of a declared role, or a binding of a Google or an Azure identity, that an annotation of a ServiceAccount names cannot be read, so it is not known whether the identity lets the ServiceAccount in. |
+| `k8s.service_backend_unresolved` | A Service has no selector and the input holds no addresses for it, or it may select pods whose labels the input does not show, or the Service that an Endpoints or an EndpointSlice belongs to is not in the scan input. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.collection_policy_unresolved` | A network or data access policy of OpenSearch Serverless names no collection that is declared in its directory, or with a plan none that is in the plan. Also recorded for a data access policy that is not written out, may name a collection of the scan, or has a principal, a permission, or a rule that cannot be read, and for a VPC endpoint of a network policy that cannot be resolved. |
@@ -651,7 +653,7 @@ compares it with the score that was written.
 | `changed` | node | 0 | Carries one part of a modified node that differs: `type`, `name`, or a metadata key. |
 | `grants_added` | node | 0 | Carries the number of grants that a modified role or policy gains. |
 | `grants_removed` | node | 0 | Carries the number of grants that a modified role or policy loses. |
-| `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare, or a relationship with pods outside the scan that the network policies of the workload admitted before. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type. |
+| `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare, or a relationship with pods outside the scan that the network policies of the workload admitted before, or a relationship from a Service to pods or an address that a Service reached before with the same or a wider exposure. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type. |
 | `resource_policy` | node | 2 | A bucket or table whose own policy is new, changed, or removed. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
 | `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |

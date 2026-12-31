@@ -1,7 +1,7 @@
 import datetime
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Tuple
 from urllib.parse import urlparse
 
 import yaml
@@ -62,6 +62,7 @@ from boundarydiff.parsers.rbac_aggregation import (
     named_label_keys,
     selector_keys,
 )
+from boundarydiff.parsers.service_backends import ServiceBackends, service_record
 from boundarydiff.parsers.service_exposure import PROVIDERS, service_exposure
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
@@ -303,6 +304,8 @@ _GATEWAY = frozenset({GATEWAY_GROUP})
 KIND_GROUPS: dict[str, frozenset[str]] = {
     "Gateway": _GATEWAY,
     **dict.fromkeys(ROUTE_KINDS, _GATEWAY),
+    "Endpoints": _CORE,
+    "EndpointSlice": frozenset({"discovery.k8s.io"}),
     "GatewayClass": _GATEWAY,
     "ListenerSet": _GATEWAY,
     "ReferenceGrant": _GATEWAY,
@@ -508,6 +511,36 @@ def parse_k8s_manifests(
         ) from exc
 
 
+def _resources(docs: list, lists: tuple[int, ...] = ()) -> Iterator[dict]:
+    """The resources of a file, with each item of a list on its own.
+
+    kubectl applies the items of a List and of a typed list, such as a
+    RoleList. The API server leaves the kind and the version out of the items
+    of a typed list.
+    """
+    for doc in docs:
+        if not doc or not isinstance(doc, dict):
+            if lists and doc is not None:
+                raise ValueError("expected a resource as the item of a list")
+            continue
+        kind = doc.get("kind")
+        if not isinstance(kind, str) or not kind.endswith("List") or "items" not in doc:
+            yield doc
+            continue
+        items = doc["items"] or []
+        if id(doc) in lists:
+            raise ValueError("list holds itself")
+        shared = {
+            "kind": kind.removesuffix("List"),
+            "apiVersion": doc.get("apiVersion"),
+        }
+        if kind != "List":
+            items = [
+                shared | item if isinstance(item, dict) else item for item in items
+            ]
+        yield from _resources(items, (*lists, id(doc)))
+
+
 def _parse_k8s_manifests(
     path: str,
     rendered_by: str | None,
@@ -532,6 +565,7 @@ def _parse_k8s_manifests(
     ingress_controllers: dict[str, str] = {}
     service_ids = set()
     service_selectors: list[tuple[str, str, dict]] = []
+    backends = ServiceBackends()
     datastore_pods: list[tuple[str, dict]] = []
     # Nodes whose pods share the network of their node, and the labels of
     # those pods. NetworkPolicy behavior for such pods is undefined, and most
@@ -581,7 +615,6 @@ def _parse_k8s_manifests(
         *CLUSTER_POLICY_KINDS,
         "CiliumNetworkPolicy",
         *EXPOSURE_KINDS,
-        "List",
         # The ListenerSet of the experimental channel, which adds listeners
         # to a Gateway and is not read.
         "XListenerSet",
@@ -612,10 +645,7 @@ def _parse_k8s_manifests(
             raise ValueError(f"{file_path}: YAML is nested too deeply") from exc
 
         try:
-            for doc in docs:
-                if not doc or not isinstance(doc, dict):
-                    continue
-
+            for doc in _resources(docs):
                 kind = doc.get("kind")
                 version = _cluster_policy_version(kind, doc)
                 if version is not None:
@@ -742,6 +772,10 @@ def _parse_k8s_manifests(
                     selector = doc.get("spec", {}).get("selector", {})
                     if selector:
                         workloads.append(Workload(node_id, namespace, selector, False))
+                    nodes_by_id[node_id].metadata["service"] = service_record(
+                        doc.get("spec", {})
+                    )
+                    backends.add_service(evidence, namespace, doc)
                     if selector and isinstance(selector, dict):
                         service_selectors.append((node_id, namespace, selector))
                     sources, exposed, unresolved = service_exposure(
@@ -800,6 +834,9 @@ def _parse_k8s_manifests(
                             "projects_token": _projects_token(pod_spec),
                         }
                     )
+
+                elif kind in ("Endpoints", "EndpointSlice"):
+                    backends.add_addresses(kind, evidence, namespace, doc)
 
                 elif kind == "Ingress":
                     ingresses.append(
@@ -1193,6 +1230,15 @@ def _parse_k8s_manifests(
                 EXPOSURE_UNKNOWN,
             )
         )
+
+    # What the Services send on, to whoever reaches them by now.
+    backend_nodes, backend_edges = backends.relate(
+        (workload for workload in workloads if workload.id in owned), edges
+    )
+    for node in backend_nodes:
+        nodes_by_id.setdefault(node.id, node)
+    edges.extend(backend_edges)
+    gaps.extend(backends.gaps)
 
     # 2b. Workloads
     for deployment in pod_owners:

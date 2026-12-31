@@ -6,6 +6,8 @@ a scan that hangs or fills the disk holds up the gate. Above a limit the scan
 ends with an error, because leaving a part out would hide access.
 """
 
+from boundarydiff.model.boundary import Evidence
+
 # A relationship takes more than 250 bytes in boundaries.json, so an artifact
 # of the size that can be read back holds fewer than this.
 MAX_RELATIONSHIPS = 250_000
@@ -30,3 +32,10 @@ def check_policy(policy: dict, kind: str, count: int) -> None:
 def check_route(route: dict, count: int) -> None:
     if count > MAX_ROUTE_RELATIONSHIPS:
         raise TooManyRelationships(route, route["kind"], MAX_ROUTE_RELATIONSHIPS)
+
+
+def check_services(evidence: Evidence, count: int) -> None:
+    """count is that of all the Services so far."""
+    if count > MAX_RELATIONSHIPS:
+        named = {"file": evidence.file, "name": evidence.resource_name}
+        raise TooManyRelationships(named, "Service", MAX_RELATIONSHIPS)

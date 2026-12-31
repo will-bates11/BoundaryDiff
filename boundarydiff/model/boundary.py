@@ -68,6 +68,11 @@ class Node:
     evidence: List[Evidence] = field(default_factory=list, compare=False)
 
 
+# The reason of the relationship from a Service to what it sends traffic to.
+# It holds nothing of the scanned input, so a comparison can rely on it.
+SERVICE_BACKEND = "Service sends its traffic here"
+
+
 @dataclass
 class Edge:
     from_node: str

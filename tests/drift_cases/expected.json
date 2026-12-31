@@ -173,6 +173,15 @@
     "exit": 1,
     "decision": "rule max_findings_at_or_above"
   },
+  "service-selector-moved": {
+    "added_nodes": ["workload:prod:front"],
+    "removed_nodes": ["workload:prod:front"],
+    "added_edges": [["workload:prod:front", "workload:prod:admin", "calls"]],
+    "removed_edges": [["workload:prod:front", "workload:prod:web", "calls"]],
+    "coverage_codes": [],
+    "exit": 1,
+    "decision": "rule no_new_public_ingress"
+  },
   "harmless-move": {
     "added_nodes": [],
     "removed_nodes": [],

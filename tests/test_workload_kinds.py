@@ -608,7 +608,7 @@ def test_knative_serving_kind_is_a_gap(tmp_path, kind, version):
 # A version without a slash is of the core group, whatever it spells.
 @pytest.mark.parametrize("api", ["v1", None, "serving.knative.dev"])
 def test_core_service_is_a_service(tmp_path, api):
-    doc = _service("ledger")
+    doc = _service("ledger", {"app": "ledger"})
     if api is None:
         del doc["apiVersion"]
     else:

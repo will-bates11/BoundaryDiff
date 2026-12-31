@@ -173,11 +173,11 @@ def test_service_in_front_of_host_network_pods_is_not_isolated(tmp_path):
         _policy({}),
     )
 
-    assert _node(graph, "workload:shop:front").metadata == {
-        "host_network": True,
-        "network_isolation": UNKNOWN,
-    }
-    assert _node(graph, "workload:shop:other").metadata == CLOSED
+    front = _node(graph, "workload:shop:front").metadata
+    assert (front["host_network"], front["network_isolation"]) == (True, UNKNOWN)
+    other = _node(graph, "workload:shop:other").metadata
+    assert {key: other[key] for key in CLOSED} == CLOSED
+    assert "host_network" not in other
     assert _node(graph, "workload:shop:web").metadata == CLOSED
 
 
@@ -198,7 +198,8 @@ def test_service_and_workload_of_one_name_share_the_record(tmp_path):
         _policy({}),
     )
 
-    assert _node(graph).metadata == {"host_network": True, "network_isolation": UNKNOWN}
+    held = _node(graph).metadata
+    assert (held["host_network"], held["network_isolation"]) == (True, UNKNOWN)
 
 
 @pytest.mark.filterwarnings("ignore:.*incomplete pod labels")
@@ -216,7 +217,9 @@ def test_service_is_related_through_template_labels_only(tmp_path):
     )
 
     assert _node(graph).metadata == {"host_network": True, "network_isolation": UNKNOWN}
-    assert _node(graph, "workload:shop:front").metadata == CLOSED
+    front = _node(graph, "workload:shop:front").metadata
+    assert {key: front[key] for key in CLOSED} == CLOSED
+    assert "host_network" not in front
 
 
 def _risk(tmp_path, base_docs, head_docs):

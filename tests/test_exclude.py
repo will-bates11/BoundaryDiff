@@ -27,6 +27,7 @@ metadata:
   namespace: shop
 spec:
   type: LoadBalancer
+  selector: {app: web}
   ports:
     - port: 80
 """

@@ -7,6 +7,23 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- A Service is related to the workloads that its selector takes, with the
+  widest exposure of the ways into the Service. Pointing a public Service at
+  another workload was no finding. The addresses of an `Endpoints` or an
+  `EndpointSlice` and an `externalName` are related the same way. The node of a
+  Service records its selector and its ports. **Existing diffs change:** a
+  Service that becomes public now shows on each workload behind it as well, and
+  the first diff between a base artifact of an older version and a new scan
+  reports every Service once.
+- A Service without a selector for which the scan holds no addresses is a
+  `k8s.service_backend_unresolved` coverage gap, which
+  `require_complete_coverage` blocks.
+- The items of a `List` and of typed lists such as `ClusterRoleBindingList` are
+  read. A `List` was a coverage gap, and a typed list was passed over without
+  one.
+
 ## 0.52.0 - 2026-12-31
 
 ### Security

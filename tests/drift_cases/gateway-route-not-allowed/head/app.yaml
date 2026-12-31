@@ -4,6 +4,7 @@ metadata:
   name: admin
   namespace: team
 spec:
+  selector: {app: admin}
   ports:
     - port: 8080
 ---

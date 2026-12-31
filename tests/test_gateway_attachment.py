@@ -50,7 +50,7 @@ def _service(name="web", namespace="shop"):
         "apiVersion": "v1",
         "kind": "Service",
         "metadata": {"name": name, "namespace": namespace},
-        "spec": {"ports": [{"port": 80}]},
+        "spec": {"selector": {"app": "web"}, "ports": [{"port": 80}]},
     }
 
 

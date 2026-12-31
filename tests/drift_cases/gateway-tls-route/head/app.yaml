@@ -4,6 +4,7 @@ metadata:
   name: web
   namespace: prod
 spec:
+  selector: {app: web}
   ports:
     - port: 80
 ---
@@ -13,6 +14,7 @@ metadata:
   name: ledger
   namespace: prod
 spec:
+  selector: {app: ledger}
   ports:
     - port: 8443
 ---

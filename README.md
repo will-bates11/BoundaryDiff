@@ -12,7 +12,8 @@ rules may change before 1.0.
 ## Current Scope
 
 - Kubernetes manifests (`.yaml`, `.yml`)
-  - `Service`, `Ingress`, `IngressClass`, `Namespace`, `NetworkPolicy`
+  - `Service`, `Endpoints`, `EndpointSlice`, `Ingress`, `IngressClass`,
+    `Namespace`, `NetworkPolicy`
   - `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy`, and
     `ClusterNetworkPolicy` of `policy.networking.k8s.io` (see
     [Cluster-wide network policies](#cluster-wide-network-policies))
@@ -33,6 +34,8 @@ rules may change before 1.0.
     and AKS, related to the Terraform IAM role of that name when the trust
     policy of the role lets the ServiceAccount in
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
+  - What a Service sends its traffic to: the workloads that its selector takes,
+    the addresses of an `Endpoints` or an `EndpointSlice`, and an `externalName`
   - Workloads that run a known datastore image, and the Services that select
     them, typed as datastores
   - The `boundarydiff/datastore` annotation, which declares a workload or a
@@ -1897,7 +1900,7 @@ not leave a part out, which would hide access.
 | --- | --- |
 | 64 MiB | `boundaries.json` and `diff.json`. `scan` and `diff` do not write a larger one, because the command that reads it refuses it. An earlier file at that path stays as it was. |
 | 4 MiB | What the YAML aliases and merge keys of one file repeat. |
-| 250,000 relationships | One `NetworkPolicy`, and all cluster-wide network policies together. |
+| 250,000 relationships | One `NetworkPolicy`, and all cluster-wide network policies together, and all Services to what they send their traffic to. |
 | 10,000 relationships | One Gateway API route: its hostnames times its backends, for each parent. |
 
 A `NetworkPolicy` that admits every pod of its own namespace gives a
@@ -2171,6 +2174,34 @@ balancer has no public address, and a range of every address is
 annotations are unrecognized or contradictory, when a `loadBalancerClass` or
 an external AWS controller chooses the default, and for `type: NodePort` and
 `externalIPs`, whose reachability depends on node networking.
+
+Whoever reaches a Service reaches what it sends its traffic to. A `calls`
+relationship with the reason `Service sends its traffic here` leads from the
+Service to each of these:
+
+- Every workload of its namespace whose pod labels match `spec.selector`. A
+  workload with the name of the Service is one node with it and gets none.
+- Without a selector, the addresses of the `Endpoints` with its name. A
+  cluster replaces the `Endpoints` of any other Service, so they are not read.
+- The addresses or host names of each `EndpointSlice` whose
+  `kubernetes.io/service-name` label names the Service, with or without a
+  selector.
+- The host of `spec.externalName`, for a Service of type `ExternalName`.
+
+The relationship has the widest exposure of the ways into the Service: its own
+type, an Ingress, or a Gateway. A public Service whose selector is pointed at
+another workload is therefore new public ingress to that workload. A Service
+that nothing outside the cluster is known to reach gives a relationship
+without exposure. One that reaches pods which another Service reached before
+from as far away, as after a rename, scores 1 with `access_not_widened`. The
+`no_new_public_ingress` rule reports it nonetheless, as it does the new
+relationship to the renamed Service itself.
+
+The node of a Service records its selector and its ports with their
+`targetPort`, so a change of either is a modified node. A Service without a
+selector and without addresses in the scan, one that may select pods whose
+labels the manifests do not show, and addresses for a Service outside the scan
+are a `k8s.service_backend_unresolved` coverage gap.
 
 A manifest does not say which provider its cluster runs on, and a provider
 ignores the annotations of the others. Without further input the scan takes an
@@ -2453,6 +2484,11 @@ of a CronJob, or the Pod itself.
   and no others.
 - **Datastores.** See [Datastores](#datastores).
 
+The items of a `List` and of a typed list, such as a `RoleBindingList`, are
+read as if each were a document of its own. An item of a typed list that
+leaves out its `kind` and `apiVersion` has those of the list. `items` that is
+no list, or holds something other than resources, ends the scan with an error.
+
 Each object is read as written. A ReplicaSet or Pod that a controller owns
 is a node of its own when its manifest is part of the scan, which matters
 for an export of a running cluster and not for source manifests.
@@ -2471,7 +2507,6 @@ scan is incomplete:
   `DeploymentConfig`, an OpenKruise `CloneSet`, a KEDA `ScaledJob`, and the
   `Service`, `Configuration`, `Revision`, and `Route` of the
   `serving.knative.dev` API group.
-- A `List`, whose items are not read.
 - Network policies of other kinds (see
   [Policies of other kinds](#policies-of-other-kinds)).
 

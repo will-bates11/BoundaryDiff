@@ -74,7 +74,6 @@ def _gap_codes(graph):
         "",
         "type: ClusterIP",
         "clusterIP: None",
-        "type: ExternalName\nexternalName: x.test",
     ],
 )
 def test_cluster_internal_service_has_no_exposure_relationship(tmp_path, spec):
@@ -82,6 +81,12 @@ def test_cluster_internal_service_has_no_exposure_relationship(tmp_path, spec):
     assert _exposures(graph) == []
     assert _gap_codes(graph) == []
     assert [node.id for node in graph.nodes] == [TARGET]
+
+
+def test_external_name_service_has_no_exposure_relationship(tmp_path):
+    graph = _graph(tmp_path, "type: ExternalName\nexternalName: x.test")
+    assert _exposures(graph) == []
+    assert _gap_codes(graph) == []
 
 
 @pytest.mark.parametrize(

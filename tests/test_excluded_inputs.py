@@ -35,6 +35,7 @@ metadata:
   namespace: shop
 spec:
   type: {kind}
+  selector: {{app: web}}
   ports:
     - port: 5432
 """
