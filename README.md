@@ -1052,6 +1052,7 @@ renderer, cluster, or deployment:
 
 ```bash
 boundarydiff scan --terraform-plan /secure/plan.json --out plan-scan --require-complete
+boundarydiff scan --terraform-plan /secure/plan.json --terraform-configuration infra --out plan-scan
 boundarydiff scan --rendered-kubernetes rendered.yaml --rendered-by helm --out manifest-scan
 ```
 
@@ -1067,6 +1068,19 @@ sensitive modeled values and security groups outside the supplied plan produce
 coverage diagnostics.
 Sensitive values are omitted from graph evidence. **Keep plan JSON private**, as
 Terraform plan files can contain secrets and unrelated resource data.
+
+`--terraform-configuration` names the directory of the root module that the
+plan was made from. A plan leaves out one thing that decides coverage: a
+`dynamic` block whose `for_each` is unknown until apply. The scan looks for
+such blocks in the files of the directory and takes nothing else from them.
+See [IAM in a plan](#iam-in-a-plan) for what it finds. Run it in the directory
+where `terraform init` ran, so that every module is there:
+
+- A module with a local source (`./` or `../`) is read where the source
+  leads, also beside the directory. Any other module is read where
+  `.terraform/modules/modules.json` records it, below the directory. A link
+  is not followed.
+- A file that cannot be parsed ends the scan, as in a source scan.
 
 Pass one rendered YAML file or a directory and label its producer as `helm` or
 `kustomize`. Rendering, including any dependencies or template functions, happens
@@ -1157,10 +1171,15 @@ resource "aws_lambda_function" "deploy" {
     in the plan is one node, that of the resource. A policy whose resource
     the plan destroys stays listed until the next plan
     ([#78](https://github.com/will-bates11/BoundaryDiff/issues/78)).
-  - A `dynamic "inline_policy"` block whose `for_each` is unknown until
-    apply is not seen, and is no gap
-    ([#77](https://github.com/will-bates11/BoundaryDiff/issues/77)). With a known
-    `for_each` each block is read.
+  - A `dynamic "inline_policy"` block with a known `for_each` is read block
+    by block. While its `for_each` is unknown until apply, the plan of a new
+    role is the same as for a role that writes no inline policy. **Name the
+    configuration with `--terraform-configuration`** to tell them apart: a
+    role that generates its inline policies is then a
+    `terraform.plan_value_unavailable` gap, and so is one whose module is not
+    found there. Without the option such a role is no gap. For a role that
+    exists it is a gap either way, because the provider keeps what the role
+    has unless something writes it.
 - **Policy documents.** A planned document is JSON. `policy_sha256` is the
   hash of the document in a plan scan and of the argument as it is written
   in a source scan, so compare plan scans with plan scans.
@@ -1171,7 +1190,7 @@ resource "aws_lambda_function" "deploy" {
 
 | Code | Reported for IAM in a plan when |
 | --- | --- |
-| `terraform.plan_value_unavailable` | A role, policy ARN, instance profile, policy document, or permissions boundary is unknown until apply or sensitive. |
+| `terraform.plan_value_unavailable` | A role, policy ARN, instance profile, policy document, or permissions boundary is unknown until apply or sensitive, or the inline policies of a role are generated from an unknown value. |
 | `terraform.workload_role_unresolved` | The role or instance profile of a workload names nothing, names several resources of the plan, or names an instance profile that is not in the plan or whose role is unknown. |
 | `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment`, or an entry of `managed_policy_arns`, names nothing or names several resources of the plan. Each unresolved end is one gap. |
 | `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` names nothing or names several roles of the plan. |
@@ -2956,11 +2975,11 @@ Coverage and identity:
   resolves it (see [IAM in a plan](#iam-in-a-plan)), except for a value that
   is unknown until apply, such as the ARN of a role that the same plan
   creates ([#76](https://github.com/will-bates11/BoundaryDiff/issues/76)).
-- In a plan scan, a `dynamic "inline_policy"` block of a role whose
-  `for_each` is unknown until apply is read as no inline policy, without a
-  coverage gap
-  ([#77](https://github.com/will-bates11/BoundaryDiff/issues/77)), and a role
-  that exists keeps a policy that the same plan detaches
+- In a plan scan without `--terraform-configuration`, a
+  `dynamic "inline_policy"` block of a new role whose `for_each` is unknown
+  until apply is read as no inline policy, without a coverage gap (see
+  [IAM in a plan](#iam-in-a-plan)).
+- In a plan scan, a role that exists keeps a policy that the same plan detaches
   ([#78](https://github.com/will-bates11/BoundaryDiff/issues/78)).
 - Several Kubernetes environments in one scan have to be named with
   `--kubernetes-environment`, each as a directory of complete manifests. The

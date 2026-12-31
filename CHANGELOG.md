@@ -7,6 +7,20 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `scan --terraform-plan` takes `--terraform-configuration`, the directory
+  that the plan was made from. The inline policies of a new role that a
+  `dynamic` block generates from a value unknown until apply are then a
+  coverage gap. The plan alone does not show that the role has any. See
+  [Resolved inputs](README.md#resolved-inputs).
+
+### Fixed
+
+- Inline policies of an existing role that a plan leaves unknown are a
+  coverage gap. They were read as no inline policy when a `dynamic` block
+  generates them.
+
 ## 0.46.0 - 2026-12-27
 
 ### Added

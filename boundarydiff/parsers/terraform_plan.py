@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from boundarydiff.diff.diff import edge_key
@@ -49,6 +49,7 @@ from boundarydiff.parsers.terraform import (
     load_balancer_scheme,
     security_group_edges,
 )
+from boundarydiff.parsers.terraform_configuration import PlanConfiguration
 from boundarydiff.parsers.terraform_datastores import (
     BLOCK_UNRESOLVED_BASIS,
     DATASTORE_TYPES,
@@ -103,31 +104,48 @@ def _records(value: object, name: str) -> list[dict]:
 MODULE_CALL = re.compile(r"module\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[.*\])?", re.S)
 
 
+def _call_name(parent: str, address: object) -> str | None:
+    """The name of the call of a child module, below the address of its parent."""
+    prefix = f"{parent}." if parent else ""
+    if not isinstance(address, str) or not address.startswith(prefix):
+        return None
+    call = MODULE_CALL.fullmatch(address.removeprefix(prefix))
+    return call.group(1) if call else None
+
+
+def _call_path(
+    calls: tuple[str, ...] | None, parent: str, address: object
+) -> tuple[str, ...] | None:
+    name = _call_name(parent, address)
+    return None if calls is None or name is None else (*calls, name)
+
+
 def _called(written: object, parent: str, address: object) -> dict | None:
     """The configuration of a child module, or None where it is not found."""
-    if not isinstance(written, dict) or not isinstance(address, str):
+    name = _call_name(parent, address)
+    calls = written.get("module_calls") if isinstance(written, dict) else None
+    if name is None or not isinstance(calls, dict):
         return None
-    prefix = f"{parent}." if parent else ""
-    call = MODULE_CALL.fullmatch(address.removeprefix(prefix))
-    calls = written.get("module_calls")
-    if not address.startswith(prefix) or call is None or not isinstance(calls, dict):
-        return None
-    found = calls.get(call.group(1))
+    found = calls.get(name)
     module = found.get("module") if isinstance(found, dict) else None
     return module if isinstance(module, dict) else None
 
 
-def _resources(root: dict, configuration: object = None) -> list[tuple[dict, object]]:
-    """Each planned resource, with the configuration of its module or None."""
+def _resources(
+    root: dict, configuration: object = None
+) -> list[tuple[dict, object, tuple[str, ...] | None]]:
+    """Each planned resource, with the configuration of its module and the
+    names of the module calls that lead to it, or None for what is not found."""
     written = (
         configuration.get("root_module") if isinstance(configuration, dict) else None
     )
     result = []
-    modules = [(root, "", written if isinstance(written, dict) else None)]
+    calls: tuple[str, ...] | None = ()
+    modules = [(root, "", written if isinstance(written, dict) else None, calls)]
     while modules:
-        module, address, written = modules.pop()
+        module, address, written, calls = modules.pop()
         result.extend(
-            (resource, written)
+            (resource, written, calls)
             for resource in _records(module.get("resources", []), "module resources")
         )
         modules.extend(
@@ -135,6 +153,7 @@ def _resources(root: dict, configuration: object = None) -> list[tuple[dict, obj
                 child,
                 child.get("address") or "",
                 _called(written, address, child.get("address")),
+                _call_path(calls, address, child.get("address")),
             )
             for child in reversed(
                 _records(module.get("child_modules", []), "child_modules")
@@ -331,8 +350,13 @@ class _PlannedIam:
         values: dict,
         masks: tuple,
         expressions: dict | None,
+        unlisted: Callable[[str], str],
     ) -> None:
-        """Record one planned resource and the fields that relate it."""
+        """Record one planned resource and the fields that relate it.
+
+        unlisted says what is wrong with an unknown block that the
+        configuration section does not list, or "" where nothing writes it.
+        """
 
         def field(name: str, report: bool = True):
             if any(_field_marked(mask, name) for mask in masks):
@@ -379,7 +403,10 @@ class _PlannedIam:
             managed = None
             if not computed("managed_policy_arns"):
                 managed = field("managed_policy_arns")
-            blocks = self.blocks(address, values, masks, computed("inline_policy"))
+            problem = "Planned field inline_policy is unknown or sensitive"
+            if computed("inline_policy"):
+                problem = unlisted("inline_policy")
+            blocks = self.blocks(address, values, masks, problem)
             self.roles.append((node_id, label, address, evidence, managed, blocks))
         elif resource_type == "aws_iam_policy":
             node_id = declare(
@@ -455,18 +482,17 @@ class _PlannedIam:
         return metadata
 
     def blocks(
-        self, address: str, values: dict, masks: tuple, computed: bool
+        self, address: str, values: dict, masks: tuple, problem: str
     ) -> list[tuple[str, dict]]:
-        """The inline policies in the blocks of a role: (name, metadata)."""
+        """The inline policies in the blocks of a role: (name, metadata).
+
+        problem is the gap to report where all of them are unknown, or "".
+        """
         field = "inline_policy"
         marks = [_mark(mask, field) for mask in masks]
         if any(_marked(mark) and not isinstance(mark, list) for mark in marks):
-            if not computed:
-                self.record_gap(
-                    address,
-                    UNAVAILABLE,
-                    f"Planned field {field} is unknown or sensitive",
-                )
+            if problem:
+                self.record_gap(address, UNAVAILABLE, problem)
             return []
         listed = values.get(field)
         if listed is None:
@@ -730,8 +756,14 @@ class _PlannedIam:
         return True
 
 
-def parse_terraform_plan(path: Path) -> BoundaryGraph:
-    """Read the AWS network and IAM fields of a Terraform show -json plan."""
+def parse_terraform_plan(
+    path: Path, configuration: PlanConfiguration | None = None
+) -> BoundaryGraph:
+    """Read the AWS network and IAM fields of a Terraform show -json plan.
+
+    configuration is the directory that the plan was made from, for what a
+    plan leaves out.
+    """
     if path.is_symlink() or not path.is_file():
         raise ValueError("Terraform plan must be a regular JSON file")
     data = load_object(path)
@@ -789,7 +821,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
     # their own. A policy can come before its domain.
     domains: list[dict] = []
     domain_policies: list[dict] = []
-    for resource, written in _resources(root, data.get("configuration")):
+    for resource, written, calls in _resources(root, data.get("configuration")):
         if resource.get("mode") == "data":
             continue
         address = resource.get("address")
@@ -836,6 +868,25 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
         )
         actions = change.get("actions")
         created = isinstance(actions, list) and "create" in actions
+
+        def unlisted(block: str) -> str:
+            """Why an unknown block that the configuration section does not
+            list is a gap, or "" where nothing writes it.
+
+            A dynamic block is not listed. For a resource that exists the
+            provider keeps the blocks that it has, so an unknown one is
+            written. For a new resource only the files can tell.
+            """
+            generated: bool | None = not created
+            if configuration is not None:
+                generated = configuration.generates(calls, resource_type, name, block)
+            if generated is None:
+                return (
+                    f"Planned field {block} is unknown, and the role is not in the "
+                    "configuration directory, so whether a dynamic block writes it "
+                    "is not known"
+                )
+            return f"Planned field {block} is unknown or sensitive" if generated else ""
 
         def available(field: str, *, diagnostic: bool = True):
             if any(_field_marked(mask, field) for mask in masks):
@@ -969,6 +1020,7 @@ def parse_terraform_plan(path: Path) -> BoundaryGraph:
                 values,
                 masks,
                 _expressions(written, resource_type, name),
+                unlisted,
             )
         elif resource_type == "aws_security_group":
             node_id = f"boundary:{label}"

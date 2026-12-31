@@ -1,0 +1,149 @@
+"""The configuration directory that a Terraform plan was made from.
+
+A plan does not list a dynamic block: its configuration section leaves the
+block out, and the planned values show the blocks that it generates. While
+their number is unknown until apply, neither shows that the resource has any.
+The files say so, and nothing else is read from them here.
+"""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from boundarydiff.parsers.source import read_regular
+from boundarydiff.parsers.terraform import SOURCE_ENDINGS, read_configuration
+from boundarydiff.parsers.terraform_json import NotConfiguration
+
+# Where terraform init records the directory of each module that it installs.
+MANIFEST = ".terraform/modules/modules.json"
+LOCAL_SOURCES = ("./", "../")
+
+
+def _listed(value: Any) -> list[Any]:
+    """The blocks of one type, which are a list unless there is one."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _plain_directory(path: Path) -> Path | None:
+    """The directory at a path, or None where there is none or a link leads
+    to it, as in a source scan."""
+    path = Path(os.path.normpath(path))
+    return path if path.is_dir() and path.resolve() == path else None
+
+
+class PlanConfiguration:
+    """The files of a root module and of the modules that it calls."""
+
+    def __init__(self, directory: Path) -> None:
+        if not directory.is_dir():
+            raise ValueError("Terraform configuration must be a directory")
+        self.root = directory.resolve()
+        # Module path -> its directory and files, or None if it is not found.
+        self._modules: dict[tuple[str, ...], tuple[Path, list[dict]] | None] = {}
+        self._installed: dict[str, Path] | None = None
+        self._modules[()] = self._read(self.root)
+        if self._modules[()] is None:
+            raise ValueError(f"{directory} holds no Terraform configuration")
+
+    def generates(
+        self,
+        modules: tuple[str, ...] | None,
+        resource_type: str,
+        name: str,
+        block: str,
+    ) -> bool | None:
+        """Whether a dynamic block of a resource generates blocks of a type.
+
+        modules holds the names of the module calls that lead to the
+        resource. None where the files do not declare it, or its module is
+        not found. A .tf file and the .tofu file that OpenTofu loads in its
+        place both count, and so does an override file: one that generates
+        the block is enough.
+        """
+        module = self._module(modules) if modules is not None else None
+        if module is None:
+            return None
+        bodies = [
+            declared[resource_type][name]
+            for content in module[1]
+            for declared in _listed(content.get("resource"))
+            if name in declared.get(resource_type, {})
+        ]
+        if not bodies:
+            return None
+        return any(
+            isinstance(entry, dict) and block in entry
+            for body in bodies
+            for entry in _listed(body.get("dynamic"))
+        )
+
+    def _read(self, directory: Path) -> tuple[Path, list[dict]] | None:
+        """The files of one directory, or None if it holds no configuration."""
+        contents = []
+        for path in sorted(directory.iterdir()):
+            if not path.name.endswith(SOURCE_ENDINGS) or path.name in SOURCE_ENDINGS:
+                continue
+            try:
+                contents.append(
+                    read_configuration(path.name, read_regular(path, path.name))
+                )
+            except NotConfiguration as exc:
+                raise ValueError(f"{path.name}: {exc}") from exc
+        return (directory, contents) if contents else None
+
+    def _module(self, modules: tuple[str, ...]) -> tuple[Path, list[dict]] | None:
+        if modules not in self._modules:
+            directory = self._directory(modules)
+            self._modules[modules] = self._read(directory) if directory else None
+        return self._modules[modules]
+
+    def _directory(self, modules: tuple[str, ...]) -> Path | None:
+        """The directory of a child module, from the call in its parent."""
+        parent = self._module(modules[:-1])
+        if parent is None:
+            return None
+        directory, contents = parent
+        # An override file can change the source and need not repeat it.
+        sources = {
+            body.get("source")
+            for content in contents
+            for called in _listed(content.get("module"))
+            for name, body in called.items()
+            if name == modules[-1] and isinstance(body.get("source"), str)
+        }
+        if len(sources) != 1:
+            return None
+        (source,) = sources
+        if source.startswith(LOCAL_SOURCES):
+            return _plain_directory(directory / source)
+        return self._installed_modules().get(".".join(modules))
+
+    def _installed_modules(self) -> dict[str, Path]:
+        """The modules that terraform init copied below the root module."""
+        if self._installed is not None:
+            return self._installed
+        self._installed = {}
+        path = self.root / MANIFEST
+        if not path.is_file():
+            return self._installed
+        try:
+            document = json.loads(read_regular(path, MANIFEST))
+        except (RecursionError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{MANIFEST}: cannot parse JSON") from exc
+        records: Any = document.get("Modules") if isinstance(document, dict) else None
+        if not isinstance(records, list) or not all(
+            isinstance(record, dict) for record in records
+        ):
+            raise ValueError(f"{MANIFEST}: is not a record of installed modules")
+        for record in records:
+            key, place = record.get("Key"), record.get("Dir")
+            if not isinstance(key, str) or not isinstance(place, str):
+                continue
+            directory = _plain_directory(self.root / place)
+            # terraform init installs below the root module and nowhere else.
+            if directory is not None and self.root in directory.parents:
+                self._installed[key] = directory
+        return self._installed

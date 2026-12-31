@@ -30,6 +30,7 @@ from boundarydiff.parsers.source import (
     scanned_name,
 )
 from boundarydiff.parsers.terraform import SOURCE_ENDINGS, parse_terraform_files
+from boundarydiff.parsers.terraform_configuration import PlanConfiguration
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 from boundarydiff.policy.opa import check_policy_opa
 from boundarydiff.policy.policy import check_policy
@@ -612,6 +613,14 @@ def scan(
     terraform_plan: Optional[Path] = typer.Option(
         None, "--terraform-plan", help="Explicit Terraform show -json plan"
     ),
+    terraform_configuration: Optional[Path] = typer.Option(
+        None,
+        "--terraform-configuration",
+        help=(
+            "Directory of the root module that the plan was made from. Read "
+            "for the dynamic blocks that a plan leaves out."
+        ),
+    ),
     rendered_kubernetes: Optional[Path] = typer.Option(
         None, "--rendered-kubernetes", help="Rendered YAML file or directory"
     ),
@@ -669,6 +678,8 @@ def scan(
             raise ValueError("Choose source --path or explicit resolved inputs")
         if ref and path is None:
             raise ValueError("--ref requires a source --path")
+        if terraform_configuration is not None and terraform_plan is None:
+            raise ValueError("--terraform-configuration applies to a --terraform-plan")
         if (rendered_kubernetes is None) != (rendered_by is None):
             raise ValueError("Supply both --rendered-kubernetes and --rendered-by")
         if path is not None:
@@ -686,7 +697,12 @@ def scan(
         else:
             graphs = []
             if terraform_plan is not None:
-                graphs.append(parse_terraform_plan(terraform_plan))
+                configuration = (
+                    PlanConfiguration(terraform_configuration)
+                    if terraform_configuration is not None
+                    else None
+                )
+                graphs.append(parse_terraform_plan(terraform_plan, configuration))
             if rendered_kubernetes is not None and rendered_by is not None:
                 rendered = parse_k8s_environments(
                     str(rendered_kubernetes),

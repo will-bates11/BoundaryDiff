@@ -120,7 +120,7 @@ def source_files(
     """Read bounded, regular manifest files and retain relative evidence paths."""
     for path, relative in _scan_paths(root, exclusions):
         if path.suffix in suffixes:
-            yield relative, _read_regular(path, relative)
+            yield relative, read_regular(path, relative)
 
 
 def source_readers(
@@ -132,7 +132,7 @@ def source_readers(
     a file."""
     for path, relative in _scan_paths(root, exclusions):
         if path.name.endswith(endings) and path.name not in endings:
-            yield relative, partial(_read_regular, path, relative)
+            yield relative, partial(read_regular, path, relative)
 
 
 def excluded_paths(
@@ -208,10 +208,10 @@ def source_file(path: Path, suffixes: Tuple[str, ...]) -> Tuple[str, str]:
     if path.suffix not in suffixes:
         raise ValueError(f"{path.name}: expected a YAML manifest")
     resolved = path.parent.resolve() / path.name
-    return path.name, _read_regular(resolved, path.name)
+    return path.name, read_regular(resolved, path.name)
 
 
-def _read_regular(path: Path, relative: str) -> str:
+def read_regular(path: Path, relative: str) -> str:
     try:
         if path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError("expected a regular file")

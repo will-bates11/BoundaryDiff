@@ -1398,7 +1398,7 @@ def replacing_file(file_path: str, present: Any) -> str:
 BYTE_ORDER_MARK = "\ufeff"
 
 
-def _configuration(file_path: str, source: str) -> dict:
+def read_configuration(file_path: str, source: str) -> dict:
     """The blocks of one configuration file, whatever its syntax.
 
     Terraform and OpenTofu skip one byte order mark at the start of a file in
@@ -1454,7 +1454,7 @@ def parse_terraform_files(
             )
             continue
         try:
-            content = _configuration(file_path, read())
+            content = read_configuration(file_path, read())
         except NotConfiguration as exc:
             gaps.append(
                 CoverageGap(

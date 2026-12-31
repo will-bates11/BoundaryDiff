@@ -79,6 +79,7 @@ def planned(
     module=(),
     index=None,
     expressions=WRITTEN,
+    actions=("create",),
 ):
     """One resource of a plan, with its masks and its configuration."""
     values = dict(values or {})
@@ -97,6 +98,7 @@ def planned(
         "sensitive": dict(sensitive or {}),
         "module": tuple(module),
         "expressions": expressions,
+        "actions": list(actions),
     }
 
 
@@ -132,6 +134,7 @@ def plan_document(resources, configuration=True):
             {
                 "address": resource["address"],
                 "change": {
+                    "actions": resource["actions"],
                     "after_unknown": resource["unknown"],
                     "after_sensitive": resource["sensitive"],
                 },
@@ -1269,6 +1272,18 @@ def test_inline_blocks_that_the_provider_computes_are_no_gap(tmp_path):
 )
 def test_inline_blocks_that_are_written_and_unknown_are_a_gap(tmp_path, expressions):
     graph = scan(tmp_path, role(unknown=UNKNOWN_BLOCKS, expressions=expressions))
+
+    assert gaps(graph) == [unavailable("aws_iam_role.app", "inline_policy")]
+
+
+@pytest.mark.parametrize("actions", [["update"], ["no-op"], []])
+def test_inline_blocks_of_an_existing_role_that_are_unknown_are_a_gap(
+    tmp_path, actions
+):
+    """The provider keeps what such a role has, so something writes them."""
+    graph = scan(
+        tmp_path, role(unknown=UNKNOWN_BLOCKS, expressions={}, actions=actions)
+    )
 
     assert gaps(graph) == [unavailable("aws_iam_role.app", "inline_policy")]
 
