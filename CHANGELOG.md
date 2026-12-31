@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.50.0 - 2026-12-30
+
 ### Added
 
 - `aws_dsql_cluster`, `aws_keyspaces_table`, `aws_timestreamwrite_table`,

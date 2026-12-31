@@ -6,7 +6,7 @@ Trust Boundary Extraction + Drift Detector
 
 BoundaryDiff infers trust boundaries from code/config, writes a versioned boundary graph, and diffs two snapshots to detect trust-boundary drift.
 
-BoundaryDiff is alpha software (0.49.0). The CLI, artifact formats, and policy
+BoundaryDiff is alpha software (0.50.0). The CLI, artifact formats, and policy
 rules may change before 1.0.
 
 ## Current Scope
@@ -3401,11 +3401,6 @@ Usability:
   cannot tell what the file declares; see
   [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path). Helm
   templates are evaluated only after rendering, with `--rendered-kubernetes`.
-- `scan --ref` and `pr-diff` do not reject a commit path with one of the
-  characters `" * < > ? |` or a control character. Such a commit is scanned
-  where the system can hold the file, and on Windows the command fails with
-  an error of the operating system
-  ([#75](https://github.com/will-bates11/BoundaryDiff/issues/75)).
 
 ## Security
 
