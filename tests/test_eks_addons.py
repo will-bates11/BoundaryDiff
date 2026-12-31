@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from boundarydiff.parsers.terraform import parse_terraform_files
+from boundarydiff.parsers.terraform_configuration import PlanConfiguration
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 
 CASES = Path(__file__).resolve().parent / "resolved_cases"
@@ -227,6 +228,26 @@ def test_blocks_are_told_apart_by_the_service_account(tmp_path):
 
     assert roles(graph) == ["one", "shared"]
     assert gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("aws_iam_role.one.arn", True),
+        ('replace(aws_iam_role.one.arn, "a", "b")', False),
+    ],
+)
+def test_text_around_the_role_of_a_block(tmp_path, written, expected):
+    plan(tmp_path, [{"service_account": "s"}], [OPEN], written=[block("one", "s")])
+    (tmp_path / "main.tf").write_text(
+        f'resource "{ADDON}" "a" {{\n  pod_identity_association {{\n'
+        f'    service_account = "s"\n    role_arn = {written}\n  }}\n}}\n',
+        encoding="utf-8",
+    )
+    graph = parse_terraform_plan(tmp_path / "plan.json", PlanConfiguration(tmp_path))
+
+    assert bool(roles(graph)) is expected
+    assert [item[-1] for item in gaps(graph)] == ([] if expected else [IN_BLOCK])
 
 
 def test_only_block_is_the_one_that_is_written(tmp_path):

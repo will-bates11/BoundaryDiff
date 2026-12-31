@@ -12,6 +12,7 @@ import pytest
 from boundarydiff.diff.diff import compute_diff
 from boundarydiff.diff.risk import assess_diff_risk
 from boundarydiff.parsers.terraform import parse_terraform_files
+from boundarydiff.parsers.terraform_configuration import PlanConfiguration
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 
 UNRESOLVED = "terraform.resource_policy_unresolved"
@@ -487,6 +488,27 @@ def test_plan_of_a_policy_on_an_arn_that_names_no_datastore(tmp_path, kind):
 
     assert related(graph) == []
     assert gaps(graph) == [(UNRESOLVED, TARGET)]
+
+
+@pytest.mark.parametrize("written", ["%s", "replace(%s, 1, 2)"])
+def test_text_around_the_argument_that_a_reference_repeats(tmp_path, written):
+    kind = "aws_s3tables_table_policy"
+    plan(
+        tmp_path,
+        planned_policy(kind, ref="aws_s3tables_table.t.table_bucket_arn"),
+        planned_table(),
+        planned_store(kind),
+    )
+    bucket = written % "aws_s3tables_table_bucket.x.arn"
+    (tmp_path / "main.tf").write_text(
+        f'resource "{kind}" "p" {{\n'
+        "  table_bucket_arn = aws_s3tables_table.t.table_bucket_arn\n}\n"
+        f'resource "aws_s3tables_table" "t" {{\n  table_bucket_arn = {bucket}\n}}\n',
+        encoding="utf-8",
+    )
+    graph = parse_terraform_plan(tmp_path / "plan.json", PlanConfiguration(tmp_path))
+
+    assert related(graph) == (both(kind) if written == "%s" else [])
 
 
 def test_plan_of_a_table_that_is_expanded_like_its_bucket(tmp_path):

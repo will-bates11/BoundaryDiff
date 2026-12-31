@@ -5,12 +5,14 @@ block out, and the planned values show the blocks that it generates. While
 their number is unknown until apply, neither shows that the resource has any.
 The files say so. A plan also does not show the entries of a list that is
 unknown until apply, and only what the list refers to. The files say how many
-entries it has. plan_documents reads from them the policy documents that the
+entries it has. Nor does it show the text or the function around a reference
+that is unknown until apply, which the files do. plan_documents reads from them the policy documents that the
 plan does not know, and nothing else of them is used.
 """
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,11 @@ from boundarydiff.parsers.terraform_json import NotConfiguration
 # Where terraform init records the directory of each module that it installs.
 MANIFEST = ".terraform/modules/modules.json"
 LOCAL_SOURCES = ("./", "../")
+# One reference and nothing around it. An index is a literal, or a name such as
+# each.key.
+PLAIN = re.compile(
+    r"\$\{\s*[A-Za-z_][\w-]*(?:\.[\w-]+|\[(?:[\w.-]+|\"[^\"\\$%]*\")\])*\s*\}", re.ASCII
+)
 
 
 def _listed(value: Any) -> list[Any]:
@@ -83,7 +90,7 @@ class PlanConfiguration:
         *path: str,
     ) -> bool:
         """Whether each list at an argument that refers to something has that
-        reference as its only entry.
+        reference as its only entry, with nothing around it.
 
         path is the argument, below the block that holds it if there is one.
         False where the files do not show it: a list that a function or a
@@ -109,7 +116,41 @@ class PlanConfiguration:
             for value in values
             if not all(isinstance(entry, str) and "${" not in entry for entry in value)
         ]
-        return bool(open_lists) and all(len(value) == 1 for value in open_lists)
+        return bool(open_lists) and all(
+            len(value) == 1 and isinstance(value[0], str) and PLAIN.fullmatch(value[0])
+            for value in open_lists
+        )
+
+    def refers_plainly(
+        self, modules: tuple[str, ...] | None, kind: str, *path: str
+    ) -> bool:
+        """Whether an argument is written as one reference, or as a list of
+        references and literals, wherever the files write it.
+
+        kind and path lead to it: resource, type, name and argument, and
+        output or module with a name and an argument. A resource has the block
+        that holds the argument before it, if there is one. False where no
+        file writes it, because then nothing shows what is around it.
+        """
+        *labels, argument = path
+        holders: list[Any] = list(self.blocks(modules, kind))
+        for label in labels:
+            holders = [
+                entry
+                for holder in holders
+                if isinstance(holder, dict)
+                for entry in _listed(holder.get(label))
+            ]
+        written = [
+            value
+            for holder in holders
+            if isinstance(holder, dict) and argument in holder
+            for value in _listed(holder[argument])
+        ]
+        return bool(written) and all(
+            isinstance(value, str) and ("${" not in value or PLAIN.fullmatch(value))
+            for value in written
+        )
 
     def blocks(self, modules: tuple[str, ...] | None, kind: str) -> list[dict]:
         """Every top-level block of a kind in the files of a module, or none

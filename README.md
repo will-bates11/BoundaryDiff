@@ -1436,6 +1436,8 @@ boundarydiff scan --rendered-kubernetes rendered.yaml --rendered-by helm --out m
 
 The Terraform input must be a `terraform show -json` plan of format 1.x with
 `planned_values.root_module` and `resource_changes`. It uses post-change values.
+The plan of a configuration without resources lacks `resource_changes` and
+gives an empty graph.
 The resolved scope covers AWS security groups, inline rules, standalone
 ingress and egress rules, world CIDRs, load-balancer scheme, the
 [datastore types](#datastores) with their security groups and public access,
@@ -1454,9 +1456,10 @@ Sensitive values are omitted from graph evidence. **Keep plan JSON private**, as
 Terraform plan files can contain secrets and unrelated resource data.
 
 `--terraform-configuration` names the directory of the root module that the
-plan was made from. A plan leaves out three things that decide coverage: a
+plan was made from. A plan leaves out four things that decide coverage: a
 `dynamic` block whose `for_each` is unknown until apply, how many entries a
-list has that is unknown until apply, and
+list has that is unknown until apply, the text or the function around a
+reference that is unknown until apply, and
 [a policy document](#policy-documents-that-are-unknown-until-apply) that is
 unknown until apply. The scan looks for these in the files of the directory
 and takes nothing else from them. See [IAM in a plan](#iam-in-a-plan) and
@@ -1525,7 +1528,10 @@ related. A sensitive value is never followed.
 
 **What the plan does not show.** Text and functions around a single reference
 are not in the plan. `replace(aws_iam_role.app.arn, "app", "admin")` is read
-as the role `app`, without a gap. A literal beside a reference in a list is
+as the role `app`, without a gap, unless `--terraform-configuration` names the
+files. Then an argument is followed only where the files write it as one
+reference and nothing else, also in each module call and output on the way,
+and any other one is a gap, as is one that the files do not hold. A literal beside a reference in a list is
 not in the plan either: `[aws_security_group.db.id]` and
 `["sg-0123", aws_security_group.db.id]` look the same. So a list is related to
 the resource that it refers to and stays a gap that says so. This holds for
@@ -1535,6 +1541,12 @@ the resource that it refers to and stays a gap that says so. This holds for
 resource itself writes the list with that one entry. Some resources, such as
 `aws_opensearchserverless_vpc_endpoint`, plan the entries of a list apart. One
 unknown entry among known ones is then followed without the option.
+
+The provider also records on a security group that exists the rules of
+separate resources. A rule whose resource the plan destroys, replaces, or edits
+is left out of that record, unless the group writes its rules itself. As for an
+inline policy, a `dynamic` block can write the same rule, so without
+`--terraform-configuration` this is a `terraform.plan_removal_unconfirmed` gap.
 
 The inline rules of a security group are followed where their peer groups are
 the only thing that is unknown, and all of them refer to the same group. Rules
@@ -1683,14 +1695,16 @@ resource "aws_lambda_function" "deploy" {
     last read, including policies that were attached outside the
     configuration. An inline policy that has its own `aws_iam_role_policy`
     in the plan is one node, that of the resource.
-  - That list still has a policy whose own resource the same plan destroys.
-    An entry of `managed_policy_arns` is left out when the plan destroys the
-    `aws_iam_role_policy_attachment` of that role and ARN. An inline policy
-    is left out when the plan destroys the `aws_iam_role_policy` of that role
-    and name **and** `--terraform-configuration` shows that no `dynamic`
-    block of the role writes it. Without the option it stays, because the
-    plan does not tell a removed policy from one that moved into such a
-    block. A policy also stays when the role writes the argument itself, when
+  - That list still has a policy whose own resource the same plan destroys or
+    replaces. An entry of `managed_policy_arns` is left out when that resource
+    is the `aws_iam_role_policy_attachment` of that role and ARN, and an inline
+    policy when it is the `aws_iam_role_policy` of that role and name. A
+    `dynamic` block of the role can have taken the inline policy over, which
+    only `--terraform-configuration` shows: the policy stays where the files
+    have such a block. Without the option it is left out where its document
+    is the one that the resource had, with a
+    `terraform.plan_removal_unconfirmed` gap, and stays where it differs. A
+    policy also stays when the role writes the argument itself, when
     another role of the plan has the same name, and when Terraform only
     forgets the resource (`removed` with `destroy = false`).
   - A `dynamic "inline_policy"` block with a known `for_each` is read block
@@ -4163,8 +4177,8 @@ Coverage and identity:
   resolves it (see [IAM in a plan](#iam-in-a-plan)). While the value is
   unknown until apply, it is resolved where the plan shows one reference and
   nothing else.
-- In a plan scan, a function or text around a reference that is unknown until
-  apply does not show. The value is read as the resource, without a coverage
+- In a plan scan without `--terraform-configuration`, a function or text around
+  a reference that is unknown until apply does not show. The value is read as the resource, without a coverage
   gap (see
   [Values that are unknown until apply](#values-that-are-unknown-until-apply)).
 - In a plan scan without `--terraform-configuration`, a
@@ -4175,8 +4189,10 @@ Coverage and identity:
   `for` expressions in a policy document that is unknown until apply are not
   evaluated (see
   [Policy documents that are unknown until apply](#policy-documents-that-are-unknown-until-apply)).
-- In a plan scan without `--terraform-configuration`, a role that exists
-  keeps an inline policy whose resource the same plan destroys.
+- In a plan scan without `--terraform-configuration`, an inline policy or a
+  security group rule whose resource the plan destroys is left out although a
+  `dynamic` block of the role or the group may write the same now. A
+  `terraform.plan_removal_unconfirmed` coverage gap says so.
 - Several Kubernetes environments in one scan have to be named with
   `--kubernetes-environment`, each as a directory of complete manifests. The
   scan does not find them itself and does not apply overlays to a base. See

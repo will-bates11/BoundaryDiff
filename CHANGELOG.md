@@ -119,6 +119,21 @@ and such changes are called out below.
 
 ### Fixed
 
+- A plan scan leaves out a security group rule whose resource the plan destroys,
+  replaces, or edits. The provider still lists it on the group, so removing or
+  narrowing a public rule was no finding. An inline policy whose resource the
+  plan destroys is left out without `--terraform-configuration` too. It was
+  reported as a new policy and blocked. Without the option, a
+  `terraform.plan_removal_unconfirmed` coverage gap says that a `dynamic` block
+  may write the same.
+- The plan of a configuration without resources is an empty graph. It was
+  refused, so the first change of a new stack had no base to compare with.
+- With `--terraform-configuration`, a function or text around a reference that
+  is unknown until apply is a coverage gap. `replace(aws_iam_role.app.arn, ...)`
+  was read as the role `app`.
+- In source mode a literal `iam_instance_profile` is the `name` of a profile.
+  The label of another profile took precedence, which related an instance to
+  the wrong role.
 - `scan --ref` and `pr-diff` of a directory below the top of a repository read
   that directory of the commit. They read the whole commit, so a comparison
   with a scan of the working tree showed everything outside the directory as a

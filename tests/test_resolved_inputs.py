@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 from boundarydiff.cli import app
 from boundarydiff.diff.diff import compute_diff
 from boundarydiff.model.artifacts import read_graph
+from boundarydiff.parsers.terraform import parse_terraform_files
 
 FIXTURES = Path(__file__).resolve().parent / "resolved_cases"
 CORPUS = FIXTURES.parent / "drift_cases"
@@ -117,3 +118,76 @@ def test_rendered_yaml_matches_source_relationships(tmp_path, producer):
         (delta.added_nodes, delta.removed_nodes, delta.added_edges, delta.removed_edges)
     )
     assert delta.head_coverage.origins == (f"kubernetes-rendered:{producer}",)
+
+
+PROFILES = """
+resource "aws_iam_role" "low" {
+  name = "low"
+}
+resource "aws_iam_role" "admin" {
+  name = "admin"
+}
+resource "aws_iam_instance_profile" "one" {
+  name = "two"
+  role = aws_iam_role.admin.name
+}
+resource "aws_iam_instance_profile" "two" {
+  name = local.one
+  role = aws_iam_role.low.name
+}
+resource "aws_iam_instance_profile" "unnamed" {
+  role = aws_iam_role.low.name
+}
+resource "aws_iam_instance_profile" "same" {
+  name = "same"
+  role = aws_iam_role.low.name
+}
+resource "aws_iam_instance_profile" "again" {
+  name = "same"
+  role = aws_iam_role.admin.name
+}
+resource "aws_iam_instance_profile" "each" {
+  for_each = toset(["a"])
+  name     = "${each.key}-one"
+  role     = aws_iam_role.admin.name
+}
+locals {
+  one     = "one"
+  profile = aws_iam_instance_profile.one.name
+}
+resource "aws_instance" "i" {
+  iam_instance_profile = %s
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ('"one"', "low"),
+        ('"two"', "admin"),
+        ("local.one", "low"),
+        ("aws_iam_instance_profile.one.name", "admin"),
+        ("aws_iam_instance_profile.one.id", "admin"),
+        ("local.profile", "admin"),
+        ("aws_iam_instance_profile.unnamed.name", "low"),
+        # The label of a profile is no name.
+        ('"unnamed"', None),
+        ('"other"', None),
+        ('"aws_iam_instance_profile.one"', None),
+        ('"identity:iam_profile:one"', None),
+        # AWS has one profile of a name, so this source shows two accounts.
+        ('"same"', None),
+        ('"${var.x}one"', None),
+        # The same text is another value in another resource.
+        ('"${each.key}-one"', None),
+    ],
+)
+def test_instance_profile_is_known_by_its_name(tmp_path, written, expected):
+    (tmp_path / "main.tf").write_text(PROFILES % written, encoding="utf-8")
+    graph = parse_terraform_files(str(tmp_path))
+    roles = [e.to_node for e in graph.edges if e.from_node == "workload:ec2:i"]
+    assert roles == ([f"identity:iam_role:{expected}"] if expected else [])
+    assert [gap.code for gap in graph.coverage.gaps] == (
+        [] if expected else ["terraform.workload_role_unresolved"]
+    )

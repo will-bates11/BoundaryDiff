@@ -926,7 +926,9 @@ def _parse_module(
     iam_role_policy_attachments: List[Dict[str, Any]] = []
     iam_inline_policies: List[Dict[str, Any]] = []
     iam_roles: List[Dict[str, Any]] = []
-    iam_profile_role_lookup: Dict[str, Any] = {}
+    # Node ID of each instance profile -> its role, and the name of each.
+    profile_roles: Dict[str, Any] = {}
+    profile_names: list[tuple[Any, str]] = []
     # The buckets and tables of the directory, which IAM alone reaches.
     granted: List[Declared] = []
     # The resources that say who reaches one of them, and the node of each by
@@ -1365,11 +1367,8 @@ def _parse_module(
                             )
                             resource_map[f"{resource_type}.{resource_name}"] = node_id
                             role_ref = resource.get("role")
-                            iam_profile_role_lookup[node_id] = role_ref
-                            iam_profile_role_lookup[resource_name] = role_ref
-                            iam_profile_role_lookup[
-                                f"aws_iam_instance_profile.{resource_name}"
-                            ] = role_ref
+                            profile_roles[node_id] = role_ref
+                            profile_names.append((resource.get("name"), node_id))
 
                         elif resource_type == "aws_instance":
                             node_id = f"workload:ec2:{qualified(resource_name)}"
@@ -1847,12 +1846,16 @@ def _parse_module(
         role_node_id = ""
         if binding.get("kind") == "instance_profile":
             profile_ref = follow(ref_value)
-            resolved_profile_id = _resolve_ref(profile_ref, resource_map)
-            profile_role_ref = (
-                iam_profile_role_lookup.get(resolved_profile_id)
-                or iam_profile_role_lookup.get(str(profile_ref))
-                or iam_profile_role_lookup.get(str(profile_ref).strip("${} "))
-            )
+            profile = _resolve_ref(profile_ref, resource_map)
+            if not profile and isinstance(profile_ref, str) and "${" not in profile_ref:
+                # A literal is the name of a profile, never the label of one.
+                named = {
+                    node_id
+                    for name, node_id in profile_names
+                    if follow(name) == profile_ref
+                }
+                profile = named.pop() if len(named) == 1 else ""
+            profile_role_ref = profile_roles.get(profile)
             if profile_role_ref:
                 role_node_id = _resolve_role_node_id(
                     follow(profile_role_ref, ROLE_DATA), resource_map, nodes_by_id

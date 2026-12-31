@@ -37,6 +37,7 @@ from boundarydiff.parsers.collection_access import (
     Policies,
     Policy,
 )
+from boundarydiff.parsers.detached_rules import DetachedRules
 from boundarydiff.parsers.domain_access import (
     ANONYMOUS,
     HASH,
@@ -261,7 +262,9 @@ def _referred(
 ) -> str:
     """The address of the resource that an unknown argument refers to, or ""."""
     target = Target((resource_type,), frozenset({"email", "id", "name"}))
-    found = references.follow(address, (expressions or {}).get(argument), target)
+    found = references.follow(
+        address, (expressions or {}).get(argument), target, (argument,)
+    )
     return found.address if found else ""
 
 
@@ -530,6 +533,19 @@ def access_targets(
     return [(resource_type, node_id, name) for node_id in found or [outside]]
 
 
+# An argument that takes a list, of which lists_one says what else is in it.
+LISTS = frozenset({"managed_policy_arns"})
+# The inline policies of a role are what the provider fills in, or are unless
+# a dynamic block writes them.
+UNCERTAIN = "inline_policy, perhaps"
+INLINE_FILLED = frozenset({"inline_policy", UNCERTAIN})
+UNCONFIRMED = "terraform.plan_removal_unconfirmed"
+PERHAPS_DYNAMIC = (
+    "Whether a dynamic block of the {} writes the same now is not known "
+    "without the configuration directory"
+)
+
+
 class _PlannedIam:
     """The IAM resources of a plan and the relationships between them.
 
@@ -566,6 +582,8 @@ class _PlannedIam:
         # What the plan destroys: the name of each role, and (role, policy) of
         # each attachment, by its ARN, and of each inline policy, by its name.
         self.destroyed: dict[str, set[tuple]] = {}
+        # (role, policy) of each inline policy among them -> its document.
+        self.destroyed_documents: dict[tuple, object] = {}
         # Node ID of each policy whose document can name a bucket or a
         # table -> the evidence of the resource that declares it.
         self.documents: dict[str, list[Evidence]] = {}
@@ -586,6 +604,8 @@ class _PlannedIam:
         values = tuple(before.get(field) for field in fields)
         if all(isinstance(value, str) for value in values):
             self.destroyed.setdefault(str(resource_type), set()).add(values)
+            if resource_type == "aws_iam_role_policy":
+                self.destroyed_documents[values] = before.get("policy")
 
     def detached(self, resource_type: str, role: object, policy: object) -> bool:
         """Whether the plan takes a policy off a role that lists it.
@@ -602,6 +622,38 @@ class _PlannedIam:
             and len(named) == 1
             and (role,) not in self.destroyed.get("aws_iam_role", ())
         )
+
+    def left_blocks(
+        self, address: str, role: object, blocks: list, filled: set[str]
+    ) -> list:
+        """The inline policies that a role still has.
+
+        A dynamic block of the role can have taken over a policy whose own
+        resource the plan destroys, and only the files say so. Where they are
+        not known, a policy with the same document is left out all the same:
+        the role had it before, so nothing that is granted anew goes unseen.
+        """
+        left = []
+        for policy, metadata in blocks:
+            if filled.isdisjoint(INLINE_FILLED) or not self.detached(
+                "aws_iam_role_policy", role, policy
+            ):
+                left.append((policy, metadata))
+            elif UNCERTAIN in filled:
+                before = self.destroyed_documents[role, policy]
+                if (
+                    not before
+                    or metadata != policy_metadata(before, {}, lambda text: None)[0]
+                ):
+                    left.append((policy, metadata))
+                    continue
+                self.record_gap(
+                    address,
+                    UNCONFIRMED,
+                    f"Inline policy {policy} is left out, because the plan "
+                    "destroys its resource. " + PERHAPS_DYNAMIC.format("role"),
+                )
+        return left
 
     def read(
         self,
@@ -704,11 +756,10 @@ class _PlannedIam:
                 filled.add("managed_policy_arns")
             # The configuration section lists every argument, and not every
             # block, so that a block is absent there says too little.
-            if (
-                _unwritten(expressions, "inline_policy")
-                and generates("inline_policy") is False
-            ):
-                filled.add("inline_policy")
+            if _unwritten(expressions, "inline_policy"):
+                generated = generates("inline_policy")
+                if generated is not True:
+                    filled.add("inline_policy" if generated is False else UNCERTAIN)
             self.roles.append(
                 (node_id, label, address, evidence, managed, blocks, name, filled)
             )
@@ -854,6 +905,7 @@ class _PlannedIam:
                 lambda written, block=block: _written_block(
                     written, ADDON_BLOCK, "service_account", block, len(blocks)
                 ),
+                (ADDON_BLOCK,),
             )
             if found is None:
                 self.record_gap(
@@ -996,12 +1048,7 @@ class _PlannedIam:
                     for arn in managed
                     if not self.detached("aws_iam_role_policy_attachment", name, arn)
                 ]
-            if "inline_policy" in filled:
-                blocks = [
-                    (policy, metadata)
-                    for policy, metadata in blocks
-                    if not self.detached("aws_iam_role_policy", name, policy)
-                ]
+            blocks = self.left_blocks(address, name, blocks, filled)
             unread = []
             if managed is WITHHELD or managed is None:
                 pass
@@ -1194,13 +1241,17 @@ def parse_terraform_plan(
         raise ValueError("Terraform reported an errored plan")
     planned = data.get("planned_values")
     root = planned.get("root_module") if isinstance(planned, dict) else None
-    if not isinstance(root, dict) or "resource_changes" not in data:
+    if not isinstance(root, dict) or (
+        "resource_changes" not in data and _resources(root)
+    ):
         raise ValueError(
             "Expected a Terraform plan with planned_values and resource_changes"
         )
+    # Terraform leaves the key out of a plan that has nothing in it.
+    resource_changes = _records(data.get("resource_changes", []), "resource_changes")
 
     changes = {}
-    for change in _records(data["resource_changes"], "resource_changes"):
+    for change in resource_changes:
         address = change.get("address")
         # Move/import plans can repeat an address for a deposed object. Only the
         # current object's masks apply to the planned values.
@@ -1239,13 +1290,18 @@ def parse_terraform_plan(
         gaps.append(CoverageGap(code, path.name, address, message))
 
     iam = _PlannedIam(nodes, record_gap)
-    for change in data["resource_changes"]:
-        # Not a resource that is created again, and not one that Terraform
-        # forgets, which stays as it is.
-        if change.get("deposed") is None and change["change"].get("actions") == [
-            "delete"
-        ]:
-            iam.destroy(change.get("type"), change["change"].get("before"))
+    detached_rules = DetachedRules()
+    for change in resource_changes:
+        # Not a resource that Terraform forgets, which stays as it is. One that
+        # is created again has what it is then in the planned values.
+        actions = change["change"].get("actions")
+        if change.get("deposed") is not None or not isinstance(actions, list):
+            continue
+        before = change["change"].get("before")
+        if "delete" in actions:
+            iam.destroy(change.get("type"), before)
+        if "delete" in actions or "update" in actions:
+            detached_rules.add(change.get("type"), before)
     # The buckets and tables of the plan, which IAM alone reaches.
     granted: list[Declared] = []
     # The domains of the plan, and the access policies that are resources of
@@ -1278,7 +1334,9 @@ def parse_terraform_plan(
                 for address, change in changes.items()
             },
         )
-    references = PlanReferences(unknown_attribute)
+    references = PlanReferences(
+        unknown_attribute, configuration.refers_plainly if configuration else None
+    )
     for resource, module in resources:
         if isinstance(resource.get("address"), str) and resource.get("mode") != "data":
             kind, name = resource.get("type"), resource.get("name")
@@ -1391,11 +1449,13 @@ def parse_terraform_plan(
             argument: str,
             holder: tuple = masks,
             within: Callable[[dict], dict] = lambda written: written,
+            block: tuple[str, ...] = (),
         ) -> Planned | None:
             """The planned resource that an unknown argument stands for.
 
-            For an argument of a block, holder has the masks of the block, and
-            within gives what the configuration writes for it.
+            For an argument of a block, holder has the masks of the block,
+            within gives what the configuration writes for it, and block is
+            its type.
             """
             unknown, *sensitive = holder
             if _mark(unknown, argument) is not True or any(
@@ -1403,7 +1463,10 @@ def parse_terraform_plan(
             ):
                 return None
             return references.follow(
-                address, within(expressions or {}).get(argument), target
+                address,
+                within(expressions or {}).get(argument),
+                target,
+                () if argument in LISTS else (*block, argument),
             )
 
         def lists_one(*path: str) -> bool:
@@ -1587,7 +1650,9 @@ def parse_terraform_plan(
                     and not any(_field_marked(mask, argument) for mask in sensitive)
                 ):
                     found = references.follow(
-                        address, holder_expressions.get(argument), GROUP
+                        address,
+                        holder_expressions.get(argument),
+                        GROUP,
                     )
                 message = f"Planned field {field} is unknown or sensitive"
                 if found:
@@ -1949,6 +2014,19 @@ def parse_terraform_plan(
                 if inline is None:
                     continue
                 inline = _records(inline, f"security-group {direction}")
+                if _unwritten(expressions, direction):
+                    generated = generates(direction)
+                    left, removed = detached_rules.left(provider_id, direction, inline)
+                    if generated is not True:
+                        inline = left
+                    if removed and generated is None:
+                        record_gap(
+                            address,
+                            UNCONFIRMED,
+                            f"A rule of {direction} is left out, because the plan "
+                            "destroys or edits its resource. "
+                            + PERHAPS_DYNAMIC.format("group"),
+                        )
                 if peer:
                     withheld, found = peer
                     inline = [

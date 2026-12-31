@@ -133,9 +133,16 @@ def _single(expression: object) -> tuple[str, bool] | None:
 class PlanReferences:
     """Follows the references of a plan from an argument to a resource."""
 
-    def __init__(self, unknown: Callable[[str, str], bool]) -> None:
+    def __init__(
+        self,
+        unknown: Callable[[str, str], bool],
+        plain: Callable[..., bool] | None = None,
+    ) -> None:
         # Whether an attribute of a planned resource is unknown until apply.
         self.unknown = unknown
+        # Whether the files show that an expression is its reference and
+        # nothing around it. None where they are not known.
+        self.plain = plain
         # Address of each planned resource -> its type, its module and its
         # key as the address writes it, such as ["a"], or "".
         self.planned: dict[str, tuple[object, Module, str]] = {}
@@ -158,19 +165,35 @@ class PlanReferences:
         if argument:
             self.repeated[address, argument] = _item(written(), argument)
 
+    def _place(self, address: str, *path: str) -> tuple[Module, tuple[str, ...]]:
+        """Where the files write an argument of a planned resource."""
+        _, module, key = self.planned[address]
+        block = address.removesuffix(key).removeprefix(module.inside(""))
+        return module, ("resource", *block.split(".", 1), *path)
+
     def follow(
-        self, address: str, expression: object, target: Target
+        self,
+        address: str,
+        expression: object,
+        target: Target,
+        path: tuple[str, ...] = (),
     ) -> Planned | None:
         """The resource that an unknown argument of a resource stands for.
 
-        None where the plan does not single one out.
+        path is the argument, below the block that holds it if there is one,
+        or empty for a list, which the caller looks at in the files itself.
+        None where the plan does not single one out, or where the files show
+        more than the reference on the way there.
         """
         # The key is what each.key stands for.
         _, module, key = self.planned[address]
+        holder, place = self._place(address, *path) if path else (module, ())
         # A variable leads to the call of the module and an output into one,
         # and a plan that was tampered with can lead in a circle.
         seen = set()
         while (single := _single(expression)) is not None:
+            if self.plain and place and not self.plain(holder.calls, *place):
+                return None
             text, keyed = single
             if (module.address, text) in seen:
                 return None
@@ -180,17 +203,20 @@ class PlanReferences:
                 return self._planned(module.inside(text + key), target, None)
             if match := VARIABLE.fullmatch(text):
                 expression, key = module.passed(match[1]), module.key
-                if module.parent is None:
+                if module.parent is None or not module.calls:
                     return None
-                module = module.parent
+                place = ("module", module.calls[-1], match[1])
+                module = holder = module.parent
             elif match := OUTPUT.fullmatch(text):
                 # Whether the instance exists shows once a resource is found.
                 module, key = module.child(module.inside(match[1])), ""
                 expression = _item(module.written, "outputs", match[2], "expression")
+                holder, place = module, ("output", match[2], "value")
             elif match := ATTRIBUTE.fullmatch(text):
                 found = module.inside(match[1])
                 if (found, match[2]) in self.repeated:
                     expression = self.repeated[found, match[2]]
+                    holder, place = self._place(found, match[2])
                     # What each.key stands for there.
                     key = self.planned[found][2]
                     continue

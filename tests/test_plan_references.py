@@ -185,8 +185,170 @@ def test_plan_alone_does_not_show_what_else_a_list_holds():
 def test_configuration_shows_the_lists_that_hold_one_reference():
     graph = parse_terraform_plan(PLAN, PlanConfiguration(STACK))
 
-    assert gaps(graph) == sorted(ALWAYS_OPEN)
-    assert related(graph) == related(parse_terraform_plan(PLAN))
+    # It also shows the text around a reference, which the plan does not.
+    changed = ["aws_lambda_function.changed", "aws_lambda_function.interp"]
+    assert gaps(graph) == sorted(
+        [*ALWAYS_OPEN, *(withheld(address, "role") for address in changed)]
+    )
+    assert set(related(parse_terraform_plan(PLAN))) - set(related(graph)) == {
+        ("workload:lambda:changed", "identity:iam_role:app"),
+        ("workload:lambda:interp", "identity:iam_role:app"),
+    }
+
+
+ROLE_BLOCK = 'resource "aws_iam_role" "app" {}\n'
+FUNCTION_BLOCK = 'resource "aws_lambda_function" "fn" {\n  role = %s\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("written", "plain"),
+    [
+        ("aws_iam_role.app.arn", True),
+        ('"${aws_iam_role.app.arn}"', True),
+        ('replace(aws_iam_role.app.arn, "app", "admin")', False),
+        ('"${aws_iam_role.app.arn}-x"', False),
+        ('"${aws_iam_role.app.arn}${"x"}"', False),
+        ("(aws_iam_role.app.arn)", False),
+        ('true ? aws_iam_role.app.arn : "x"', False),
+        ("[aws_iam_role.app.arn][0]", False),
+    ],
+)
+def test_text_around_a_reference(tmp_path, written, plain):
+    planned = [role(), function(references(f"{ROLE}.app.arn"))]
+    graph = scan(
+        tmp_path, *planned, configuration=ROLE_BLOCK + FUNCTION_BLOCK % written
+    )
+    assert related(graph) == ([APP] if plain else [])
+    assert gaps(graph) == ([] if plain else [withheld(f"{FUNCTION}.fn", "role")])
+
+
+def test_list_that_a_module_call_passes_can_hold_literals(tmp_path):
+    """The relationship stands, and the gap says that the list is open."""
+    group = resource(GROUP, "db", unknown=("id",))
+    store = resource(
+        CLUSTER,
+        "one",
+        unknown=("vpc_security_group_ids",),
+        vpc_security_group_ids=references("var.groups"),
+    )
+    called = module(store, groups=references(f"{GROUP}.db.id"))
+    (tmp_path / "stack/m").mkdir(parents=True)
+    (tmp_path / "stack/main.tf").write_text(
+        'module "m" {\n  source = "./m"\n'
+        '  groups = ["sg-0123", aws_security_group.db.id]\n}\n'
+    )
+    (tmp_path / "stack/m/main.tf").write_text(
+        f'resource "{CLUSTER}" "one" {{\n  vpc_security_group_ids = var.groups\n}}\n'
+    )
+    root = module(group, calls={"m": called})
+    (tmp_path / "plan.json").write_text(json.dumps(document(root)))
+    graph = parse_terraform_plan(
+        tmp_path / "plan.json", PlanConfiguration(tmp_path / "stack")
+    )
+    address = f"module.m.{CLUSTER}.one"
+    assert ("boundary:db", f"datastore:{CLUSTER}:{address}") in related(graph)
+    assert open_list(address, "vpc_security_group_ids", f"{GROUP}.db") in gaps(graph)
+
+
+@pytest.mark.parametrize(
+    ("entry", "settled"),
+    [
+        ("aws_iam_policy.p.arn", True),
+        ('replace(aws_iam_policy.p.arn, "p", "admin")', False),
+        ('"${aws_iam_policy.p.arn}-2"', False),
+    ],
+)
+def test_text_around_the_one_entry_of_a_list(tmp_path, entry, settled):
+    text = 'resource "aws_iam_role" "own" {\n  managed_policy_arns = [%s]\n}\n'
+    planned = [
+        resource("aws_iam_policy", "p", values={"name": "p"}, unknown=("arn",)),
+        resource(
+            ROLE,
+            "own",
+            values={"name": "own", "assume_role_policy": TRUST},
+            unknown=("managed_policy_arns",),
+            managed_policy_arns=references("aws_iam_policy.p.arn"),
+        ),
+    ]
+    found = gaps(scan(tmp_path, *planned, configuration=text % entry))
+    message = open_list("aws_iam_role.own", "managed_policy_arns", "aws_iam_policy.p")
+    assert (message not in found) is settled
+
+
+def test_reference_that_the_directory_does_not_hold_is_a_gap(tmp_path):
+    planned = [role(), function(references(f"{ROLE}.app.arn"))]
+    for name, text in (("a", ROLE_BLOCK), ("b", FUNCTION_BLOCK.replace("role", "x"))):
+        (tmp_path / name).mkdir()
+        text = text.replace("%s", "1")
+        graph = scan(tmp_path / name, *planned, configuration=text)
+        assert gaps(graph) == [withheld(f"{FUNCTION}.fn", "role")]
+
+
+@pytest.mark.parametrize("override", ["aws_iam_role.app.arn", 'lower("x")'])
+def test_every_file_that_writes_the_argument_counts(tmp_path, override):
+    planned = [role(), function(references(f"{ROLE}.app.arn"))]
+    text = FUNCTION_BLOCK % "aws_iam_role.app.arn" + FUNCTION_BLOCK % override
+    graph = scan(tmp_path, *planned, configuration=text)
+    assert related(graph) == ([APP] if "app" in override else [])
+
+
+CALLED = """
+module "m" {
+  source = "./m"
+  role   = %s
+}
+resource "aws_iam_role" "app" {}
+resource "aws_lambda_function" "fn" {
+  role = %s
+}
+"""
+CHILD = """
+variable "role" {}
+output "role" {
+  value = %s
+}
+resource "aws_iam_role" "app" {}
+resource "aws_lambda_function" "fn" {
+  role = %s
+}
+"""
+PLAIN_ROLE = "aws_iam_role.app.arn"
+
+
+@pytest.mark.parametrize(
+    ("passed", "output", "at_root", "in_child"),
+    [
+        (PLAIN_ROLE, PLAIN_ROLE, True, True),
+        (f"upper({PLAIN_ROLE})", PLAIN_ROLE, True, False),
+        (PLAIN_ROLE, f"upper({PLAIN_ROLE})", False, True),
+    ],
+)
+def test_text_on_the_way_through_a_module(tmp_path, passed, output, at_root, in_child):
+    (tmp_path / "stack/m").mkdir(parents=True)
+    (tmp_path / "stack/main.tf").write_text(CALLED % (passed, "module.m.role"))
+    (tmp_path / "stack/m/main.tf").write_text(CHILD % (output, "var.role"))
+    child = module(
+        role(),
+        function(references("var.role")),
+        outputs={"role": references(f"{ROLE}.app.arn")},
+        role=references(f"{ROLE}.app.arn"),
+    )
+    root = module(role(), function(references("module.m.role")), calls={"m": child})
+    (tmp_path / "plan.json").write_text(json.dumps(document(root)))
+    graph = parse_terraform_plan(
+        tmp_path / "plan.json", PlanConfiguration(tmp_path / "stack")
+    )
+    expected = []
+    if at_root:
+        expected.append(
+            ("workload:lambda:fn", "identity:iam_role:module.m.aws_iam_role.app")
+        )
+    if in_child:
+        expected.append(
+            ("workload:lambda:module.m.aws_lambda_function.fn", "identity:iam_role:app")
+        )
+    assert related(graph) == sorted(expected)
+    assert len(gaps(graph)) == 2 - len(expected)
 
 
 # One reference at a time.
