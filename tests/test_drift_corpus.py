@@ -103,7 +103,7 @@ def test_labeled_drift_cases(tmp_path, name, expected):
     if name == "iam-policy-deny-removed":
         assert (
             "[MEDIUM score=3] boundary:iam\\_policy:uploads: node modified: "
-            "policy\\_sha256, policy\\_statements changed\n"
+            "policy\\_sha256, policy\\_statements changed, a Deny is gone\n"
         ) in report
         assert "grants\\_" not in report and "access\\_not\\_widened" not in report
         assert '"Effect": "Deny"' in report

@@ -519,7 +519,7 @@ def test_schema_refuses_a_scan_that_the_writer_cannot_produce(outputs, change):
         lambda diff: diff.pop("risk"),
         lambda diff: diff["risk"]["summary"].update(max_severity="severe"),
         lambda diff: diff["risk"]["findings"][0].update(kind="graph"),
-        lambda diff: diff["risk"]["findings"][0].update(change="removed"),
+        lambda diff: diff["risk"]["findings"][0].update(change="excluded"),
         lambda diff: _inputs_finding(diff).update(change="added"),
         lambda diff: _inputs_finding(diff).update(id="scan:inputs"),
         lambda diff: _inputs_finding(diff).update(removed_inputs=[]),

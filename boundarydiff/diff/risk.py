@@ -29,6 +29,7 @@ from boundarydiff.diff.privilege_reach import (
     with_parts,
 )
 from boundarydiff.diff.rbac_grants import grant_changes
+from boundarydiff.diff.removed_denials import Lost, RemovedDenials, lost_reason
 from boundarydiff.diff.unevaluated import (
     CHANGED_SCORE,
     KEPT_SCORE,
@@ -125,6 +126,8 @@ IAM_PRIVILEGES = {
     "all_actions",
     "aws_managed_admin",
     "iam_escalation",
+    "iam_exec",
+    "iam_secrets",
     "service_wildcard",
     "wildcard_principal",
     "wildcard_subject",
@@ -149,6 +152,8 @@ IAM_NODE_PREFIXES = (
     "boundary:iam_policy_inline:",
     "identity:iam_role:",
 )
+ROLE_NODE_PREFIX = "identity:iam_role:"
+PERMISSIONS_BOUNDARY = "permissions_boundary"
 TERRAFORM_COLLISION = "terraform.node_id_collision"
 # The parts of a modified node that its grant counts account for. Anything
 # else that differs is a change the counts say nothing about.
@@ -174,6 +179,9 @@ POLICY_CHANGES = {
 # the scanned source, so the change under review is what says so, and every
 # later call to the node scores lower for it.
 DATASTORE_RETYPED_SCORE = 3
+# Score of an IAM policy that is gone with a Deny, which is that of a policy
+# that is new.
+REMOVED_POLICY_SCORE = 3
 # Added to a bucket or table whose own policy is new, changed or removed.
 RESOURCE_POLICY_SCORE = 2
 
@@ -417,11 +425,9 @@ def score_edge(
     if edge.type == EdgeType.ASSUMES_IDENTITY:
         score += 2
         signals.append("identity_assumption")
-        held = sorted(reach.identities.get(edge.to_node, ())) if reach else []
-        if held:
+        if privileged := held_privileges(reach, [edge.to_node]):
             score += PRIVILEGE_SCORE
-            signals.append("privileged_identity")
-            signals.extend(f"identity_privilege={flag}" for flag in held)
+            signals.extend(privileged)
 
     if _is_sensitive_destination(edge.to_node, node_lookup, previous_nodes, boundaries):
         score += 3
@@ -928,9 +934,9 @@ def policy_grant_changes(
     old, new = before["policy_statements"], after["policy_statements"]
     if opened is not None:
         if node.id not in opened.base:
-            old = without_everyone(old)
+            old = without_everyone(old, conditional=True)
         if opened.head is not None and node.id not in opened.head:
-            new = without_everyone(new)
+            new = without_everyone(new, conditional=False)
     return policy_changes(old, new)
 
 
@@ -982,6 +988,57 @@ def _resource_policy_differs(previous: Node | None, node: Node) -> bool:
     return before != after
 
 
+def trust_widened(previous: Node | None, node: Node, not_widened: bool) -> bool:
+    """Whether a change may let more use a role, or let the role do more.
+
+    not_widened says that the statements of the trust policy are known to let
+    in nobody new. A permissions boundary takes away from what the policies of
+    a role allow, so that one that goes or is another one can open them, and
+    one that is new cannot.
+    """
+    if previous is None or not node.id.startswith(ROLE_NODE_PREFIX):
+        return False
+    before, after = previous.metadata or {}, node.metadata or {}
+    limit = before.get(PERMISSIONS_BOUNDARY)
+    if limit is not None and after.get(PERMISSIONS_BOUNDARY) != limit:
+        return True
+    return not not_widened and any(
+        before.get(part) != after.get(part) for part in POLICY_PARTS
+    )
+
+
+def held_privileges(reach: Reach | None, holders: Iterable[str]) -> List[str]:
+    """The signals for identities that hold a privilege flag, or nothing."""
+    held = (
+        set().union(*(reach.identities.get(item, ()) for item in holders))
+        if reach
+        else set()
+    )
+    signals: List[str] = ["privileged_identity"]
+    signals.extend(f"identity_privilege={flag}" for flag in sorted(held))
+    return signals if held else []
+
+
+def removed_denial_finding(
+    record: Dict[str, Any], score: int, signals: List[str], lost: Lost, reach: Reach
+) -> Dict[str, Any]:
+    """The finding for a policy with a Deny that a role no longer has."""
+    signals = [*signals, "denial_removed"]
+    if privileged := held_privileges(reach, lost.holders):
+        score += PRIVILEGE_SCORE
+        signals.extend(privileged)
+    return {
+        "change": "removed",
+        **record,
+        "score": score,
+        "severity": severity_from_score(score),
+        "signals": signals,
+        "reason": lost_reason(
+            "removed" if record["kind"] == "node" else "detached", lost
+        ),
+    }
+
+
 def _grant_counts(changes: Tuple[int, int]) -> List[str]:
     return [
         f"{count} {'grant' if count == 1 else 'grants'} {direction}"
@@ -999,6 +1056,7 @@ def score_node(
     grant_parts: frozenset[str] = ROLE_PARTS,
     reach: Reach | None = None,
     previous_reach: Reach | None = None,
+    lost_denial: Lost | None = None,
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
@@ -1008,6 +1066,7 @@ def score_node(
     grants holds the counts of grants it gains and loses, and grant_parts the
     changed parts those counts explain, both from node_grant_changes. reach
     and previous_reach are what graph_reach read from the graph of each side.
+    lost_denial says for a policy which roles are no longer denied what it denied.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -1129,6 +1188,14 @@ def score_node(
             if not added and not gained and parts and set(parts) <= grant_parts:
                 score = NOT_WIDENED_SCORE
                 signals.append("access_not_widened")
+        holders: Iterable[str] = lost_denial.holders if lost_denial else ()
+        if trust_widened(previous, node, grants is not None and not (added or gained)):
+            holders = [node.id]
+        if lost_denial is not None:
+            signals.append("denial_removed")
+        if privileged := held_privileges(reach, holders):
+            score += PRIVILEGE_SCORE
+            signals.extend(privileged)
         if previous.type == NodeType.DATASTORE != node.type:
             score += DATASTORE_RETYPED_SCORE
             signals.append("datastore_retyped")
@@ -1284,6 +1351,12 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     previous_reach = Reach(aggregated_flags(base_nodes, _own_privileges))
     removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
     removed_isolation = RemovedIsolation(removed_only)
+    gone = {node.id for node in removed_only}
+    added_edges = {edge_key(edge) for edge in diff.added_edges}
+    kept = [edge for edge in head_edges if edge_key(edge) not in added_edges]
+    denials = RemovedDenials(
+        base_nodes, node_lookup, gone, [*kept, *diff.removed_edges], head_edges
+    )
     merged = merged_roles(diff)
     iam_merged = merged_iam_declarations(diff)
     opened = open_policies(diff, head_graph.edges if head_graph else None)
@@ -1302,6 +1375,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     scored_nodes: Dict[str, Tuple[Tuple[int, int] | None, int, List[str]]] = {}
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
+        lost_denial = denials.of_change(previous, node) if previous else None
         grants, grant_parts = node_grant_changes(
             previous, node, merged, iam_merged, opened
         )
@@ -1314,6 +1388,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             grant_parts,
             reach,
             previous_reach,
+            lost_denial,
         )
 
     def already_granted(edge: Edge) -> bool:
@@ -1347,10 +1422,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         return not declared_by_change
 
     # How widely each backend of a Service was reached before the change.
-    new_edges = {edge_key(edge) for edge in diff.added_edges}
-    kept_edges = (edge for edge in head_edges if edge_key(edge) not in new_edges)
     reached_before: Dict[str, int] = {}
-    for edge in (*kept_edges, *diff.removed_edges):
+    for edge in (*kept, *diff.removed_edges):
         if edge.reason == SERVICE_BACKEND:
             reached_before[edge.to_node] = max(
                 _openness(edge), reached_before.get(edge.to_node, 0)
@@ -1452,6 +1525,8 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             )
             if grants is not None:
                 reason += ", " + ", ".join(_grant_counts(grants))
+            if "denial_removed" in signals:
+                reason += ", a Deny is gone"
         else:
             reason = "new node introduced"
         findings.append(
@@ -1467,8 +1542,38 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             }
         )
 
+    for edge in diff.removed_edges:
+        lost_denial = denials.of_attachment(edge)
+        if lost_denial is not None:
+            findings.append(
+                removed_denial_finding(
+                    {
+                        "kind": "edge",
+                        "id": f"{edge.from_node}->{edge.to_node}:{edge.type.value}",
+                        "from_node": edge.from_node,
+                        "to_node": edge.to_node,
+                        "edge_type": edge.type.value,
+                    },
+                    EDGE_BASE_SCORE[edge.type],
+                    [f"edge_type={edge.type.value}"],
+                    lost_denial,
+                    reach,
+                )
+            )
+
     for node in removed_only:
-        if node.id.startswith(NETWORK_POLICY_PREFIXES):
+        lost_denial = denials.of_policy(node)
+        if lost_denial is not None:
+            findings.append(
+                removed_denial_finding(
+                    {"kind": "node", "id": node.id, "node_type": node.type.value},
+                    REMOVED_POLICY_SCORE,
+                    [f"node_type={node.type.value}"],
+                    lost_denial,
+                    reach,
+                )
+            )
+        elif node.id.startswith(NETWORK_POLICY_PREFIXES):
             removal = removed_policy_finding(node, diff.added_nodes)
             if removal is not None:
                 findings.append(removal)

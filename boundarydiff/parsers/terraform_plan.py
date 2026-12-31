@@ -77,6 +77,8 @@ from boundarydiff.parsers.iam_datastores import (
     grant_edges,
 )
 from boundarydiff.parsers.iam_policy import (
+    TRUST_REASON,
+    assuming_principals,
     literal_policy_name,
     managed_policy_privileges,
     managed_policy_statements,
@@ -547,6 +549,14 @@ PERHAPS_DYNAMIC = (
 )
 
 
+def _planned_role(value: object) -> Planned | None:
+    """The role of the plan that a principal refers to by its address."""
+    named = PLANNED_REFERENCE.fullmatch(value) if isinstance(value, str) else None
+    if named is None or named.group(2) != "aws_iam_role":
+        return None
+    return Planned(named.group(1))
+
+
 class _PlannedIam:
     """The IAM resources of a plan and the relationships between them.
 
@@ -864,7 +874,9 @@ class _PlannedIam:
             return {}
         # A planned document is JSON. Nothing in a plan is left to evaluate,
         # so a value that reads as an expression is not a document.
-        metadata, evaluated = policy_metadata(value, {}, lambda text: None)
+        metadata, evaluated = policy_metadata(
+            value, {}, lambda text: None, is_role=lambda item: bool(_planned_role(item))
+        )
         if not evaluated:
             self.record_gap(
                 address,
@@ -1043,6 +1055,7 @@ class _PlannedIam:
 
         for role in self.roles:
             role_id, label, address, evidence, managed, blocks, name, filled = role
+            self.trust(role_id, address, evidence)
             if "managed_policy_arns" in filled and _string_list(managed):
                 managed = [
                     arn
@@ -1126,6 +1139,32 @@ class _PlannedIam:
             self.name(named)
             self.edge(node_id, role_id, EdgeType.ASSUMES_IDENTITY, evidence, reason)
         return list(self.edges.values())
+
+    def trust(self, role_id: str, address: str, evidence: list[Evidence]) -> None:
+        """Relate a role to the roles of the plan that may assume it.
+
+        A role that has an ARN is found by all of it: another account can have
+        a role of the same name.
+        """
+        statements = self.nodes[role_id].metadata.get("policy_statements")
+        for value in assuming_principals({"Statement": statements}):
+            if planned := _planned_role(value):
+                other, _, problem = self.find("role", planned)
+                if problem:
+                    self.record_gap(
+                        address,
+                        "terraform.iam_policy_unresolved",
+                        f"The trust policy names a role, and {problem}",
+                    )
+            else:
+                named = self.named["role"]
+                other = next(
+                    (item for item, _, arn in named if arn and arn == value), ""
+                )
+            if other and other != role_id:
+                self.edge(
+                    other, role_id, EdgeType.ASSUMES_IDENTITY, evidence, TRUST_REASON
+                )
 
     def name(self, node: Node | None) -> None:
         """Add the node of a role or policy that the plan only names."""
@@ -2379,10 +2418,8 @@ def parse_terraform_plan(
 
     def named_principal(value: object) -> tuple[str, Node | None, str]:
         """The node of a principal that a statement names."""
-        planned = PLANNED_REFERENCE.fullmatch(value) if isinstance(value, str) else None
-        if planned and planned.group(2) == "aws_iam_role":
-            value = Planned(planned.group(1))
-            node_id, node, problem = iam.find("role", value)
+        if planned := _planned_role(value):
+            node_id, node, problem = iam.find("role", planned)
             return node_id, node, f"names a role, and {problem}" if problem else ""
         if isinstance(value, str) and ":role/" in value:
             node_id, node, problem = iam.find("role", value)

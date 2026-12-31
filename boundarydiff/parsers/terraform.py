@@ -87,6 +87,8 @@ from boundarydiff.parsers.iam_datastores import (
 )
 from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
+    TRUST_REASON,
+    assuming_principals,
     data_policy_document,
     literal_policy_name,
     managed_policy_privileges,
@@ -961,11 +963,29 @@ def _parse_module(
                     document = None
                 policy_documents[name] = document
 
+    # The roles are listed first as well, for the trust policies that name one
+    # that is declared further on.
+    role_ids = {
+        f"aws_iam_role.{name}": f"identity:iam_role:{qualified(name)}"
+        for _, content in parsed
+        for entry in _as_list(content.get("resource"))
+        if isinstance(entry, dict)
+        for name in entry.get("aws_iam_role") or {}
+    }
+
+    def declared_role(value: Any) -> str:
+        """The node of the role that a principal refers to, or ""."""
+        return _resolve_ref(follow(value), role_ids)
+
     def policy_node_metadata(
         value: Any, file_path: str, resource_name: str, resource_type: str
     ) -> Dict[str, Any]:
         metadata, evaluated = policy_metadata(
-            value, policy_documents, _parse_hcl_object, stated_by_input
+            value,
+            policy_documents,
+            _parse_hcl_object,
+            stated_by_input,
+            lambda principal: bool(declared_role(principal)),
         )
         if not evaluated:
             gaps.append(
@@ -1992,6 +2012,20 @@ def _parse_module(
     for role in iam_roles:
         resource = role["resource"]
         label = role["resource_name"]
+        trust = read_policy_document(
+            resource.get("assume_role_policy"), policy_documents, _parse_hcl_object
+        )
+        for other in map(declared_role, assuming_principals(trust)):
+            if other and other != role["node_id"]:
+                edges.append(
+                    Edge(
+                        from_node=other,
+                        to_node=role["node_id"],
+                        type=EdgeType.ASSUMES_IDENTITY,
+                        evidence=[Evidence(file=role["file"], resource_name=label)],
+                        reason=TRUST_REASON,
+                    )
+                )
         # What adds no relationship because it cannot be read.
         unread: Dict[str, list] = {}
 

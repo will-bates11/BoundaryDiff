@@ -718,6 +718,15 @@ def test_trust_policy(tmp_path):
     assert statements(read, "identity:iam_role:r")[0]["Principal"] == {
         "AWS": "${aws_iam_role.other.arn}"
     }
+    assert gaps(read) == []
+    (edge,) = read.edges
+    assert (edge.from_node, edge.to_node, edge.type.value, edge.reason) == (
+        "identity:iam_role:other",
+        "identity:iam_role:r",
+        "assumes_identity",
+        "IAM trust policy names the role",
+    )
+    assert [item.resource_name for item in edge.evidence] == ["aws_iam_role.r"]
     # Whom a role trusts can take a relationship away, so half is not enough.
     assert statements(in_part, "identity:iam_role:r") is None
     assert gaps(in_part) == [
@@ -727,6 +736,25 @@ def test_trust_policy(tmp_path):
             "Planned field assume_role_policy is unknown or sensitive",
         )
     ]
+
+
+def test_trust_policy_that_names_a_user_relates_no_role(tmp_path):
+    role = resource(
+        "aws_iam_role.r", {"name": "r"}, unknown={"assume_role_policy": True}
+    )
+    text = (
+        'resource "aws_iam_role" "r" {\n  name = "r"\n'
+        "  assume_role_policy = jsonencode({ Statement = [{\n"
+        '    Effect = "Allow", Action = "sts:AssumeRole"\n'
+        "    Principal = { AWS = aws_iam_user.u.arn }\n  }] })\n}\n"
+    )
+    user = resource("aws_iam_user.u", {"name": "u"}, unknown={"arn": True})
+    graph = plan(tmp_path, text, role, user)
+
+    assert graph.edges == []
+    assert [
+        message for name, _, message in gaps(graph) if name == "aws_iam_role.r"
+    ] == ["IAM policy document cannot be evaluated from the plan"]
 
 
 OTHER = resource("aws_iam_role.other", {"name": "other"}, unknown={"arn": True})

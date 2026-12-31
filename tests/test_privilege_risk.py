@@ -266,6 +266,150 @@ def test_iam_policy_document_privileges(tmp_path, document, flags):
     assert node["score"] == (6 if flags else 3)
 
 
+def _allows(actions, resources='"*"', key="Resource"):
+    listed = ", ".join(f'"{action}"' for action in actions.split())
+    return (
+        'jsonencode({ Statement = [{ Effect = "Allow", '
+        f"Action = [{listed}], {key} = {resources} }}] }})"
+    )
+
+
+ESCALATES = {
+    "role": [
+        "iam:AttachRolePolicy",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PassRole",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+    ],
+    "policy": ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion"],
+    "group": ["iam:AddUserToGroup", "iam:AttachGroupPolicy", "iam:PutGroupPolicy"],
+    "user": [
+        "iam:AttachUserPolicy",
+        "iam:CreateAccessKey",
+        "iam:CreateLoginProfile",
+        "iam:DeleteUserPermissionsBoundary",
+        "iam:DeleteUserPolicy",
+        "iam:DetachUserPolicy",
+        "iam:PutUserPermissionsBoundary",
+        "iam:PutUserPolicy",
+        "iam:UpdateLoginProfile",
+    ],
+}
+READS_SECRETS = [
+    "secretsmanager:BatchGetSecretValue",
+    "secretsmanager:GetSecretValue",
+]
+RUNS_CODE = {
+    "arn:aws:ec2:*:*:instance/": ["ssm:SendCommand", "ssm:StartSession"],
+    "arn:aws:ecs:*:*:task/": ["ecs:ExecuteCommand"],
+    "arn:aws:lambda:*:*:function:": [
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+    ],
+}
+FLAGGED = [
+    *(
+        (action, f"arn:aws:iam::*:{kind}/", "iam_escalation")
+        for kind, actions in ESCALATES.items()
+        for action in actions
+    ),
+    *(
+        (action, "arn:aws:secretsmanager:*:*:secret:", "iam_secrets")
+        for action in READS_SECRETS
+    ),
+    *(
+        (action, prefix, "iam_exec")
+        for prefix, actions in RUNS_CODE.items()
+        for action in actions
+    ),
+]
+
+
+@pytest.mark.parametrize("action,prefix,flag", FLAGGED)
+def test_action_that_leads_to_more_is_flagged_on_every_resource(
+    tmp_path, action, prefix, flag
+):
+    account = prefix.replace(":*:*:", ":eu-west-1:111122223333:").replace(
+        "::*:", "::111122223333:"
+    )
+    cases = {
+        "all": (_allows(action), [flag]),
+        "kind": (_allows(action, f'"{prefix}*"'), [flag]),
+        "account": (_allows(action, f'"{account}*"'), [flag]),
+        "pattern": (_allows(f"{action[:-1]}*"), [flag]),
+        "case": (_allows(action.upper()), [flag]),
+        "one": (_allows(action, f'"{account}app"'), []),
+        "some": (_allows(action, f'"{account}app-*"'), []),
+        "reference": (_allows(action, "aws_iam_role.app.arn"), []),
+        "elsewhere": (_allows(action, '"arn:aws:s3:::*"'), []),
+        "but one": (_allows(action, f'"{account}app"', "NotResource"), [flag]),
+        "but all": (_allows(action, f'"{prefix}*"', "NotResource"), []),
+    }
+    for name, (document, flags) in cases.items():
+        (tmp_path / name).mkdir()
+        graph = _terraform(tmp_path / name, _policy(document))
+        assert (name, _privileges(graph, "boundary:iam_policy:p")) == (name, flags)
+        assert graph.coverage.gaps == ()
+
+
+@pytest.mark.parametrize("action,prefix,flag", FLAGGED[::4])
+def test_flagged_action_on_a_resource_that_is_not_known_is_a_gap(
+    tmp_path, action, prefix, flag
+):
+    graph = _terraform(tmp_path, _policy(_allows(action, "var.resource")))
+
+    assert _privileges(graph, "boundary:iam_policy:p") == []
+    assert [gap.code for gap in graph.coverage.gaps] == [
+        "terraform.iam_policy_unresolved"
+    ]
+
+
+@pytest.mark.parametrize(
+    "actions,flags",
+    [
+        ("iam:*", ["iam_escalation"]),
+        ("iam:Put*", ["iam_escalation"]),
+        ("iam:Get* iam:List*", []),
+        ("iam:CreateRole iam:TagRole iam:CreatePolicy", []),
+        # Every action of such a service has a flag that says so.
+        ("lambda:*", ["service_wildcard"]),
+        ("secretsmanager:* ssm:StartSession", ["iam_exec", "service_wildcard"]),
+        ("ecs:*", ["service_wildcard"]),
+        ("*", ["all_actions"]),
+        ("ssm:GetParameter lambda:InvokeFunction secretsmanager:ListSecrets", []),
+        (
+            "iam:PutRolePolicy secretsmanager:GetSecretValue ssm:SendCommand",
+            ["iam_escalation", "iam_exec", "iam_secrets"],
+        ),
+    ],
+)
+def test_flags_of_several_actions(tmp_path, actions, flags):
+    graph = _terraform(tmp_path, _policy(_allows(actions)))
+
+    assert _privileges(graph, "boundary:iam_policy:p") == flags
+
+
+def test_new_flag_is_scored_like_any_other(tmp_path):
+    for action, _, flag in FLAGGED:
+        directory = tmp_path / action.replace(":", "-")
+        directory.mkdir()
+        graph = _terraform(directory, _policy(_allows(action)))
+        node = _findings(graph)["boundary:iam_policy:p"]
+        assert node["score"] == 6
+        assert f"privilege={flag}" in node["signals"]
+
+
+def test_readme_lists_the_flagged_actions():
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    for action, _, flag in FLAGGED:
+        assert f"`{action}`" in readme, action
+        assert f"| `{flag}` |" in readme
+
+
 def test_iam_policy_document_data_source_is_resolved(tmp_path):
     graph = _terraform(
         tmp_path,

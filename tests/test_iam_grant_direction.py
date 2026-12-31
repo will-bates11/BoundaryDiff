@@ -32,7 +32,11 @@ def _trust(principal, actions="sts:AssumeRole", **extra):
 
 
 def _deny(actions, resources="*", **extra):
-    return {"Effect": "Deny", "Action": actions, "Resource": resources, **extra}
+    statement = {"Effect": "Deny", "Resource": resources, **extra}
+    return statement if actions is None else {**statement, "Action": actions}
+
+
+TLS = {"Bool": {"aws:SecureTransport": "true"}}
 
 
 # What a change does to the grants of a document.
@@ -360,43 +364,203 @@ def test_other_statement_that_is_unchanged_leaves_the_rest_compared(other):
     "before,after",
     [
         ([_deny("a:x")], []),
-        ([], [_deny("a:x")]),
         ([_deny(["a:x", "a:y"])], [_deny(["a:x"])]),
-        ([_deny("a:x", Sid="One")], [_deny("a:x", Sid="Two")]),
-        (
-            [_allow("a:x", Condition={"IpAddress": {"aws:SourceIp": "10.0.0.0/8"}})],
-            [_allow("a:x", Condition={"IpAddress": {"aws:SourceIp": "0.0.0.0/0"}})],
-        ),
-        (
-            [_allow("a:x", Condition={"Bool": {"aws:SecureTransport": "true"}})],
-            [_allow("a:x")],
-        ),
-        (
-            [_allow("a:x")],
-            [_allow("a:x", Condition={"Bool": {"aws:SecureTransport": "true"}})],
-        ),
+        ([_deny("a:x")], [_deny("a:x", Condition=TLS)]),
+        ([_deny(None, NotAction="a:x")], [_deny(None, NotAction=["a:x", "a:y"])]),
         (
             [{"Effect": "Allow", "NotAction": ["iam:*", "s3:*"], "Resource": "*"}],
             [{"Effect": "Allow", "NotAction": ["iam:*"], "Resource": "*"}],
         ),
-        ([_deny("a:x"), _deny("a:x")], [_deny("a:x")]),
+        ([], [_allow("s3:x") | {"Effect": "allow"}]),
     ],
     ids=[
         "deny removed",
-        "deny added",
         "deny narrowed",
-        "deny renamed",
-        "condition changed",
-        "condition removed",
-        "condition added",
+        "deny with a condition",
+        "deny of all but more",
         "not action changed",
-        "deny no longer repeated",
+        "no effect that IAM has",
     ],
 )
 def test_changed_other_statement_leaves_the_direction_unknown(before, after):
     plain = _allow(["a:b", "a:c"])
 
     assert grant_changes([plain, *before], [_allow("a:b"), *after]) is None
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ([], [_deny("a:x")]),
+        ([_deny("a:x")], [_deny(["a:x", "a:y"])]),
+        ([_deny("a:x", Condition=TLS)], [_deny("a:x")]),
+        ([_deny("a:x", Sid="One")], [_deny("a:x", Sid="Two")]),
+        ([_deny("a:x"), _deny("a:x")], [_deny("a:x")]),
+        ([], [_deny(None, NotAction="a:x")]),
+        ([_deny(None, NotAction="a:x")], [_deny(None, NotAction="a:x", Sid="Two")]),
+    ],
+    ids=[
+        "deny added",
+        "deny widened",
+        "deny without its condition",
+        "deny renamed",
+        "deny no longer repeated",
+        "deny of all but one added",
+        "deny of all but one renamed",
+    ],
+)
+def test_change_that_denies_no_less_leaves_the_rest_compared(before, after):
+    plain = _allow(["a:b", "a:c"])
+
+    assert grant_changes([plain, *before], [_allow("a:b"), *after]) == (0, 1)
+
+
+# A condition is part of what a statement grants.
+
+
+def _when(operator, key, values, **more):
+    return _allow("a:x", Condition={operator: {key: values}, **more})
+
+
+@pytest.mark.parametrize(
+    "before,after,changes",
+    [
+        (_allow("a:x"), _allow("a:x", Condition=TLS), (0, 1)),
+        (_allow("a:x", Condition=TLS), _allow("a:x"), (1, 0)),
+        (_allow("a:x"), _allow("a:x", Condition={}), (0, 0)),
+        (_allow("a:*"), _allow("a:x", Condition=TLS), (0, 1)),
+        (_allow("a:x", Condition=TLS), _allow("a:x", Condition=TLS), (0, 0)),
+        (_when("StringEquals", "k", "v"), _when("StringEquals", "k", ["v"]), (0, 0)),
+        (
+            _when("StringEquals", "k", ["v", "w"]),
+            _when("StringEquals", "k", ["w", "v"]),
+            (0, 0),
+        ),
+        (
+            _when("StringEquals", "k", "v"),
+            _when("StringEquals", "k", "v", Bool={"b": True}),
+            (0, 1),
+        ),
+        (_when("Bool", "b", True), _when("Bool", "b", "true"), (0, 0)),
+        (
+            _when("StringEquals", "k", ["v", "w"]),
+            _when("StringEquals", "k", "v"),
+            (0, 1),
+        ),
+        (
+            _when("StringEquals", "k", "v"),
+            _when("StringEquals", "k", ["v", "w"]),
+            (1, 0),
+        ),
+        (_when("StringLike", "k", "a/*"), _when("StringLike", "k", "a/b"), (0, 1)),
+        (_when("StringEquals", "k", "a/*"), _when("StringEquals", "k", "a/b"), (1, 1)),
+        (_when("StringEquals", "k", "v"), _when("StringEquals", "l", "v"), (1, 1)),
+        (_when("StringEquals", "k", "v"), _when("StringLike", "k", "v"), (1, 1)),
+        (
+            _when("ForAnyValue:StringLike", "k", "a/*"),
+            _when("ForAnyValue:StringLike", "k", ["a/b", "a/c"]),
+            (0, 1),
+        ),
+        (
+            _when("StringEqualsIfExists", "k", ["v", "w"]),
+            _when("StringEqualsIfExists", "k", "v"),
+            (0, 1),
+        ),
+        # Every value of such an operator takes something away.
+        (
+            _when("StringNotEquals", "k", ["v", "w"]),
+            _when("StringNotEquals", "k", "v"),
+            (1, 1),
+        ),
+        (
+            _when("IpAddress", "aws:SourceIp", "10.0.0.0/8"),
+            _when("IpAddress", "aws:SourceIp", "0.0.0.0/0"),
+            (1, 1),
+        ),
+    ],
+)
+def test_condition_is_compared_with_the_grant(before, after, changes):
+    assert grant_changes([before], [after]) == changes
+
+
+def test_conditions_of_a_data_source_are_compared_like_those_of_a_document():
+    block = {"test": "Bool", "variable": "aws:SecureTransport", "values": ["true"]}
+
+    assert grant_changes(
+        [_allow("a:x", Condition=TLS)], [_allow("a:x", Condition=[block])]
+    ) == (0, 0)
+    assert grant_changes([_allow("a:x")], [_allow("a:x", Condition=[block])]) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        None,
+        "text",
+        {"Bool": "text"},
+        {"Bool": {"b": []}},
+        {"Bool": {"b": [{}]}},
+        {"Bool": {"b": None}},
+        ["text"],
+        [{"test": "Bool", "variable": "b"}],
+        [{"test": 1, "variable": "b", "values": ["true"]}],
+        [{"test": "Bool", "variable": "b", "values": ["true"], "other": 1}],
+        [{"test": "Bool", "variable": "b", "values": [value]} for value in "xy"],
+    ],
+)
+def test_condition_that_is_not_read_has_to_be_the_same(condition):
+    odd = _allow("a:x", Condition=condition)
+
+    assert grant_changes([odd, _allow(["a:b", "a:c"])], [odd, _allow("a:b")]) == (0, 1)
+    assert grant_changes([_allow("a:x")], [odd]) is None
+    assert grant_changes([odd], [_allow("a:x")]) is None
+
+
+def test_many_grants_that_gain_a_condition_are_compared():
+    actions = [f"a:action{number}" for number in range(MAX_GRANTS)]
+    before = [_allow(actions, "arn:aws:s3:::app")]
+    after = [_allow(actions, "arn:aws:s3:::app", Condition=TLS)]
+
+    assert grant_changes(before, after) == (0, MAX_GRANTS)
+
+
+# A role that Terraform declares is known by its address.
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        "${aws_iam_role.ci.arn}",
+        "${ aws_iam_role.ci[0].arn }",
+        '${aws_iam_role.ci["a"].arn}',
+        '${module.iam["k"].module.x.aws_iam_role.ci.arn}',
+    ],
+)
+def test_principal_that_refers_to_a_role_is_a_known_one(role):
+    named = _trust({"AWS": role})
+    other = _trust({"Service": "ec2.amazonaws.com"})
+
+    assert grant_changes([named, other], [named]) == (0, 1)
+    assert grant_changes([other], [named, other]) == (1, 0)
+    both = _trust({"AWS": [role, "${aws_iam_role.b.arn}"]})
+    assert grant_changes([both], [named]) == (0, 1)
+    # What it is written like is no principal.
+    text = _trust({"AWS": role.strip("${ }")})
+    assert grant_changes([text], [named]) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        _trust({"AWS": "${aws_iam_role.ci[var.x].arn}"}),
+        _trust({"AWS": "${aws_iam_role.ci.arn}-x"}),
+        _trust({"AWS": "${aws_iam_user.ci.arn}"}),
+        _trust({"AWS": "${data.aws_iam_role.ci.arn}"}),
+        _allow("a:b", "${aws_iam_role.ci.arn}"),
+    ],
+)
+def test_other_reference_in_a_statement_is_not_known(statement):
+    assert grant_changes([statement, _allow("a:x")], [statement]) is None
 
 
 def test_other_statement_is_compared_whatever_the_order_of_its_keys():
@@ -713,9 +877,10 @@ def test_policy_with_a_changed_deny_keeps_the_head_score():
 
     assert finding["score"] == 3
     assert finding["reason"] == (
-        "node modified: policy_sha256, policy_statements changed"
+        "node modified: policy_sha256, policy_statements changed, a Deny is gone"
     )
     assert _grant_signals(finding) == []
+    assert "denial_removed" in finding["signals"]
 
 
 def test_policy_with_a_reference_keeps_the_head_score():

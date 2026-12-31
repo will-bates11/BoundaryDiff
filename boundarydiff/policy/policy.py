@@ -343,6 +343,11 @@ def check_policy(
         added_edges.setdefault(
             (edge.from_node, edge.to_node, edge.type.value), set()
         ).add(edge.to_boundary)
+    # A policy that no longer holds for a role has a finding like a new one.
+    for finding in findings:
+        if finding.get("kind") == "edge" and finding.get("change") == "removed":
+            ends = (finding["from_node"], finding["to_node"], finding["edge_type"])
+            added_edges.setdefault(ends, set()).add(None)
     # A network policy that is gone has a finding like a node of the head.
     changed_nodes = {node.id for node in diff.added_nodes} | {
         finding.get("id")

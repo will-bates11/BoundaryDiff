@@ -1193,7 +1193,30 @@ def test_policy_that_the_same_change_puts_in_effect_was_not_before(tmp_path):
     assert found[FOREIGN_EDGE]["score"] == 6
 
 
-def test_statement_with_a_condition_is_compared_as_written(tmp_path):
+def test_condition_that_may_keep_a_policy_in_effect_is_no_narrowing(tmp_path):
+    # The base may let nobody in, and the head lets one role in.
+    role = allow('{ AWS = "arn:aws:iam::123456789012:role/app" }', more=TAG)
+    rest = LEDGER + RESTRICTED
+    found = findings(
+        source(tmp_path / "a", rest + policy(allow(more=TAG))),
+        source(tmp_path / "b", rest + policy(role)),
+    )
+
+    assert found[BUCKET]["score"] == 3
+
+
+def test_statement_for_everyone_with_a_condition_counts_in_the_head(tmp_path):
+    role = allow('{ AWS = "arn:aws:iam::123456789012:role/app" }')
+    rest = LEDGER + RESTRICTED
+    found = findings(
+        source(tmp_path / "a", rest + policy(role)),
+        source(tmp_path / "b", rest + policy(role, allow(more=TAG))),
+    )
+
+    assert found[BUCKET]["score"] == 3
+
+
+def test_statement_with_a_condition_that_goes_is_a_narrowing(tmp_path):
     role = allow('{ AWS = "arn:aws:iam::123456789012:role/app" }')
     rest = LEDGER + RESTRICTED
     found = findings(
@@ -1201,7 +1224,7 @@ def test_statement_with_a_condition_is_compared_as_written(tmp_path):
         source(tmp_path / "b", rest + policy(role)),
     )
 
-    assert found[BUCKET]["score"] == 3
+    assert found[BUCKET]["score"] == 1
 
 
 def test_other_principals_beside_everyone_are_compared(tmp_path):

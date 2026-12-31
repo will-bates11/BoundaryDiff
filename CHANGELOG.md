@@ -124,8 +124,33 @@ and such changes are called out below.
   `diff.json` lists the moves that were followed in `moved`, and `diff.md` under
   "Renamed Resources".
 
+- A role whose trust policy names another role of the same directory, as in
+  `aws_iam_role.ci.arn`, is related to it with `assumes_identity`, and the
+  reference is no longer a `terraform.iam_policy_unresolved` gap. In a plan the
+  ARN of a role that the plan holds is related as well. **Existing diffs
+  change:** the first diff between a base artifact of an older version and a
+  new scan reports every such relationship as new, which scores 6 or more.
+- The privilege flags `iam_secrets`, for reading every secret, and `iam_exec`,
+  for running commands or code on every instance, task, or function.
+- Findings have the change `removed` for a relationship: an IAM policy with a
+  `Deny` that is detached from a role.
+- The comparison of two IAM documents reads conditions and denials. Adding a
+  condition, taking a value from one, and adding a `Deny` score as a narrowing,
+  and they kept the head score before.
+
 ### Fixed
 
+- A change to who can assume an IAM role, or to its permissions boundary, is
+  scored by what the role can do. An administrator role that trusts another
+  account, loses its `sts:ExternalId` condition, or loses its permissions
+  boundary scored 4 and passed the example policy. It scores 7 now.
+- An IAM policy with a `Deny` that is deleted or detached was no finding. It is
+  one now, and a `high` one where the role holds a privilege flag.
+- `iam_escalation` stood for `iam:*` and `iam:PassRole` alone. It covers the
+  other actions that let a principal raise its own privileges, such as
+  `iam:CreatePolicyVersion` and `iam:AttachRolePolicy`. **A policy that allows
+  one of them on every resource scores 3 more than before, and one whose
+  resource is not known is now a coverage gap.**
 - A plan scan leaves out a security group rule whose resource the plan destroys,
   replaces, or edits. The provider still lists it on the group, so removing or
   narrowing a public rule was no finding. An inline policy whose resource the

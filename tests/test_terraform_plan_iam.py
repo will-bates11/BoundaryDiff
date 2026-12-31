@@ -458,6 +458,57 @@ def test_role_is_an_identity_with_its_trust_policy_and_its_name(tmp_path):
     assert gaps(graph) == []
 
 
+CI_ARN = f"arn:aws:iam::{ACCOUNT}:role/deploy/ci"
+
+
+@pytest.mark.parametrize(
+    "arn,trusted,related",
+    [
+        (CI_ARN, CI_ARN, True),
+        # A role of another account can have the same name.
+        (CI_ARN, CI_ARN.replace(ACCOUNT, "999999999999"), False),
+        (CI_ARN, f"arn:aws:iam::{ACCOUNT}:root", False),
+        (None, CI_ARN, False),
+    ],
+)
+def test_trusted_role_is_found_by_its_arn(tmp_path, arn, trusted, related):
+    trust = document("sts:AssumeRole", Principal={"AWS": [None, trusted, trusted]})
+    values = {"arn": arn} if arn else {}
+    graph = scan(
+        tmp_path,
+        role(values={"assume_role_policy": trust}),
+        role("ci", values, unknown={} if arn else {"arn": True}),
+    )
+
+    assert edges(graph) == (
+        [
+            (
+                "identity:iam_role:ci",
+                "identity:iam_role:app",
+                "assumes_identity",
+                "IAM trust policy names the role",
+            )
+        ]
+        if related
+        else []
+    )
+    assert gaps(graph) == []
+
+
+def test_principal_without_a_value_is_no_role(tmp_path):
+    trust = document("sts:AssumeRole", Principal={"AWS": [None]})
+    graph = scan(tmp_path, role("ci"), role(values={"assume_role_policy": trust}))
+
+    assert edges(graph) == []
+
+
+def test_role_that_trusts_itself_is_not_related(tmp_path):
+    trust = document("sts:AssumeRole", Principal={"AWS": ROLE_ARN})
+    graph = scan(tmp_path, role(values={"assume_role_policy": trust, "arn": ROLE_ARN}))
+
+    assert edges(graph) == []
+
+
 def test_role_that_anyone_can_assume_is_flagged(tmp_path):
     trust = document("sts:AssumeRole", Principal={"AWS": "*"})
     graph = scan(tmp_path, role(values={"assume_role_policy": trust}))

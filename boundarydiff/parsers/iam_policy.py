@@ -110,6 +110,62 @@ SENSITIVE_SERVICES = frozenset(
 )
 
 
+# What an action is about, as the service and the start of the last part of
+# its ARN.
+ROLE = ("iam", "role/")
+USER = ("iam", "user/")
+GROUP = ("iam", "group/")
+POLICY = ("iam", "policy/")
+INSTANCE = ("ec2", "instance/")
+FUNCTION = ("lambda", "function:")
+SECRET = ("secretsmanager", "secret:")
+# The actions that lead to more than they say when they are allowed on every
+# resource of the kind, by the flag that they carry. The README lists them.
+# iam_escalation is for those that let a principal give itself, or an
+# identity that it can use, more than it was granted.
+FLAGGED_ACTIONS: dict[str, dict[tuple[str, str], tuple[str, ...]]] = {
+    "iam_escalation": {
+        ROLE: (
+            "iam:attachrolepolicy",
+            "iam:deleterolepermissionsboundary",
+            "iam:deleterolepolicy",
+            "iam:detachrolepolicy",
+            "iam:passrole",
+            "iam:putrolepermissionsboundary",
+            "iam:putrolepolicy",
+            "iam:updateassumerolepolicy",
+        ),
+        POLICY: ("iam:createpolicyversion", "iam:setdefaultpolicyversion"),
+        GROUP: ("iam:addusertogroup", "iam:attachgrouppolicy", "iam:putgrouppolicy"),
+        USER: (
+            "iam:attachuserpolicy",
+            "iam:createaccesskey",
+            "iam:createloginprofile",
+            "iam:deleteuserpermissionsboundary",
+            "iam:deleteuserpolicy",
+            "iam:detachuserpolicy",
+            "iam:putuserpermissionsboundary",
+            "iam:putuserpolicy",
+            "iam:updateloginprofile",
+        ),
+    },
+    "iam_secrets": {
+        SECRET: ("secretsmanager:batchgetsecretvalue", "secretsmanager:getsecretvalue"),
+    },
+    "iam_exec": {
+        INSTANCE: ("ssm:sendcommand", "ssm:startsession"),
+        ("ecs", "task/"): ("ecs:executecommand",),
+        FUNCTION: ("lambda:updatefunctioncode", "lambda:updatefunctionconfiguration"),
+    },
+}
+FLAG_OF = {
+    action: (flag, kind)
+    for flag, kinds in FLAGGED_ACTIONS.items()
+    for kind, actions in kinds.items()
+    for action in actions
+}
+
+
 def managed_policy_privileges(arn: str) -> list[str]:
     """Privilege flags of an AWS managed policy that an ARN names literally."""
     arn = arn.strip()
@@ -269,8 +325,8 @@ RESOURCE_ATTRIBUTE = re.compile(
 CAN_BE_ANY = re.compile(r"\b(?:var|local|module|each)\.|\"[*?]+\"")
 # Expressions within each other. A value with more is not worked out.
 MAX_NESTING = 50
-# The name of a role that no pattern states.
-ANY_ROLE = "role/\x00"
+# A name, an account or a region that no pattern states.
+UNSTATED = "\x00"
 
 
 def _marked(text: str) -> str:
@@ -296,18 +352,37 @@ def _any_text(pattern: str) -> bool:
     return "*" in pattern and set(pattern) <= {"*", "?"}
 
 
-def _every_role(pattern: str) -> bool:
-    """Whether a resource covers every role of the account that it names."""
-    parts = pattern.split(":", 5)
-    partition, account = (
-        (
-            parts[place]
-            if len(parts) > place and not set(parts[place]) & {"*", "?"}
-            else default
+def _every(kind: tuple[str, str]) -> Callable[[str], bool]:
+    """Whether a resource covers every one of a kind in the account that it
+    names, and in the region."""
+    service, start = kind
+
+    def covers(pattern: str) -> bool:
+        parts = pattern.split(":", 5)
+
+        def named(place: int, default: str) -> str:
+            part = parts[place] if len(parts) > place else "*"
+            return default if set(part) & {"*", "?"} else part
+
+        return matches(
+            pattern,
+            f"arn:{named(1, 'aws')}:{service}:{named(3, UNSTATED)}"
+            f":{named(4, UNSTATED)}:{start}{UNSTATED}",
         )
-        for place, default in ((1, "aws"), (4, "\x00"))
-    )
-    return matches(pattern, f"arn:{partition}:iam::{account}:{ANY_ROLE}")
+
+    return covers
+
+
+def _flagged(names: set[str]) -> set[tuple[str, tuple[str, str]]]:
+    """The flags that hang on the resource of some actions, each with the
+    kind of resource that it is about."""
+    found = {FLAG_OF[name] for name in names if name in FLAG_OF}
+    for name in names:
+        if "*" in name or "?" in name:
+            found.update(
+                kind for action, kind in FLAG_OF.items() if matches(name, action)
+            )
+    return found
 
 
 def _everything_of(service: str) -> Callable[[str], bool]:
@@ -352,8 +427,46 @@ def _reaches_every(
     return False
 
 
+def _principals(statement: dict, kind: str = "") -> list:
+    """The principals of a statement, of one type or of any."""
+    named = statement.get("Principal")
+    if not isinstance(named, dict):
+        return _values(named)
+    return [
+        item
+        for group, names in named.items()
+        if kind in ("", group)
+        for item in _values(names)
+    ]
+
+
+ASSUME_ROLE = "sts:assumerole"
+TRUST_REASON = "IAM trust policy names the role"
+
+
+def assuming_principals(document: Any) -> list:
+    """The AWS principals that a trust policy lets assume the role."""
+    statements = document.get("Statement") if isinstance(document, dict) else None
+    found: list = []
+    for statement in _values(statements):
+        if not isinstance(statement, dict) or statement.get("Effect") == "Deny":
+            continue
+        if "NotAction" in statement or any(
+            isinstance(action, str) and matches(action.lower(), ASSUME_ROLE)
+            for action in _values(statement.get("Action"))
+        ):
+            found.extend(_principals(statement, "AWS"))
+    return found
+
+
+def _nothing(value: Any) -> bool:
+    return False
+
+
 def policy_privileges(
-    document: dict, stated: Callable[[Any], list] = _values
+    document: dict,
+    stated: Callable[[Any], list] = _values,
+    is_role: Callable[[Any], bool] = _nothing,
 ) -> tuple[list[str], bool]:
     """Classify the Allow statements of a policy document.
 
@@ -361,7 +474,8 @@ def policy_privileges(
     known. A referenced action or principal could be a wildcard, and so could
     the resource of an action that is flagged on every resource, so the
     caller reports such a document as unevaluated. stated gives what a
-    resource is known to stand for.
+    resource is known to stand for, and is_role says whether a principal is a
+    role of the scan, which is no wildcard.
     """
     flags: set[str] = set()
     # Flags that hang on a resource that is not known.
@@ -375,13 +489,9 @@ def policy_privileges(
         if effect == "Deny":
             continue
         actions = _values(statement.get("Action"))
-        principal = statement.get("Principal")
-        principals = (
-            [item for group in principal.values() for item in _values(group)]
-            if isinstance(principal, dict)
-            else _values(principal)
-        )
-        if not all(map(_literal, [effect, *actions, *principals])):
+        principals = _principals(statement)
+        unnamed = [item for item in principals if not is_role(item)]
+        if not all(map(_literal, [effect, *actions, *unnamed])):
             evaluated = False
         names = {action.lower() for action in actions if isinstance(action, str)}
         # Allow with NotAction grants every action except the listed ones.
@@ -389,14 +499,17 @@ def policy_privileges(
         if everything or "NotAction" in statement:
             flags.add("all_actions")
         at_stake = []
-        if any(matches(name, "iam:passrole") for name in names - everything):
-            at_stake.append(("iam_escalation", _every_role, _every_role))
+        whole = set()
         for name in names:
             service, _, action = name.partition(":")
             if service in SENSITIVE_SERVICES and _any_text(action):
+                whole.add(name)
                 at_stake.append(
                     ("service_wildcard", _any_text, _everything_of(service))
                 )
+        # A flag for everything, or for all of a service, says more.
+        for flag, kind in sorted(_flagged(names - everything - whole)):
+            at_stake.append((flag, _every(kind), _every(kind)))
         for flag, covers, leaves_none in at_stake:
             reaches = _reaches_every(statement, stated, covers, leaves_none)
             if reaches:
@@ -417,6 +530,7 @@ def policy_metadata(
     data_documents: dict[str, dict | None],
     parse_object: Callable[[str], Any],
     stated: Callable[[Any], list] = _values,
+    is_role: Callable[[Any], bool] = _nothing,
 ) -> tuple[dict[str, Any], bool]:
     """Node metadata for a policy argument, and whether it was evaluated."""
     if value is None:
@@ -447,7 +561,7 @@ def policy_metadata(
         except ValueError:
             # The privilege flags below are still read from the document.
             recorded = False
-    privileges, evaluated = policy_privileges(document, stated)
+    privileges, evaluated = policy_privileges(document, stated, is_role)
     if privileges:
         metadata["privileges"] = privileges
     return metadata, evaluated and recorded

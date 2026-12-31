@@ -360,7 +360,8 @@ differs is scored through its head state, exactly like an addition, so editing
 a resource cannot pass a gate that adding it would not. Its finding has
 `"change": "modified"` in place of `"added"`. The one exception is a Role or
 ClusterRole whose change adds no grant, described below. Removals score
-zero, except for NetworkPolicy isolation as described below.
+zero, except for NetworkPolicy isolation and for an IAM policy with a `Deny`,
+both described below.
 
 - An added relationship starts at 2 for `calls`, 3 for `reads` or `writes`, and
   4 for `assumes_identity` or `crosses_boundary`. It gains 4 for a public
@@ -417,6 +418,12 @@ zero, except for NetworkPolicy isolation as described below.
   flag. A new workload that runs as an administrator role is therefore
   `critical`. See
   [Privileges held through another node](#privileges-held-through-another-node).
+- A modified IAM role gains the same 3, with the same signals, when it holds a
+  privilege flag and its trust policy or its permissions boundary may let more
+  through. See [Changes to a role that holds a privilege](#changes-to-a-role-that-holds-a-privilege).
+- An IAM policy with a `Deny` that is deleted, detached, or loses the `Deny`
+  is a finding. See
+  [An IAM Deny that is gone](#an-iam-deny-that-is-gone).
 - Inputs that the head no longer reads while files are new under an excluded
   path score 5, as one finding for the diff that names no node. See
   [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path).
@@ -534,8 +541,9 @@ way. The scan records the statements of the policy document on the node as
 of its trust policy, so the comparison is of who can assume the role.
 
 - A statement with the effect `Allow` and nothing but `Action`, `Resource`,
-  `Principal`, and `Sid` is read as its grants: every combination of
-  principal, action, and resource. A grant is added when the base neither
+  `Principal`, `Condition`, and `Sid` is read as its grants: every combination
+  of principal, action, and resource, each under the conditions of the
+  statement. A grant is added when the base neither
   writes it nor covers it with a pattern. `*` and `?` are matched in the name
   of an action and in each part of an ARN, so `s3:*` covers `s3:GetObject`
   and `arn:aws:s3:::app/*` covers `arn:aws:s3:::app/logs/*`. The action `*`
@@ -547,6 +555,17 @@ of its trust policy, so the comparison is of who can assume the role.
 - A principal is covered by the same principal, and an AWS principal by `"*"`
   and by `{"AWS": "*"}`. An account does not cover a role in it, and `"*"` is
   not taken to cover a service or a federated principal.
+- A grant covers one that asks for the same conditions and for more, so adding
+  a `Condition` narrows and removing one widens. A condition also covers one
+  with the same operator and key and fewer values, for the operators
+  `StringEquals`, `StringEqualsIgnoreCase`, `StringLike`, `ArnEquals`,
+  `ArnLike`, and `IpAddress`, with `ForAnyValue:`, `ForAllValues:`, and
+  `IfExists`. In `StringLike` a value covers those that it matches, so
+  `repo:acme/*` covers `repo:acme/app`. Any other change of a condition counts
+  as a grant that is added and one that is removed.
+- What the base denies has to be denied by the head as well. A `Deny` that is
+  new, that covers more, or that has another `Sid` does not stop the
+  comparison and is no grant.
 - When no grant is added, no privilege flag is gained, and nothing but the
   document differs, the node scores 1 in place of its head score and carries
   `access_not_widened`, as in
@@ -557,15 +576,19 @@ of its trust policy, so the comparison is of who can assume the role.
 For these nodes the head score is kept whenever the direction is not
 established:
 
-- Every other statement has to be the same on both sides: a `Deny`, and a
-  statement with a `Condition`, `NotAction`, `NotResource`, or
-  `NotPrincipal`. Removing a `Deny` or loosening a condition widens access,
-  and neither is measured, so a change to any such statement keeps the head
+- A `Deny` of the base that the head does not show to be denied still. See
+  [An IAM Deny that is gone](#an-iam-deny-that-is-gone).
+- Every other statement has to be the same on both sides: an `Allow` with
+  `NotAction`, `NotResource`, or `NotPrincipal`, and one with a `Condition` of
+  a shape that is not read. A change to any such statement keeps the head
   score whatever the rest of the change does.
 - A value in the statements that Terraform fills in, such as a reference to a
   variable or to another resource, even when the same reference is on both
   sides, because what it refers to can change. A policy variable such as
-  `${aws:username}` counts as one. A source scan records it with the escape of
+  `${aws:username}` counts as one. The one exception is a principal that is
+  the ARN of a role declared beside it, such as `aws_iam_role.ci.arn`, which
+  is compared by its address. A source scan records a policy variable with the
+  escape of
   the file, `$${aws:username}`, and a plan holds it without.
 - A document that cannot be read, for example one that is passed in as a
   variable, which records no statements, and more than 10,000 grants on one
@@ -590,6 +613,47 @@ in every value. Account IDs and ARNs that are written there appear in
 `boundaries.json` and, for a modified node, in `diff.json` and `diff.md`. A
 document that a plan marks sensitive is not read.
 
+#### Changes to a role that holds a privilege
+
+Who can assume a role matters as much as what the role can do. A modified IAM
+role that holds a privilege flag in the head, itself or through its policies,
+therefore scores 7 in place of 4, which is `high`, when
+
+- its trust policy differs and the comparison above does not show that nobody
+  new is let in: another account, a removed `sts:ExternalId`, a principal `*`
+  with a condition, or a trust policy that cannot be compared, or
+- its `permissions_boundary` is removed or is another one.
+
+The finding carries `privileged_identity` and one `identity_privilege=<flag>`
+for each flag. A principal that is removed, a condition or a `Deny` that is
+added, and a boundary where there was none do not gain the 3. A role without a
+flag scores as before. A change to the policy that serves as the boundary is a
+change to that policy and not to the role.
+
+#### An IAM Deny that is gone
+
+A `Deny` holds whatever else a role is allowed, so taking it away can open what
+it kept out. It is a finding with the signal `denial_removed` when an IAM
+policy
+
+- is deleted while a role that had it stays, or without a role in the scan that
+  had it: the change `removed` of the policy, which scores 3,
+- is detached from a role while both stay: the change `removed` of the
+  relationship, which scores 4, or
+- stays and no longer denies what it denied: the modified policy, whose score
+  is that of its head state.
+
+Each gains 3 with `privileged_identity` when a role that lost the `Deny` holds a
+privilege flag in the head, which makes it `high`. A policy that is deleted or
+detached and whose statements were not read counts as one with a `Deny`. A
+policy that is only named, such as one that AWS manages, does not.
+
+Nothing is reported when the role goes as well, when the policy holds `Allow`
+statements alone, and when the other policies of the role in the head deny the
+same or more. A `Deny` with a reference to another resource counts only for what
+is written the same. An exception accepts such a finding by the
+node or by the relationship.
+
 Privilege flags describe what a role or policy grants:
 
 | Flag | Meaning |
@@ -600,7 +664,9 @@ Privilege flags describe what a role or policy grants:
 | `rbac_exec` | Access to `pods/exec` or `pods/attach`, also as `*/exec` or `*/attach`. |
 | `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
-| `iam_escalation` | IAM `iam:*`, `iam:PassRole`, or a pattern that covers it such as `iam:Pass*`, allowed on every role: resource `*`, `arn:aws:iam::*:*`, or every role of an account. |
+| `iam_escalation` | An IAM action that lets a principal raise its own privileges, allowed on every role, user, group, or policy that it is about. |
+| `iam_secrets` | Reading the value of every secret of AWS Secrets Manager. |
+| `iam_exec` | Running commands or code on every instance, task, or function. |
 | `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`, or an AWS managed policy that allows it. |
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
 | `wildcard_subject` | An IAM trust policy that lets every subject of an OIDC provider assume the role, such as every service account of a cluster: `sts:AssumeRoleWithWebIdentity` with no condition but one on the audience, or with a pattern for the subject that names neither a namespace nor an organization, such as `system:serviceaccount:*:*` or `repo:*/*`. Also one for Amazon Cognito, Google, Facebook or Login with Amazon without a condition on the audience, because these sign for the applications of everyone. |
@@ -612,11 +678,38 @@ and `sts`. A wildcard for another service, such as `logs:*`, a pattern for
 part of a service, such as `s3:Get*`, and a wildcard on named resources are
 not flagged.
 
-For `iam_escalation` and `service_wildcard` a statement with `NotResource`
+Three flags stand for a list of actions. An action counts when a statement
+allows it, or allows a pattern that covers it such as `iam:Put*`, on every
+resource of its kind: on `*`, or on an ARN such as `arn:aws:iam::*:role/*` or
+`arn:aws:lambda:eu-west-1:111122223333:function:*` that covers all of one
+account or region.
+
+| Flag | On every | Actions |
+| --- | --- | --- |
+| `iam_escalation` | role | `iam:AttachRolePolicy`, `iam:DeleteRolePermissionsBoundary`, `iam:DeleteRolePolicy`, `iam:DetachRolePolicy`, `iam:PassRole`, `iam:PutRolePermissionsBoundary`, `iam:PutRolePolicy`, `iam:UpdateAssumeRolePolicy` |
+| | policy | `iam:CreatePolicyVersion`, `iam:SetDefaultPolicyVersion` |
+| | group | `iam:AddUserToGroup`, `iam:AttachGroupPolicy`, `iam:PutGroupPolicy` |
+| | user | `iam:AttachUserPolicy`, `iam:CreateAccessKey`, `iam:CreateLoginProfile`, `iam:DeleteUserPermissionsBoundary`, `iam:DeleteUserPolicy`, `iam:DetachUserPolicy`, `iam:PutUserPermissionsBoundary`, `iam:PutUserPolicy`, `iam:UpdateLoginProfile` |
+| `iam_secrets` | secret | `secretsmanager:BatchGetSecretValue`, `secretsmanager:GetSecretValue` |
+| `iam_exec` | EC2 instance | `ssm:SendCommand`, `ssm:StartSession` |
+| | ECS task | `ecs:ExecuteCommand` |
+| | Lambda function | `lambda:UpdateFunctionCode`, `lambda:UpdateFunctionConfiguration` |
+
+- The same action on one named resource, or on names that start alike such as
+  `role/app-*`, carries no flag, even where that resource is an administrator
+  role or the role of the policy itself. The policy scores as any other.
+- Every flag adds the same 3, once.
+- A wildcard for a whole service, such as `lambda:*`, carries `service_wildcard`
+  and not the flag of the single action.
+- Other ways to read a secret or to run code are not flagged, such as
+  `ssm:GetParameter`, `kms:Decrypt`, or creating a function or an instance with
+  a role, for which `iam:PassRole` is needed as well.
+
+For the flags of this list and `service_wildcard` a statement with `NotResource`
 counts as one on every resource, unless it leaves every resource out. In
 Terraform source a resource is followed through locals and through the default
 of a variable. When it can still turn out to be a wildcard, such as a variable
-without that default, a module output, or a function call, and one of these two
+without that default, a module output, or a function call, and one of these
 flags hangs on it, the document is a `terraform.iam_policy_unresolved` gap. A
 reference within an ARN, as in `arn:aws:iam::${var.account}:role/${var.name}`,
 is taken to stand for a name.
@@ -3964,7 +4057,21 @@ nothing:
 - `permissions_boundary` is recorded on the role as written. A boundary
   limits what the policies of a role can allow and grants nothing, so it adds
   no relationship, and the policies of the role are scored as if it were not
-  there.
+  there. Removing it is scored, see
+  [Changes to a role that holds a privilege](#changes-to-a-role-that-holds-a-privilege).
+
+A trust policy that lets another role of the scan assume the role gives an
+`assumes_identity` relationship from that role to this one, so that what the
+one can do counts for the other:
+
+- In source the principal is a reference such as `aws_iam_role.ci.arn`, itself
+  or through a local, to a role of the same directory. In a plan it is that
+  reference or the ARN of a role that the plan holds.
+- The statement has to allow `sts:AssumeRole`. Its conditions and a `Deny` are
+  not evaluated and take no relationship away.
+- An account, a role that is written as an ARN in source, and any other
+  principal is no node. A reference that does not resolve stays a
+  `terraform.iam_policy_unresolved` gap.
 
 Security-group references that do not resolve are reported with the
 `terraform.security_group_*_unresolved` codes, and those of a datastore with
@@ -4087,10 +4194,11 @@ Detection:
 - Only a Role, a ClusterRole, and an IAM role or policy are scored by whether
   a change widens or narrows what they grant. Narrowing any other modified
   node, such as closing a security group, is scored like widening it.
-- An IAM change is scored as a narrowing only when every statement it touches
-  is a plain `Allow` with literal values. A change to a `Deny`, a condition,
-  or a statement with a reference keeps the head score, even when it narrows
-  access.
+- An IAM change is scored as a narrowing only when the statements that it
+  touches have literal values and the comparison under
+  [Risk scoring](#risk-scoring) proves it. A statement with a reference, with
+  `NotAction` or `NotResource`, and most rewritten conditions keep the head
+  score, even when the change narrows access.
 - An aggregated ClusterRole takes no flag from a ClusterRole that exists only
   in the cluster.
 - A policy that is attached by ARN without being declared in the scan is

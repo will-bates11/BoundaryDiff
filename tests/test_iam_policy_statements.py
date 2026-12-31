@@ -331,7 +331,8 @@ POLICY_CASES = {
         READ_ONLY,
         1,
         "[MEDIUM score=3] boundary:iam_policy:app (boundary): "
-        "node modified: policy_sha256, policy_statements changed\n",
+        "node modified: policy_sha256, policy_statements changed, "
+        "a Deny is gone\n",
     ),
     "narrowed with a deny kept passes": (
         _policy(_encoded(_allow(["s3:GetObject", "s3:PutObject"]), DENY)),
@@ -353,7 +354,8 @@ POLICY_CASES = {
         ),
         1,
         "[MEDIUM score=3] boundary:iam_policy:app (boundary): "
-        "node modified: policy_sha256, policy_statements changed\n",
+        "node modified: policy_sha256, policy_statements changed, "
+        "1 grant added, 2 grants removed\n",
     ),
     "narrowed with a reference in the base is blocked": (
         _policy(_encoded(_allow(["s3:GetObject", "s3:PutObject"], "var.bucket"))),

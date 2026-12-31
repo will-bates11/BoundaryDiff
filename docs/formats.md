@@ -183,7 +183,7 @@ so moving a manifest to another file is no change.
 | `calls` | Traffic that can reach the target: a Service exposure, an Ingress or Gateway API route, an environment variable that names a Service. |
 | `reads` | A policy allows actions that read a datastore: an IAM policy, the policy of a bucket or a table, or a data access policy of OpenSearch Serverless. |
 | `writes` | Such a policy allows actions that change the datastore: any action that does not only read. |
-| `assumes_identity` | The source runs as the target identity: a workload and its ServiceAccount, a function and its IAM role. |
+| `assumes_identity` | The source runs as the target identity, or may: a workload and its ServiceAccount, a function and its IAM role, an IAM role and another one whose trust policy names it. |
 | `crosses_boundary` | A grant or a network permission: a RoleBinding, an IAM policy attachment, a rule of a NetworkPolicy or of a cluster-wide policy, a security group rule, a security group that a datastore is in, a load balancer scheme, the public access of a datastore. |
 
 ### Evidence
@@ -663,8 +663,9 @@ compares it with the score that was written.
 | `admits` | relationship | 0 | Carries `admits` of the relationship, when it has the field, as `admits=<state>`. |
 | `public_source` | relationship | 4 | The exposure state is `public`, or without exposure the source is `endpoint:public` or a CIDR block of the whole internet. Not given where `admits` is `addresses` or `principals`. |
 | `identity_assumption` | relationship | 2 | The type is `assumes_identity`. |
-| `privileged_identity` | relationship | 3 | The identity that is assumed holds a privilege flag. |
-| `identity_privilege` | relationship | 0 | Carries one privilege flag of that identity. |
+| `privileged_identity` | both | 3 | The identity that is assumed holds a privilege flag. For a modified IAM role, the role itself holds one while its trust policy or permissions boundary may let more through. For an IAM policy with a `Deny` that is gone, a role that had the policy holds one. |
+| `identity_privilege` | both | 0 | Carries one privilege flag of that identity. |
+| `denial_removed` | both | 0 | An IAM policy that is deleted, detached from a role that stays, or changed, no longer denies a role what it denied, and no other policy of the role does. Also given for a policy that is deleted or detached and could not be read. |
 | `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. |
 | `privilege` | both | 3 | Carries one privilege flag of the role, policy, or identity. The points are added once, however many flags there are. |
 | `aggregated_privilege` | both | 0 | A privilege flag of a ClusterRole comes from a role aggregated into it. |

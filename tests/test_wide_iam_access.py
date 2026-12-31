@@ -154,9 +154,11 @@ def test_every_action_has_one_flag():
         f"arn:aws-us-gov:iam::{ACCOUNT}:role/*",
         "arn:${data.aws_partition.p.partition}:iam::${var.account}:role/*",
         ["arn:aws:iam::123456789012:role/app", "arn:aws:iam::*:role/*"],
+        "arn:aws:iam::*:user/*",
+        f"arn:aws:iam::{ACCOUNT}:policy/*",
     ],
 )
-def test_resource_that_covers_every_role_counts_as_every_resource(resource):
+def test_resource_that_covers_every_one_of_a_kind_counts_as_every_resource(resource):
     assert flags(Action="iam:*", Resource=resource) == (["iam_escalation"], True)
 
 
@@ -165,7 +167,8 @@ def test_resource_that_covers_every_role_counts_as_every_resource(resource):
     [
         f"arn:aws:iam::{ACCOUNT}:role/app",
         f"arn:aws:iam::{ACCOUNT}:role/app-*",
-        "arn:aws:iam::*:user/*",
+        f"arn:aws:iam::{ACCOUNT}:user/${{aws:username}}",
+        "arn:aws:iam::*:server-certificate/*",
         "arn:aws:iam::${var.account}:role/${var.name}",
         "${aws_iam_role.app.arn}",
         "${data.aws_iam_role.app.arn}",
