@@ -1728,11 +1728,21 @@ def test_annotated_service_account_meets_the_role_of_the_plan(tmp_path):
         ),
         encoding="utf-8",
     )
+    trust = {
+        "Effect": "Allow",
+        "Principal": {"Federated": "arn:aws:iam::111122223333:oidc-provider/example"},
+        "Action": "sts:AssumeRoleWithWebIdentity",
+        "Condition": {
+            "StringEquals": {"example:sub": "system:serviceaccount:shop:uploader"}
+        },
+    }
+    values = {
+        "name": "uploader",
+        "assume_role_policy": json.dumps({"Statement": [trust]}),
+    }
     path = tmp_path / "plan.json"
     path.write_text(
-        json.dumps(
-            plan_document([role("this", {"name": "uploader"}), attachment("uploader")])
-        ),
+        json.dumps(plan_document([role("this", values), attachment("uploader")])),
         encoding="utf-8",
     )
     run(

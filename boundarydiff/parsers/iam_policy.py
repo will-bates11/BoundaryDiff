@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from boundarydiff.parsers.plain import plain
+from boundarydiff.parsers.web_identity import lets_every_subject_in
 
 HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
 DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
@@ -215,6 +216,8 @@ def policy_privileges(document: dict) -> tuple[list[str], bool]:
         # organization, and is not evaluated here.
         if "*" in principals and not statement.get("Condition"):
             flags.add("wildcard_principal")
+        if lets_every_subject_in(statement):
+            flags.add("wildcard_subject")
     return sorted(flags), evaluated
 
 

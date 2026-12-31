@@ -54,6 +54,7 @@ def _merged(graphs: list[BoundaryGraph]) -> BoundaryGraph:
             [*(gap for report in reports for gap in report.gaps), *gaps],
             (origin for report in reports for origin in report.origins),
         ),
+        unmounted=[edge for graph in graphs for edge in graph.unmounted],
     )
 
 

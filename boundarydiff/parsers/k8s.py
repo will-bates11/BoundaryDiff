@@ -524,6 +524,7 @@ def _parse_k8s_manifests(
     # Service accounts that some declaration lets mount their token. One that
     # only says automountServiceAccountToken: false is recorded as False.
     account_mounts: dict[tuple[str, str], bool] = {}
+    unmounted: list[Edge] = []
     # Service account -> the annotation and node of each cloud identity that
     # its annotations name.
     account_identities: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
@@ -1175,35 +1176,30 @@ def _parse_k8s_manifests(
             )
         else:
             mounted = deployment["automount"] is not False
+        service_account_node = (
+            f"identity:sa:{deployment['namespace']}:{service_account_name}"
+        )
+        use = Edge(
+            from_node=deployment["id"],
+            to_node=service_account_node,
+            type=EdgeType.ASSUMES_IDENTITY,
+            evidence=[
+                Evidence(file=deployment["file"], resource_name=deployment["name"])
+            ],
+            # The kind is part of the reason, so a workload that becomes
+            # another kind shows as a changed relationship.
+            reason=(f"{deployment['kind']} uses ServiceAccount {service_account_name}"),
+        )
         if mounted or deployment["projects_token"]:
-            service_account_node = (
-                f"identity:sa:{deployment['namespace']}:{service_account_name}"
-            )
             _add_node(
                 nodes_by_id,
                 service_account_node,
                 NodeType.IDENTITY,
                 service_account_name,
             )
-            edges.append(
-                Edge(
-                    from_node=deployment["id"],
-                    to_node=service_account_node,
-                    type=EdgeType.ASSUMES_IDENTITY,
-                    evidence=[
-                        Evidence(
-                            file=deployment["file"], resource_name=deployment["name"]
-                        )
-                    ],
-                    # The kind is part of the reason, so a workload that
-                    # becomes another kind shows as a changed relationship.
-                    reason=(
-                        f"{deployment['kind']} uses ServiceAccount "
-                        f"{service_account_name}"
-                    ),
-                )
-            )
+            edges.append(use)
         else:
+            unmounted.append(use)
             # The cloud gives its token to the pods of an annotated service
             # account by other means than the mounted token, so these pods
             # act as the cloud identity and not as the service account.
@@ -1467,7 +1463,16 @@ def _parse_k8s_manifests(
             )
             for edge in deduped_edges
         ]
+        unmounted = [
+            replace(
+                edge,
+                from_node=scoped_id(edge.from_node, environment),
+                to_node=scoped_id(edge.to_node, environment),
+            )
+            for edge in unmounted
+        ]
     return BoundaryGraph(
+        unmounted=unmounted,
         nodes=nodes,
         edges=deduped_edges,
         coverage=ScanCoverage.collect(

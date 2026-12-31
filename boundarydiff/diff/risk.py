@@ -85,10 +85,11 @@ IAM_PRIVILEGES = {
     "iam_escalation",
     "service_wildcard",
     "wildcard_principal",
+    "wildcard_subject",
 }
-# Says who may use a role, not what the role may do, so it is not passed on
-# to whatever assumes the role.
-NOT_GRANTED = frozenset({"wildcard_principal"})
+# These say who may use a role, not what the role may do, so they are not
+# passed on to whatever assumes the role.
+NOT_GRANTED = frozenset({"wildcard_principal", "wildcard_subject"})
 BUILTIN_ADMIN_CLUSTER_ROLES = {"cluster-admin", "admin", "edit"}
 BROAD_SUBJECTS = {
     "identity:group:system:authenticated",

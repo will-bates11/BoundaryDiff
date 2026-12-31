@@ -5,27 +5,46 @@ when the service account carries an annotation that names one. The identity
 is a node of its own, known by the name in the annotation. An IAM role is the
 Terraform role of that name where the scan declares exactly one.
 
-Only the annotation is read. Whether the cloud side trusts the service
-account (the trust policy of a role, an IAM binding, a federated credential)
-is not checked, so a relationship can be reported that does not work.
+The annotation asks for the identity, and the cloud side decides. The trust
+policy of a role that the scan declares is compared with the service account.
+The IAM binding of a Google service account and the federated credential of an
+Azure identity are not in anything that a scan reads, so such a relationship
+can be reported and not work.
+
+An aws_eks_pod_identity_association gives a service account a role without an
+annotation. Terraform declares it, so its relationship is in the Terraform
+scan, from a service account known by its namespace and name.
 """
 
 import re
 from dataclasses import dataclass, replace
 from typing import Any
 
-from boundarydiff.model.boundary import BoundaryGraph
-from boundarydiff.model.coverage import CoverageGap
+from boundarydiff.model.boundary import BoundaryGraph, Edge
+from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import (
     AZURE_IDENTITY_PREFIX,
     GOOGLE_ACCOUNT_PREFIX,
     IAM_ROLE_PREFIX,
+    split_environment,
 )
+from boundarydiff.parsers.web_identity import trusts
 
 SERVICE_ACCOUNT_PREFIX = "identity:sa:"
 UNRESOLVED = "k8s.service_account_identity_unresolved"
 AMBIGUOUS = "k8s.service_account_role_ambiguous"
+UNREADABLE = "k8s.service_account_trust_unresolved"
+ASSOCIATION_UNRESOLVED = "terraform.service_account_unresolved"
+ASSOCIATION_AMBIGUOUS = "terraform.service_account_ambiguous"
 ROLE_ANNOTATION = "eks.amazonaws.com/role-arn"
+ASSOCIATION = "aws_eks_pod_identity_association"
+ASSOCIATION_REASON = "EKS Pod Identity association"
+# What a cluster accepts as the name of a namespace and of a service account.
+LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+NAMESPACE = re.compile(LABEL)
+ACCOUNT_NAME = re.compile(rf"{LABEL}(?:\.{LABEL})*")
+# What the scan writes for a namespace that a manifest leaves out.
+DEFAULT_NAMESPACE = "default"
 
 
 @dataclass(frozen=True)
@@ -87,6 +106,33 @@ def named_identities(annotations: Any) -> tuple[list[tuple[str, str, str]], list
     return named, unresolved
 
 
+def associated_account(namespace: Any, name: Any) -> str:
+    """Node ID of the service account of an association, or "" for no name."""
+    if (
+        isinstance(namespace, str)
+        and isinstance(name, str)
+        and NAMESPACE.fullmatch(namespace)
+        and ACCOUNT_NAME.fullmatch(name)
+    ):
+        return f"{SERVICE_ACCOUNT_PREFIX}{namespace}:{name}"
+    return ""
+
+
+def _account(node_id: str) -> tuple[str, str]:
+    """The namespace and the name of a service account, by its node ID."""
+    scoped = split_environment(node_id[len(SERVICE_ACCOUNT_PREFIX) :])[1]
+    namespace, _, name = scoped.partition(":")
+    return namespace, name
+
+
+def _users(kubernetes: BoundaryGraph) -> dict[str, set[str]]:
+    """The service accounts of each workload that mounts no token of its own."""
+    users: dict[str, set[str]] = {}
+    for edge in kubernetes.unmounted:
+        users.setdefault(edge.from_node, set()).add(edge.to_node)
+    return users
+
+
 def match_declared_roles(
     kubernetes: BoundaryGraph, terraform: BoundaryGraph
 ) -> BoundaryGraph:
@@ -97,6 +143,10 @@ def match_declared_roles(
     its literal name is that role. A name that several carry could be any of
     them, which the ARN does not settle, so the role stays known by name and
     each service account that names it is a coverage gap.
+
+    A declared role whose trust policy does not let the service account in is
+    not related to it. The node of the service account records the role instead.
+    A trust policy that cannot be read keeps the relationship, with a gap.
     """
     declared: dict[str, list[str]] = {}
     for node in terraform.nodes:
@@ -133,15 +183,159 @@ def match_declared_roles(
         and edge.from_node.startswith(SERVICE_ACCOUNT_PREFIX)
         for item in edge.evidence
     ]
-    coverage = kubernetes.coverage
-    if coverage is not None:
-        coverage = replace(coverage, gaps=tuple(sorted({*coverage.gaps, *gaps})))
+    statements = {
+        node.id: (node.metadata or {}).get("policy_statements")
+        for node in terraform.nodes
+    }
+    # (service account, role) that the trust policy does not let in.
+    refused: set[tuple[str, str]] = set()
+    for edge in kubernetes.edges:
+        role_id = replaced.get(edge.to_node)
+        if (
+            role_id is None
+            or role_id in known_by_name
+            or not edge.from_node.startswith(SERVICE_ACCOUNT_PREFIX)
+        ):
+            continue
+        namespace, name = _account(edge.from_node)
+        # A manifest without a namespace gets one when it is applied, so
+        # nothing is said about an account that seems to be in this one.
+        known = None if namespace == DEFAULT_NAMESPACE else namespace
+        trusted = trusts(statements[role_id], known, name)
+        if trusted is False:
+            refused.add((edge.from_node, role_id))
+        elif trusted is None:
+            role_name = edge.to_node[len(IAM_ROLE_PREFIX) :]
+            gaps.extend(
+                CoverageGap(
+                    UNREADABLE,
+                    item.file,
+                    item.resource_name or "",
+                    f"Whether the trust policy of the role {role_name} allows "
+                    f"the service account {namespace}/{name} cannot be read",
+                )
+                for item in edge.evidence
+            )
+    users = _users(kubernetes)
+
+    def works(edge: Edge) -> bool:
+        accounts = users.get(edge.from_node, {edge.from_node})
+        return not all((account, edge.to_node) in refused for account in accounts)
+
+    untrusted: dict[str, list[str]] = {}
+    for account, role_id in sorted(refused):
+        untrusted.setdefault(account, []).append(role_id)
+    related = [
+        replace(edge, to_node=replaced.get(edge.to_node, edge.to_node))
+        for edge in kubernetes.edges
+    ]
     return replace(
         kubernetes,
-        nodes=[node for node in kubernetes.nodes if node.id not in replaced],
-        edges=[
-            replace(edge, to_node=replaced.get(edge.to_node, edge.to_node))
-            for edge in kubernetes.edges
+        nodes=[
+            (
+                replace(
+                    node,
+                    metadata={
+                        **(node.metadata or {}),
+                        "not_trusted_by": untrusted[node.id],
+                    },
+                )
+                if node.id in untrusted
+                else node
+            )
+            for node in kubernetes.nodes
+            if node.id not in replaced
         ],
-        coverage=coverage,
+        edges=[edge for edge in related if works(edge)],
+        coverage=_with_gaps(kubernetes, gaps),
     )
+
+
+def _with_gaps(graph: BoundaryGraph, gaps: list[CoverageGap]) -> ScanCoverage | None:
+    if graph.coverage is None:
+        return None
+    return replace(graph.coverage, gaps=tuple(sorted({*graph.coverage.gaps, *gaps})))
+
+
+def match_associations(
+    kubernetes: BoundaryGraph, terraform: BoundaryGraph
+) -> tuple[BoundaryGraph, BoundaryGraph]:
+    """Join the associations of a Terraform scan to the scanned accounts.
+
+    An association names a cluster, and the scan does not know which of its
+    environments that cluster is. The one environment that has the service
+    account is meant. With several the account stays known by its name, and
+    the association is a coverage gap.
+
+    EKS mounts a token of its own for an association, so it also reaches the
+    pods that do not mount the token of their service account.
+    """
+    holders: dict[tuple[str, str], set[str]] = {}
+    for node_id in (
+        *(node.id for node in kubernetes.nodes),
+        *(edge.to_node for edge in kubernetes.unmounted),
+    ):
+        if node_id.startswith(SERVICE_ACCOUNT_PREFIX):
+            holders.setdefault(_account(node_id), set()).add(node_id)
+    pods: dict[str, list[Edge]] = {}
+    for use in kubernetes.unmounted:
+        pods.setdefault(use.to_node, []).append(use)
+    gaps: list[CoverageGap] = []
+    edges: list[Edge] = []
+    added: list[Edge] = []
+    for edge in terraform.edges:
+        if not edge.from_node.startswith(SERVICE_ACCOUNT_PREFIX):
+            edges.append(edge)
+            continue
+        namespace, name = _account(edge.from_node)
+        found = holders.get((namespace, name), set())
+        if len(found) == 1:
+            edge = replace(edge, from_node=next(iter(found)))
+        elif found:
+            gaps.extend(
+                CoverageGap(
+                    ASSOCIATION_AMBIGUOUS,
+                    item.file,
+                    item.resource_name or "",
+                    f"{len(found)} environments of the scan have the service "
+                    f"account {namespace}/{name}, and the cluster of the "
+                    "association does not say which one is meant",
+                )
+                for item in edge.evidence
+            )
+        edges.append(edge)
+        added.extend(
+            replace(
+                use,
+                to_node=edge.to_node,
+                reason=f"{use.reason}, which has an {ASSOCIATION_REASON}",
+            )
+            for use in pods.get(edge.from_node, ())
+        )
+    ends = {edge.from_node for edge in edges}
+    scanned = {node.id for node in kubernetes.nodes}
+    nodes = []
+    for node in terraform.nodes:
+        if node.id.startswith(SERVICE_ACCOUNT_PREFIX):
+            found = holders.get(_account(node.id), set())
+            if len(found) == 1:
+                node = replace(node, id=next(iter(found)))
+            if node.id in scanned or node.id not in ends:
+                continue
+        nodes.append(node)
+    return (
+        replace(kubernetes, edges=[*kubernetes.edges, *added]),
+        replace(
+            terraform, nodes=nodes, edges=edges, coverage=_with_gaps(terraform, gaps)
+        ),
+    )
+
+
+def relate_cloud_identities(
+    kubernetes: BoundaryGraph, terraform: BoundaryGraph
+) -> list[BoundaryGraph]:
+    """Both scans, with the service accounts and the roles of each joined."""
+    # The trust policy that lets an annotated account in is another statement
+    # than the one for an association, so the annotations are settled first.
+    matched = match_declared_roles(kubernetes, terraform)
+    return list(match_associations(matched, terraform))

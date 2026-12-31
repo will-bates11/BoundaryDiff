@@ -99,3 +99,7 @@ class BoundaryGraph:
     # What wrote the graph. None for a graph that was read from an artifact
     # without a record, and for one that no scan command built.
     generator: Generator | None = None
+    # The relationships that pods would have to their service account if they
+    # mounted its token. They are not part of the graph: they tell which pods
+    # have an identity that the cloud gives the account by other means.
+    unmounted: List[Edge] = field(default_factory=list, compare=False)

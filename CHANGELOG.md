@@ -7,6 +7,24 @@ and such changes are called out below.
 
 ## Unreleased
 
+### Added
+
+- `aws_eks_pod_identity_association` relates the service account that it names
+  to its role, in a source scan and with `--terraform-plan`. It was a coverage
+  gap. See [Kubernetes workloads](README.md#kubernetes-workloads).
+- The privilege flag `wildcard_subject`, for a role whose trust policy lets
+  every service account of a cluster assume it. A role that gains it scores
+  higher.
+
+### Changed
+
+- The trust policy of a declared role is compared with the service accounts
+  that are annotated with the role. A service account that the policy does not
+  let in has no `assumes_identity` relationship to the role any more. Its node
+  records the role in the new key `not_trusted_by`. A trust policy that cannot
+  be read keeps the relationship and records the new coverage gap
+  `k8s.service_account_trust_unresolved`, which `--require-complete` blocks.
+
 ## 0.47.0 - 2026-12-30
 
 ### Added

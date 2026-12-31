@@ -14,6 +14,12 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.cloud_identity import (
+    ASSOCIATION,
+    ASSOCIATION_REASON,
+    ASSOCIATION_UNRESOLVED,
+    associated_account,
+)
 from boundarydiff.parsers.domain_access import (
     HASH,
     NAME_ARGUMENT,
@@ -280,6 +286,7 @@ def _valid_rule_field(field: str, value: object) -> bool:
 IAM_TYPES = frozenset(
     {
         "aws_ecs_task_definition",
+        "aws_eks_pod_identity_association",
         "aws_iam_instance_profile",
         "aws_iam_policy",
         "aws_iam_role",
@@ -493,6 +500,20 @@ class _PlannedIam:
                 "ECS task assumes IAM execution role",
                 field("execution_role_arn"),
             )
+        elif resource_type == ASSOCIATION:
+            namespace, name = field("namespace"), field("service_account")
+            node_id = associated_account(namespace, name)
+            if not node_id:
+                if WITHHELD not in (namespace, name):
+                    self.record_gap(
+                        address,
+                        ASSOCIATION_UNRESOLVED,
+                        "The association does not name a service account",
+                    )
+                return
+            self.name(Node(node_id, NodeType.IDENTITY, name, {}))
+            workload(node_id, ASSOCIATION_REASON, field("role_arn"))
+            workload(node_id, ASSOCIATION_REASON, field("target_role_arn"))
         elif resource_type == "aws_iam_role_policy_attachment":
             self.attachments.append(
                 (address, evidence, field("role"), field("policy_arn"))

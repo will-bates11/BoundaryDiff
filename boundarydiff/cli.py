@@ -18,7 +18,7 @@ from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import OPTION as ENVIRONMENT_OPTION
 from boundarydiff.model.environment import named_environments
 from boundarydiff.model.generator import generator_to_dict, mismatches, this_build
-from boundarydiff.parsers.cloud_identity import match_declared_roles
+from boundarydiff.parsers.cloud_identity import relate_cloud_identities
 from boundarydiff.parsers.environments import parse_k8s_environments
 from boundarydiff.parsers.gateway_api import named_gateway_classes
 from boundarydiff.parsers.rbac_aggregation import named_label_keys
@@ -214,7 +214,7 @@ def _build_graph(
         exclusions=exclusions,
     )
     tf_graph = parse_terraform_files(scan_path, exclusions)
-    graph = merge_graphs([match_declared_roles(k8s_graph, tf_graph), tf_graph])
+    graph = merge_graphs(relate_cloud_identities(k8s_graph, tf_graph))
     if exclusions:
         excluded = [*excluded, *excluded_paths(scan_path, exclusions, SCANNED_ENDINGS)]
         excluded_files = [
@@ -713,9 +713,11 @@ def scan(
                     complete_gateway_classes=complete_classes,
                 )
                 # A role that a service account names is a role of the plan.
-                graphs.append(
-                    match_declared_roles(rendered, graphs[0]) if graphs else rendered
-                )
+                if graphs:
+                    joined, planned = relate_cloud_identities(rendered, graphs[0])
+                    graphs = [planned, joined]
+                else:
+                    graphs = [rendered]
             if not graphs:
                 raise ValueError("Supply --path or at least one resolved input")
             graph = merge_graphs(graphs)

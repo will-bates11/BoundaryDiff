@@ -73,11 +73,32 @@ def deployment(name="web", namespace="shop", uses="uploader", **pod):
     }
 
 
+# A trust policy that lets the service account in.
+TRUST = json.dumps(
+    {
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {
+                    "Federated": "arn:aws:iam::111122223333:oidc-provider/example"
+                },
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Condition": {
+                    "StringEquals": {
+                        "example:sub": "system:serviceaccount:shop:uploader"
+                    }
+                },
+            }
+        ]
+    }
+)
+
+
 def role(label="uploader", name='"uploader"', attached=ADMIN):
     text = f'resource "aws_iam_role" "{label}" {{\n'
     if name is not None:
         text += f"  name = {name}\n"
-    text += '  assume_role_policy = "{}"\n}\n'
+    text += f"  assume_role_policy = <<-EOT\n{TRUST}\nEOT\n}}\n"
     if attached:
         text += (
             f'resource "aws_iam_role_policy_attachment" "{label}" {{\n'

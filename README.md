@@ -30,7 +30,8 @@ rules may change before 1.0.
     name a Service, including `<service>.<namespace>` cluster DNS names
   - Workload identity assumptions (workload to ServiceAccount) and RBAC grant edges
   - The cloud identity that an annotation gives a ServiceAccount on EKS, GKE,
-    and AKS, related to the Terraform IAM role of that name
+    and AKS, related to the Terraform IAM role of that name when the trust
+    policy of the role lets the ServiceAccount in
   - Service exposure through `type: LoadBalancer`, `type: NodePort`, and `externalIPs`
   - Workloads that run a known datastore image, and the Services that select
     them, typed as datastores
@@ -45,6 +46,7 @@ rules may change before 1.0.
     arguments of `aws_iam_role`
   - `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`
   - Workload identity assumptions for EC2/Lambda/ECS task definitions
+  - `aws_eks_pod_identity_association`, which gives a ServiceAccount a role
   - `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
     `aws_redshift_cluster`, `aws_elasticache_cluster`,
     `aws_elasticache_replication_group`, `aws_docdb_cluster`,
@@ -487,6 +489,7 @@ Privilege flags describe what a role or policy grants:
 | `iam_escalation` | IAM `iam:*` or `iam:PassRole` allowed on resource `*`. |
 | `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`, or an AWS managed policy that allows it. |
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
+| `wildcard_subject` | An IAM trust policy that lets every subject of an OIDC provider assume the role, such as every service account of a cluster: `sts:AssumeRoleWithWebIdentity` with no condition but one on the audience, or with a pattern for the subject such as `system:serviceaccount:*:*`. |
 | `aws_managed_admin` | The AWS managed `AdministratorAccess`, `PowerUserAccess`, or `IAMFullAccess` policy. |
 
 `service_wildcard` applies to `cloudformation`, `dynamodb`, `ec2`, `ecs`,
@@ -525,8 +528,8 @@ Two kinds of node hold more than their own record shows:
   service account is annotated with. A Kubernetes service account also holds
   what is granted to the
   groups `system:serviceaccounts`, `system:serviceaccounts:<namespace>`, and
-  `system:authenticated`. `wildcard_principal` is not passed on, because it
-  says who may use a role and not what the role may do.
+  `system:authenticated`. `wildcard_principal` and `wildcard_subject` are not
+  passed on, because they say who may use a role and not what the role may do.
 
 Both are read from the head graph. `diff` and `pr-diff` have it, and `policy`
 and `explain` have it when they are given `--base-snapshot` and
@@ -1096,8 +1099,8 @@ diagnostics and exits nonzero if analysis has known gaps.
 A plan scan evaluates the IAM resource types of a source scan:
 `aws_iam_role`, `aws_iam_policy`, `aws_iam_role_policy`,
 `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`, and the roles
-of `aws_instance`, `aws_lambda_function`, and `aws_ecs_task_definition`. It
-makes the same relationships, with the same reasons, statements, and
+of `aws_instance`, `aws_lambda_function`, `aws_ecs_task_definition`, and
+`aws_eks_pod_identity_association`. It makes the same relationships, with the same reasons, statements, and
 privilege flags. Terraform has resolved every reference in a plan, so a role
 that reaches a function through a variable or the output of a module is a
 plain name or ARN there, and resolves. In this example the first function
@@ -1813,14 +1816,51 @@ of a CronJob, or the Pod itself.
     relationship of its own to each identity, with the reason
     `<kind> uses ServiceAccount <name>, annotated with <annotation>`, and
     none to the service account.
-  - Only the annotation of a ServiceAccount is read. Whether the role, the
-    Google service account, or the Azure identity trusts the service account
-    is not checked
-    ([#71](https://github.com/will-bates11/BoundaryDiff/issues/71)), so the
-    relationship says what the manifests ask for.
+  - Whether a declared role trusts the service account is checked, as the
+    next item describes. Whether a Google service account or an Azure
+    identity does is not, so that relationship says what the manifests ask
+    for.
   - With `--terraform-plan` and `--rendered-kubernetes` the role is matched
     in the same way, against the roles of the plan by the name that the plan
     holds for each.
+- **Trust policy of an annotated role.** The annotation works only when the
+  trust policy of the role allows `sts:AssumeRoleWithWebIdentity` for an OIDC
+  provider and its condition on the subject, the key that ends in `:sub`,
+  matches `system:serviceaccount:<namespace>:<name>`. The scan compares the
+  two for each role that it declares:
+  - A policy that lets the service account in, by name, by a `StringLike`
+    pattern, or by having no condition on the subject, gives the
+    relationship.
+  - A policy that does not let it in gives none. The node of the service account
+    records the role in `not_trusted_by`, and the scan stays complete. When a
+    change makes the role trust the account, the relationship is added and
+    scored like any other.
+  - A policy that cannot be read, because it is not in the scan, compares the
+    subject with a variable, or uses an operator other than `StringEquals`,
+    `StringEqualsIgnoreCase`, and `StringLike`, keeps the relationship and
+    records `k8s.service_account_trust_unresolved`.
+  - A service account in the namespace `default` is compared by its name
+    alone, because a manifest that sets no namespace reads the same and gets
+    one when it is applied.
+  - The OIDC provider is not compared with the cluster. Other conditions and
+    `Deny` statements are not evaluated. Each can only let fewer in, so such
+    a relationship can be reported and not work.
+  - A policy that lets every service account in is the privilege flag
+    `wildcard_subject` of the role.
+- **EKS Pod Identity.** An `aws_eks_pod_identity_association` gives the
+  service account that it names an `assumes_identity` relationship to its
+  `role_arn`, and to its `target_role_arn` when it has one, with the reason
+  `EKS Pod Identity association`. It needs no annotation.
+  - A workload that does not mount the token of the service account gets a
+    relationship of its own to each role, because EKS mounts another token.
+  - A namespace or a name that is not a literal records
+    `terraform.service_account_unresolved`.
+  - The cluster of the association is not compared. With
+    `--kubernetes-environment` the service account is that of the one
+    environment that has it. When several do, it stays known by its name and
+    `terraform.service_account_ambiguous` is recorded.
+  - Whether the role trusts EKS Pod Identity is not checked, and a session
+    `policy` of the association is not evaluated.
 - **Calls.** An `env` value that names a Service is a call to it, in
   `containers`, `initContainers`, and `ephemeralContainers`.
 - **Host network.** Pods with `hostNetwork` share the network of their node.
@@ -2893,14 +2933,14 @@ Detection:
 - A service account token that reaches a pod another way is not seen: a
   Secret of type `kubernetes.io/service-account-token` that the pod mounts,
   for its own service account or another one.
-- The cloud identity of a service account is read from its annotation
-  alone. Whether the cloud side trusts the service account is not checked:
-  the trust policy of an IAM role, the IAM binding of a Google service
-  account, or the federated credential of an Azure identity. A relationship
-  can be reported that does not work, a role that trusts every service
-  account of a cluster is not reported as such, and an
-  `aws_eks_pod_identity_association` is a coverage gap
-  ([#71](https://github.com/will-bates11/BoundaryDiff/issues/71)).
+- Whether a Google service account or an Azure identity trusts an annotated
+  service account is not checked, because no Google or Azure resource is
+  read ([#89](https://github.com/will-bates11/BoundaryDiff/issues/89)). Such
+  a relationship can be reported and not work. For an IAM role the OIDC
+  provider is not compared with the cluster, so a role that trusts the same
+  service account of another cluster is related too.
+- The role that an `aws_eks_addon` gives its service account is not read
+  ([#90](https://github.com/will-bates11/BoundaryDiff/issues/90)).
 - The exposure of a Gateway API route is established only for GKE classes,
   Azure Application Gateway for Containers classes, the AWS Load Balancer
   Controller, and a Gateway of Istio, Envoy Gateway, Cilium, or NGINX

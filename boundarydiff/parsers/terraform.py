@@ -18,6 +18,12 @@ from boundarydiff.model.boundary import (
     NodeType,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
+from boundarydiff.parsers.cloud_identity import (
+    ASSOCIATION,
+    ASSOCIATION_REASON,
+    ASSOCIATION_UNRESOLVED,
+    associated_account,
+)
 from boundarydiff.parsers.domain_access import (
     HASH,
     NAME_ARGUMENT,
@@ -860,6 +866,40 @@ def _parse_module(
                                     "resource_name": resource_name,
                                     "reason": "EC2 instance uses IAM instance profile",
                                 }
+                            )
+
+                        elif resource_type == ASSOCIATION:
+                            node_id = associated_account(
+                                resource.get("namespace"),
+                                resource.get("service_account"),
+                            )
+                            if not node_id:
+                                gaps.append(
+                                    CoverageGap(
+                                        ASSOCIATION_UNRESOLVED,
+                                        str(file_path),
+                                        resource_name,
+                                        "The namespace and the service account of "
+                                        "the association cannot be read from source",
+                                    )
+                                )
+                                continue
+                            _add_node(
+                                nodes_by_id,
+                                node_id,
+                                NodeType.IDENTITY,
+                                resource["service_account"],
+                            )
+                            workload_role_refs.extend(
+                                {
+                                    "workload_node_id": node_id,
+                                    "kind": "role",
+                                    "ref": resource.get(argument),
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "reason": ASSOCIATION_REASON,
+                                }
+                                for argument in ("role_arn", "target_role_arn")
                             )
 
                         elif resource_type == "aws_lambda_function":

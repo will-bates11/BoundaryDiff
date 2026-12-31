@@ -221,7 +221,7 @@ so read an ID from its prefix and do not split it on colons.
 | Form | Type | Stands for |
 | --- | --- | --- |
 | `workload:<namespace>:<name>` | `workload` or `datastore` | A Kubernetes workload of any kind, and the Service of the same name. |
-| `identity:sa:<namespace>:<name>` | `identity` | A ServiceAccount. |
+| `identity:sa:<namespace>:<name>` | `identity` | A ServiceAccount, or one that an `aws_eks_pod_identity_association` names without the scan declaring it, without evidence. |
 | `identity:user:<name>` | `identity` | A User subject of a RoleBinding or ClusterRoleBinding. |
 | `identity:group:<name>` | `identity` | A Group subject of a RoleBinding or ClusterRoleBinding. |
 | `identity:gcp_service_account:<address>` | `identity` | The Google service account that an `iam.gke.io/gcp-service-account` annotation of a ServiceAccount names, by its address. |
@@ -296,6 +296,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `policy_statements` | IAM role, IAM policy | The statements of that document as written, or as a plan holds them, when the scan can read them. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
 | `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
+| `not_trusted_by` | ServiceAccount | The node IDs of the declared roles that its annotation names and whose trust policy does not let it in, as a sorted array. Absent when there are none. |
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
 | `declared_scheme` | Load balancer | `internet-facing`, `internal`, or `unknown`. |
@@ -330,6 +331,7 @@ Terraform input, `scan` for the two together.
 | `k8s.route_service_unresolved` | The Service that a route backend names is not in the scan input. |
 | `k8s.service_account_identity_unresolved` | An annotation of a ServiceAccount that gives it a cloud identity does not name one. |
 | `k8s.service_account_role_ambiguous` | Several declared IAM roles carry the name that an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names. |
+| `k8s.service_account_trust_unresolved` | The trust policy of a declared role that an annotation of a ServiceAccount names cannot be read, so it is not known whether it lets the ServiceAccount in. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
 | `terraform.datastore_grant_unresolved` | A `Resource` or `NotResource` of an IAM statement with S3 or DynamoDB actions cannot be matched against the buckets and tables of the scan: it is not written out, refers to one that is not declared, is a wildcard that is not an ARN, or is a wildcard beside a bucket or table whose name is not written out. Also recorded when the wildcards of a directory or a plan cost more to match than the scan allows, 20 million characters. |
@@ -359,7 +361,9 @@ Terraform input, `scan` for the two together.
 | `terraform.security_group_peer_unresolved` | The peer security group of a rule is absent or does not resolve. |
 | `terraform.security_group_rule_unmodeled` | A security group rule resource is of a type that a source scan does not read. |
 | `terraform.security_group_target_unresolved` | The security group that a rule belongs to is absent or does not resolve. |
-| `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload does not resolve. |
+| `terraform.service_account_ambiguous` | Several environments of the scan have the service account that an `aws_eks_pod_identity_association` names. |
+| `terraform.service_account_unresolved` | The namespace or the service account of an `aws_eks_pod_identity_association` is not a literal, or is not a name that a cluster accepts. |
+| `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload, or a role of an `aws_eks_pod_identity_association`, does not resolve. |
 
 [Scan coverage](../README.md#scan-coverage) and the sections after it describe
 when each part of the input is evaluated.
