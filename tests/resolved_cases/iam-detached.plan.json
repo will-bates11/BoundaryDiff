@@ -1,0 +1,2369 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.17.3",
+  "variables": {
+    "external_role_arn": {
+      "value": "arn:aws:iam::123456789012:role/service/external"
+    }
+  },
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_ecs_task_definition.task",
+          "mode": "managed",
+          "type": "aws_ecs_task_definition",
+          "name": "task",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 1,
+          "values": {
+            "container_definitions": "[{\"image\":\"nginx\",\"memory\":128,\"name\":\"app\"}]",
+            "cpu": null,
+            "ephemeral_storage": [],
+            "execution_role_arn": "arn:aws:iam::123456789012:role/app",
+            "family": "task",
+            "ipc_mode": null,
+            "memory": null,
+            "pid_mode": null,
+            "placement_constraints": [],
+            "proxy_configuration": [],
+            "region": "us-east-1",
+            "requires_compatibilities": null,
+            "runtime_platform": [],
+            "skip_destroy": false,
+            "tags": null,
+            "task_role_arn": "arn:aws:iam::123456789012:role/app",
+            "track_latest": false,
+            "volume": []
+          },
+          "sensitive_values": {
+            "ephemeral_storage": [],
+            "placement_constraints": [],
+            "proxy_configuration": [],
+            "runtime_platform": [],
+            "tags_all": {},
+            "volume": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "family": null,
+            "region": null,
+            "revision": null
+          }
+        },
+        {
+          "address": "aws_iam_instance_profile.host",
+          "mode": "managed",
+          "type": "aws_iam_instance_profile",
+          "name": "host",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:instance-profile/host",
+            "create_date": null,
+            "id": "host",
+            "name": "host",
+            "name_prefix": null,
+            "path": "/",
+            "role": "app",
+            "tags": null,
+            "unique_id": null
+          },
+          "sensitive_values": {
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        },
+        {
+          "address": "aws_iam_policy.data",
+          "mode": "managed",
+          "type": "aws_iam_policy",
+          "name": "data",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:policy/data",
+            "attachment_count": null,
+            "delay_after_policy_creation_in_ms": null,
+            "description": null,
+            "id": "arn:aws:iam::123456789012:policy/data",
+            "name": "data",
+            "name_prefix": null,
+            "path": "/",
+            "policy": "{\"Statement\":[{\"Action\":[\"s3:*\"],\"Effect\":\"Allow\",\"Resource\":\"*\"}],\"Version\":\"2012-10-17\"}",
+            "policy_id": null,
+            "tags": null
+          },
+          "sensitive_values": {
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "arn": null
+          }
+        },
+        {
+          "address": "aws_iam_role.app",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "app",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:role/app",
+            "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+            "create_date": "2026-01-01T00:00:00Z",
+            "description": null,
+            "force_detach_policies": false,
+            "id": "app",
+            "inline_policy": [
+              {
+                "name": "by-hand",
+                "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+              },
+              {
+                "name": "pass",
+                "policy": "{\"Statement\":[{\"Action\":\"iam:PassRole\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+              }
+            ],
+            "managed_policy_arns": [
+              "arn:aws:iam::123456789012:policy/data",
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ],
+            "max_session_duration": 3600,
+            "name": "app",
+            "name_prefix": null,
+            "path": "/",
+            "permissions_boundary": "arn:aws:iam::123456789012:policy/boundary",
+            "tags": null,
+            "unique_id": "AROAMADEUP"
+          },
+          "sensitive_values": {
+            "inline_policy": [
+              {},
+              {}
+            ],
+            "managed_policy_arns": [
+              false,
+              false
+            ],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        },
+        {
+          "address": "aws_iam_role.each[0]",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "each",
+          "index": 0,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:role/each-0",
+            "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+            "create_date": "2026-01-01T00:00:00Z",
+            "description": null,
+            "force_detach_policies": false,
+            "id": "each-0",
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "max_session_duration": 3600,
+            "name": "each-0",
+            "name_prefix": null,
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": null,
+            "unique_id": "AROAMADEUP"
+          },
+          "sensitive_values": {
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        },
+        {
+          "address": "aws_iam_role.each[1]",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "each",
+          "index": 1,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:role/each-1",
+            "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+            "create_date": "2026-01-01T00:00:00Z",
+            "description": null,
+            "force_detach_policies": false,
+            "id": "each-1",
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "max_session_duration": 3600,
+            "name": "each-1",
+            "name_prefix": null,
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": null,
+            "unique_id": "AROAMADEUP"
+          },
+          "sensitive_values": {
+            "inline_policy": [],
+            "managed_policy_arns": [],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        },
+        {
+          "address": "aws_iam_role.own",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "own",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "arn": "arn:aws:iam::123456789012:role/own-made-up",
+            "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"}}]}",
+            "create_date": "2026-01-01T00:00:00Z",
+            "description": null,
+            "force_detach_policies": false,
+            "id": "own-made-up",
+            "inline_policy": [
+              {
+                "name": "everything",
+                "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+              }
+            ],
+            "managed_policy_arns": [
+              "arn:aws:iam::123456789012:policy/data",
+              "arn:aws:iam::aws:policy/AmazonS3FullAccess"
+            ],
+            "max_session_duration": 3600,
+            "name": "own-made-up",
+            "name_prefix": "own-",
+            "path": "/",
+            "permissions_boundary": null,
+            "tags": null,
+            "unique_id": "AROAMADEUP"
+          },
+          "sensitive_values": {
+            "inline_policy": [
+              {}
+            ],
+            "managed_policy_arns": [
+              false,
+              false
+            ],
+            "tags_all": {}
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "name": null
+          }
+        },
+        {
+          "address": "aws_iam_role_policy.by_id",
+          "mode": "managed",
+          "type": "aws_iam_role_policy",
+          "name": "by_id",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "id": "app:by_id-made-up",
+            "name": "by_id-made-up",
+            "name_prefix": null,
+            "policy": "{\"Statement\":[{\"Action\":\"logs:*\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:*:*:log-group:${aws:username}\"}]}",
+            "role": "app"
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "aws_iam_role_policy_attachment.admin",
+          "mode": "managed",
+          "type": "aws_iam_role_policy_attachment",
+          "name": "admin",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "id": "module-app/arn:aws:iam::aws:policy/AdministratorAccess",
+            "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess",
+            "role": "module-app"
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "aws_instance.bare",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "bare",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 2,
+          "values": {
+            "ami": "ami-12345678",
+            "credit_specification": [],
+            "force_destroy": false,
+            "get_password_data": false,
+            "hibernation": null,
+            "instance_type": "t3.micro",
+            "launch_template": [],
+            "region": "us-east-1",
+            "source_dest_check": true,
+            "tags": null,
+            "timeouts": null,
+            "user_data": null,
+            "user_data_replace_on_change": false,
+            "volume_tags": null
+          },
+          "sensitive_values": {
+            "capacity_reservation_specification": [],
+            "cpu_options": [],
+            "credit_specification": [],
+            "ebs_block_device": [],
+            "enclave_options": [],
+            "ephemeral_block_device": [],
+            "instance_market_options": [],
+            "ipv6_addresses": [],
+            "launch_template": [],
+            "maintenance_options": [],
+            "metadata_options": [],
+            "network_interface": [],
+            "primary_network_interface": [],
+            "private_dns_name_options": [],
+            "root_block_device": [],
+            "secondary_network_interface": [],
+            "secondary_private_ips": [],
+            "security_groups": [],
+            "tags_all": {},
+            "vpc_security_group_ids": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "id": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_instance.host",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "host",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 2,
+          "values": {
+            "ami": "ami-12345678",
+            "credit_specification": [],
+            "force_destroy": false,
+            "get_password_data": false,
+            "hibernation": null,
+            "iam_instance_profile": "host",
+            "instance_type": "t3.micro",
+            "launch_template": [],
+            "region": "us-east-1",
+            "source_dest_check": true,
+            "tags": null,
+            "timeouts": null,
+            "user_data": null,
+            "user_data_replace_on_change": false,
+            "volume_tags": null
+          },
+          "sensitive_values": {
+            "capacity_reservation_specification": [],
+            "cpu_options": [],
+            "credit_specification": [],
+            "ebs_block_device": [],
+            "enclave_options": [],
+            "ephemeral_block_device": [],
+            "instance_market_options": [],
+            "ipv6_addresses": [],
+            "launch_template": [],
+            "maintenance_options": [],
+            "metadata_options": [],
+            "network_interface": [],
+            "primary_network_interface": [],
+            "private_dns_name_options": [],
+            "root_block_device": [],
+            "secondary_network_interface": [],
+            "secondary_private_ips": [],
+            "security_groups": [],
+            "tags_all": {},
+            "vpc_security_group_ids": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "id": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_lambda_function.external",
+          "mode": "managed",
+          "type": "aws_lambda_function",
+          "name": "external",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "accelerator_config": [],
+            "capacity_provider_config": [],
+            "code_signing_config_arn": null,
+            "dead_letter_config": [],
+            "description": null,
+            "durable_config": [],
+            "environment": [],
+            "file_system_config": [],
+            "filename": "fn.zip",
+            "function_name": "external",
+            "handler": "index.handler",
+            "image_config": [],
+            "image_uri": null,
+            "kms_key_arn": null,
+            "layers": null,
+            "memory_size": 128,
+            "package_type": "Zip",
+            "publish": false,
+            "publish_to": null,
+            "region": "us-east-1",
+            "replace_security_groups_on_destroy": null,
+            "replacement_security_group_ids": null,
+            "reserved_concurrent_executions": -1,
+            "role": "arn:aws:iam::123456789012:role/service/external",
+            "runtime": "python3.12",
+            "s3_bucket": null,
+            "s3_key": null,
+            "s3_object_version": null,
+            "skip_destroy": false,
+            "snap_start": [],
+            "source_kms_key_arn": null,
+            "tags": null,
+            "tenancy_config": [],
+            "timeout": 3,
+            "timeouts": null,
+            "use_resource_timeout_for_propagation": null,
+            "vpc_config": []
+          },
+          "sensitive_values": {
+            "accelerator_config": [],
+            "architectures": [],
+            "capacity_provider_config": [],
+            "dead_letter_config": [],
+            "durable_config": [],
+            "environment": [],
+            "ephemeral_storage": [],
+            "file_system_config": [],
+            "image_config": [],
+            "logging_config": [],
+            "snap_start": [],
+            "tags_all": {},
+            "tenancy_config": [],
+            "tracing_config": [],
+            "vpc_config": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "function_name": null,
+            "region": null
+          }
+        },
+        {
+          "address": "aws_lambda_function.module_role",
+          "mode": "managed",
+          "type": "aws_lambda_function",
+          "name": "module_role",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "accelerator_config": [],
+            "capacity_provider_config": [],
+            "code_signing_config_arn": null,
+            "dead_letter_config": [],
+            "description": null,
+            "durable_config": [],
+            "environment": [],
+            "file_system_config": [],
+            "filename": "fn.zip",
+            "function_name": "module-role",
+            "handler": "index.handler",
+            "image_config": [],
+            "image_uri": null,
+            "kms_key_arn": null,
+            "layers": null,
+            "memory_size": 128,
+            "package_type": "Zip",
+            "publish": false,
+            "publish_to": null,
+            "region": "us-east-1",
+            "replace_security_groups_on_destroy": null,
+            "replacement_security_group_ids": null,
+            "reserved_concurrent_executions": -1,
+            "role": "arn:aws:iam::123456789012:role/module-app",
+            "runtime": "python3.12",
+            "s3_bucket": null,
+            "s3_key": null,
+            "s3_object_version": null,
+            "skip_destroy": false,
+            "snap_start": [],
+            "source_kms_key_arn": null,
+            "tags": null,
+            "tenancy_config": [],
+            "timeout": 3,
+            "timeouts": null,
+            "use_resource_timeout_for_propagation": null,
+            "vpc_config": []
+          },
+          "sensitive_values": {
+            "accelerator_config": [],
+            "architectures": [],
+            "capacity_provider_config": [],
+            "dead_letter_config": [],
+            "durable_config": [],
+            "environment": [],
+            "ephemeral_storage": [],
+            "file_system_config": [],
+            "image_config": [],
+            "logging_config": [],
+            "snap_start": [],
+            "tags_all": {},
+            "tenancy_config": [],
+            "tracing_config": [],
+            "vpc_config": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "account_id": null,
+            "function_name": null,
+            "region": null
+          }
+        }
+      ],
+      "child_modules": [
+        {
+          "resources": [
+            {
+              "address": "module.iam.aws_iam_role.app",
+              "mode": "managed",
+              "type": "aws_iam_role",
+              "name": "app",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "arn": "arn:aws:iam::123456789012:role/module-app",
+                "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+                "create_date": "2026-01-01T00:00:00Z",
+                "description": null,
+                "force_detach_policies": false,
+                "id": "module-app",
+                "inline_policy": [],
+                "managed_policy_arns": [],
+                "max_session_duration": 3600,
+                "name": "module-app",
+                "name_prefix": null,
+                "path": "/",
+                "permissions_boundary": null,
+                "tags": null,
+                "unique_id": "AROAMADEUP"
+              },
+              "sensitive_values": {
+                "inline_policy": [],
+                "managed_policy_arns": [],
+                "tags_all": {}
+              },
+              "identity_schema_version": 0,
+              "identity": {
+                "account_id": null,
+                "name": null
+              }
+            }
+          ],
+          "address": "module.iam"
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_ecs_task_definition.task",
+      "mode": "managed",
+      "type": "aws_ecs_task_definition",
+      "name": "task",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "container_definitions": "[{\"image\":\"nginx\",\"memory\":128,\"name\":\"app\"}]",
+          "cpu": null,
+          "ephemeral_storage": [],
+          "execution_role_arn": "arn:aws:iam::123456789012:role/app",
+          "family": "task",
+          "ipc_mode": null,
+          "memory": null,
+          "pid_mode": null,
+          "placement_constraints": [],
+          "proxy_configuration": [],
+          "region": "us-east-1",
+          "requires_compatibilities": null,
+          "runtime_platform": [],
+          "skip_destroy": false,
+          "tags": null,
+          "task_role_arn": "arn:aws:iam::123456789012:role/app",
+          "track_latest": false,
+          "volume": []
+        },
+        "after_unknown": {
+          "arn": true,
+          "arn_without_revision": true,
+          "enable_fault_injection": true,
+          "ephemeral_storage": [],
+          "id": true,
+          "network_mode": true,
+          "placement_constraints": [],
+          "proxy_configuration": [],
+          "revision": true,
+          "runtime_platform": [],
+          "tags_all": true,
+          "volume": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "ephemeral_storage": [],
+          "placement_constraints": [],
+          "proxy_configuration": [],
+          "runtime_platform": [],
+          "tags_all": {},
+          "volume": []
+        },
+        "after_identity": {
+          "account_id": null,
+          "family": null,
+          "region": null,
+          "revision": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_instance_profile.host",
+      "mode": "managed",
+      "type": "aws_iam_instance_profile",
+      "name": "host",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:instance-profile/host",
+          "create_date": null,
+          "id": "host",
+          "name": "host",
+          "name_prefix": null,
+          "path": "/",
+          "role": "app",
+          "tags": null,
+          "tags_all": null,
+          "unique_id": null
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:instance-profile/host",
+          "create_date": null,
+          "id": "host",
+          "name": "host",
+          "name_prefix": null,
+          "path": "/",
+          "role": "app",
+          "tags": null,
+          "unique_id": null
+        },
+        "after_unknown": {
+          "tags_all": true
+        },
+        "before_sensitive": {},
+        "after_sensitive": {
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_policy.data",
+      "mode": "managed",
+      "type": "aws_iam_policy",
+      "name": "data",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:policy/data",
+          "attachment_count": null,
+          "delay_after_policy_creation_in_ms": null,
+          "description": null,
+          "id": "arn:aws:iam::123456789012:policy/data",
+          "name": "data",
+          "name_prefix": null,
+          "path": "/",
+          "policy": "{\"Statement\":[{\"Action\":[\"s3:*\"],\"Effect\":\"Allow\",\"Resource\":\"*\"}],\"Version\":\"2012-10-17\"}",
+          "policy_id": null,
+          "tags": null,
+          "tags_all": null
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:policy/data",
+          "attachment_count": null,
+          "delay_after_policy_creation_in_ms": null,
+          "description": null,
+          "id": "arn:aws:iam::123456789012:policy/data",
+          "name": "data",
+          "name_prefix": null,
+          "path": "/",
+          "policy": "{\"Statement\":[{\"Action\":[\"s3:*\"],\"Effect\":\"Allow\",\"Resource\":\"*\"}],\"Version\":\"2012-10-17\"}",
+          "policy_id": null,
+          "tags": null
+        },
+        "after_unknown": {
+          "tags_all": true
+        },
+        "before_sensitive": {},
+        "after_sensitive": {
+          "tags_all": {}
+        },
+        "after_identity": {
+          "arn": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.app",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "app",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:role/app",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "app",
+          "inline_policy": [
+            {
+              "name": "by-hand",
+              "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+            },
+            {
+              "name": "pass",
+              "policy": "{\"Statement\":[{\"Action\":\"iam:PassRole\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+            }
+          ],
+          "managed_policy_arns": [
+            "arn:aws:iam::123456789012:policy/data",
+            "arn:aws:iam::aws:policy/ReadOnlyAccess"
+          ],
+          "max_session_duration": 3600,
+          "name": "app",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": "arn:aws:iam::123456789012:policy/boundary",
+          "tags": null,
+          "tags_all": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:role/app",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "app",
+          "inline_policy": [
+            {
+              "name": "by-hand",
+              "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+            },
+            {
+              "name": "pass",
+              "policy": "{\"Statement\":[{\"Action\":\"iam:PassRole\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+            }
+          ],
+          "managed_policy_arns": [
+            "arn:aws:iam::123456789012:policy/data",
+            "arn:aws:iam::aws:policy/ReadOnlyAccess"
+          ],
+          "max_session_duration": 3600,
+          "name": "app",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": "arn:aws:iam::123456789012:policy/boundary",
+          "tags": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after_unknown": {
+          "inline_policy": [
+            {},
+            {}
+          ],
+          "managed_policy_arns": [
+            false,
+            false
+          ],
+          "tags_all": true
+        },
+        "before_sensitive": {
+          "inline_policy": [
+            {},
+            {}
+          ],
+          "managed_policy_arns": [
+            false,
+            false
+          ]
+        },
+        "after_sensitive": {
+          "inline_policy": [
+            {},
+            {}
+          ],
+          "managed_policy_arns": [
+            false,
+            false
+          ],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.each[0]",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "each",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:role/each-0",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "each-0",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "each-0",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "tags_all": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:role/each-0",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "each-0",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "each-0",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after_unknown": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": true
+        },
+        "before_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": []
+        },
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.each[1]",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "each",
+      "index": 1,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:role/each-1",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "each-1",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "each-1",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "tags_all": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:role/each-1",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "each-1",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "each-1",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after_unknown": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": true
+        },
+        "before_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": []
+        },
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.own",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "own",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:role/own-made-up",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "own-made-up",
+          "inline_policy": [
+            {
+              "name": "everything",
+              "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+            }
+          ],
+          "managed_policy_arns": [
+            "arn:aws:iam::123456789012:policy/data",
+            "arn:aws:iam::aws:policy/AmazonS3FullAccess"
+          ],
+          "max_session_duration": 3600,
+          "name": "own-made-up",
+          "name_prefix": "own-",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "tags_all": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:role/own-made-up",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "own-made-up",
+          "inline_policy": [
+            {
+              "name": "everything",
+              "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+            }
+          ],
+          "managed_policy_arns": [
+            "arn:aws:iam::123456789012:policy/data",
+            "arn:aws:iam::aws:policy/AmazonS3FullAccess"
+          ],
+          "max_session_duration": 3600,
+          "name": "own-made-up",
+          "name_prefix": "own-",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after_unknown": {
+          "inline_policy": [
+            {}
+          ],
+          "managed_policy_arns": [
+            false,
+            false
+          ],
+          "tags_all": true
+        },
+        "before_sensitive": {
+          "inline_policy": [
+            {}
+          ],
+          "managed_policy_arns": [
+            false,
+            false
+          ]
+        },
+        "after_sensitive": {
+          "inline_policy": [
+            {}
+          ],
+          "managed_policy_arns": [
+            false,
+            false
+          ],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.by_id",
+      "mode": "managed",
+      "type": "aws_iam_role_policy",
+      "name": "by_id",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "before": {
+          "id": "app:by_id-made-up",
+          "name": "by_id-made-up",
+          "name_prefix": null,
+          "policy": "{\"Statement\":[{\"Action\":\"logs:*\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:*:*:log-group:${aws:username}\"}]}",
+          "role": "app"
+        },
+        "after": {
+          "id": "app:by_id-made-up",
+          "name": "by_id-made-up",
+          "name_prefix": null,
+          "policy": "{\"Statement\":[{\"Action\":\"logs:*\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:*:*:log-group:${aws:username}\"}]}",
+          "role": "app"
+        },
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.inline",
+      "mode": "managed",
+      "type": "aws_iam_role_policy",
+      "name": "inline",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "id": "app:pass",
+          "name": "pass",
+          "name_prefix": null,
+          "policy": "{\"Statement\":[{\"Action\":\"iam:PassRole\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}",
+          "role": "app"
+        },
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": false
+      },
+      "action_reason": "delete_because_no_resource_config"
+    },
+    {
+      "address": "aws_iam_role_policy_attachment.admin",
+      "mode": "managed",
+      "type": "aws_iam_role_policy_attachment",
+      "name": "admin",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "before": {
+          "id": "module-app/arn:aws:iam::aws:policy/AdministratorAccess",
+          "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess",
+          "role": "module-app"
+        },
+        "after": {
+          "id": "module-app/arn:aws:iam::aws:policy/AdministratorAccess",
+          "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess",
+          "role": "module-app"
+        },
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role_policy_attachment.own_policy",
+      "mode": "managed",
+      "type": "aws_iam_role_policy_attachment",
+      "name": "own_policy",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "id": "app/arn:aws:iam::123456789012:policy/data",
+          "policy_arn": "arn:aws:iam::123456789012:policy/data",
+          "role": "app"
+        },
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": false
+      },
+      "action_reason": "delete_because_no_resource_config"
+    },
+    {
+      "address": "aws_instance.bare",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "bare",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "ami": "ami-12345678",
+          "credit_specification": [],
+          "force_destroy": false,
+          "get_password_data": false,
+          "hibernation": null,
+          "instance_type": "t3.micro",
+          "launch_template": [],
+          "region": "us-east-1",
+          "source_dest_check": true,
+          "tags": null,
+          "timeouts": null,
+          "user_data": null,
+          "user_data_replace_on_change": false,
+          "volume_tags": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "associate_public_ip_address": true,
+          "availability_zone": true,
+          "capacity_reservation_specification": true,
+          "cpu_options": true,
+          "credit_specification": [],
+          "disable_api_stop": true,
+          "disable_api_termination": true,
+          "ebs_block_device": true,
+          "ebs_optimized": true,
+          "enable_primary_ipv6": true,
+          "enclave_options": true,
+          "ephemeral_block_device": true,
+          "host_id": true,
+          "host_resource_group_arn": true,
+          "iam_instance_profile": true,
+          "id": true,
+          "instance_initiated_shutdown_behavior": true,
+          "instance_lifecycle": true,
+          "instance_market_options": true,
+          "instance_state": true,
+          "ipv6_address_count": true,
+          "ipv6_addresses": true,
+          "key_name": true,
+          "launch_template": [],
+          "maintenance_options": true,
+          "metadata_options": true,
+          "monitoring": true,
+          "network_interface": true,
+          "outpost_arn": true,
+          "password_data": true,
+          "placement_group": true,
+          "placement_group_id": true,
+          "placement_partition_number": true,
+          "primary_network_interface": true,
+          "primary_network_interface_id": true,
+          "private_dns": true,
+          "private_dns_name_options": true,
+          "private_ip": true,
+          "public_dns": true,
+          "public_ip": true,
+          "root_block_device": true,
+          "secondary_network_interface": true,
+          "secondary_private_ips": true,
+          "security_groups": true,
+          "spot_instance_request_id": true,
+          "subnet_id": true,
+          "tags_all": true,
+          "tenancy": true,
+          "user_data_base64": true,
+          "vpc_security_group_ids": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "capacity_reservation_specification": [],
+          "cpu_options": [],
+          "credit_specification": [],
+          "ebs_block_device": [],
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "instance_market_options": [],
+          "ipv6_addresses": [],
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [],
+          "network_interface": [],
+          "primary_network_interface": [],
+          "private_dns_name_options": [],
+          "root_block_device": [],
+          "secondary_network_interface": [],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "tags_all": {},
+          "vpc_security_group_ids": []
+        },
+        "after_identity": {
+          "account_id": null,
+          "id": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_instance.host",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "host",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "ami": "ami-12345678",
+          "credit_specification": [],
+          "force_destroy": false,
+          "get_password_data": false,
+          "hibernation": null,
+          "iam_instance_profile": "host",
+          "instance_type": "t3.micro",
+          "launch_template": [],
+          "region": "us-east-1",
+          "source_dest_check": true,
+          "tags": null,
+          "timeouts": null,
+          "user_data": null,
+          "user_data_replace_on_change": false,
+          "volume_tags": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "associate_public_ip_address": true,
+          "availability_zone": true,
+          "capacity_reservation_specification": true,
+          "cpu_options": true,
+          "credit_specification": [],
+          "disable_api_stop": true,
+          "disable_api_termination": true,
+          "ebs_block_device": true,
+          "ebs_optimized": true,
+          "enable_primary_ipv6": true,
+          "enclave_options": true,
+          "ephemeral_block_device": true,
+          "host_id": true,
+          "host_resource_group_arn": true,
+          "id": true,
+          "instance_initiated_shutdown_behavior": true,
+          "instance_lifecycle": true,
+          "instance_market_options": true,
+          "instance_state": true,
+          "ipv6_address_count": true,
+          "ipv6_addresses": true,
+          "key_name": true,
+          "launch_template": [],
+          "maintenance_options": true,
+          "metadata_options": true,
+          "monitoring": true,
+          "network_interface": true,
+          "outpost_arn": true,
+          "password_data": true,
+          "placement_group": true,
+          "placement_group_id": true,
+          "placement_partition_number": true,
+          "primary_network_interface": true,
+          "primary_network_interface_id": true,
+          "private_dns": true,
+          "private_dns_name_options": true,
+          "private_ip": true,
+          "public_dns": true,
+          "public_ip": true,
+          "root_block_device": true,
+          "secondary_network_interface": true,
+          "secondary_private_ips": true,
+          "security_groups": true,
+          "spot_instance_request_id": true,
+          "subnet_id": true,
+          "tags_all": true,
+          "tenancy": true,
+          "user_data_base64": true,
+          "vpc_security_group_ids": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "capacity_reservation_specification": [],
+          "cpu_options": [],
+          "credit_specification": [],
+          "ebs_block_device": [],
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "instance_market_options": [],
+          "ipv6_addresses": [],
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [],
+          "network_interface": [],
+          "primary_network_interface": [],
+          "private_dns_name_options": [],
+          "root_block_device": [],
+          "secondary_network_interface": [],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "tags_all": {},
+          "vpc_security_group_ids": []
+        },
+        "after_identity": {
+          "account_id": null,
+          "id": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_lambda_function.external",
+      "mode": "managed",
+      "type": "aws_lambda_function",
+      "name": "external",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "accelerator_config": [],
+          "capacity_provider_config": [],
+          "code_signing_config_arn": null,
+          "dead_letter_config": [],
+          "description": null,
+          "durable_config": [],
+          "environment": [],
+          "file_system_config": [],
+          "filename": "fn.zip",
+          "function_name": "external",
+          "handler": "index.handler",
+          "image_config": [],
+          "image_uri": null,
+          "kms_key_arn": null,
+          "layers": null,
+          "memory_size": 128,
+          "package_type": "Zip",
+          "publish": false,
+          "publish_to": null,
+          "region": "us-east-1",
+          "replace_security_groups_on_destroy": null,
+          "replacement_security_group_ids": null,
+          "reserved_concurrent_executions": -1,
+          "role": "arn:aws:iam::123456789012:role/service/external",
+          "runtime": "python3.12",
+          "s3_bucket": null,
+          "s3_key": null,
+          "s3_object_version": null,
+          "skip_destroy": false,
+          "snap_start": [],
+          "source_kms_key_arn": null,
+          "tags": null,
+          "tenancy_config": [],
+          "timeout": 3,
+          "timeouts": null,
+          "use_resource_timeout_for_propagation": null,
+          "vpc_config": []
+        },
+        "after_unknown": {
+          "accelerator_config": [],
+          "architectures": true,
+          "arn": true,
+          "capacity_provider_config": [],
+          "code_sha256": true,
+          "dead_letter_config": [],
+          "durable_config": [],
+          "environment": [],
+          "ephemeral_storage": true,
+          "file_system_config": [],
+          "id": true,
+          "image_config": [],
+          "invoke_arn": true,
+          "last_modified": true,
+          "logging_config": true,
+          "qualified_arn": true,
+          "qualified_invoke_arn": true,
+          "response_streaming_invoke_arn": true,
+          "signing_job_arn": true,
+          "signing_profile_version_arn": true,
+          "snap_start": [],
+          "source_code_hash": true,
+          "source_code_size": true,
+          "tags_all": true,
+          "tenancy_config": [],
+          "tracing_config": true,
+          "version": true,
+          "vpc_config": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "accelerator_config": [],
+          "architectures": [],
+          "capacity_provider_config": [],
+          "dead_letter_config": [],
+          "durable_config": [],
+          "environment": [],
+          "ephemeral_storage": [],
+          "file_system_config": [],
+          "image_config": [],
+          "logging_config": [],
+          "snap_start": [],
+          "tags_all": {},
+          "tenancy_config": [],
+          "tracing_config": [],
+          "vpc_config": []
+        },
+        "after_identity": {
+          "account_id": null,
+          "function_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "aws_lambda_function.module_role",
+      "mode": "managed",
+      "type": "aws_lambda_function",
+      "name": "module_role",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "accelerator_config": [],
+          "capacity_provider_config": [],
+          "code_signing_config_arn": null,
+          "dead_letter_config": [],
+          "description": null,
+          "durable_config": [],
+          "environment": [],
+          "file_system_config": [],
+          "filename": "fn.zip",
+          "function_name": "module-role",
+          "handler": "index.handler",
+          "image_config": [],
+          "image_uri": null,
+          "kms_key_arn": null,
+          "layers": null,
+          "memory_size": 128,
+          "package_type": "Zip",
+          "publish": false,
+          "publish_to": null,
+          "region": "us-east-1",
+          "replace_security_groups_on_destroy": null,
+          "replacement_security_group_ids": null,
+          "reserved_concurrent_executions": -1,
+          "role": "arn:aws:iam::123456789012:role/module-app",
+          "runtime": "python3.12",
+          "s3_bucket": null,
+          "s3_key": null,
+          "s3_object_version": null,
+          "skip_destroy": false,
+          "snap_start": [],
+          "source_kms_key_arn": null,
+          "tags": null,
+          "tenancy_config": [],
+          "timeout": 3,
+          "timeouts": null,
+          "use_resource_timeout_for_propagation": null,
+          "vpc_config": []
+        },
+        "after_unknown": {
+          "accelerator_config": [],
+          "architectures": true,
+          "arn": true,
+          "capacity_provider_config": [],
+          "code_sha256": true,
+          "dead_letter_config": [],
+          "durable_config": [],
+          "environment": [],
+          "ephemeral_storage": true,
+          "file_system_config": [],
+          "id": true,
+          "image_config": [],
+          "invoke_arn": true,
+          "last_modified": true,
+          "logging_config": true,
+          "qualified_arn": true,
+          "qualified_invoke_arn": true,
+          "response_streaming_invoke_arn": true,
+          "signing_job_arn": true,
+          "signing_profile_version_arn": true,
+          "snap_start": [],
+          "source_code_hash": true,
+          "source_code_size": true,
+          "tags_all": true,
+          "tenancy_config": [],
+          "tracing_config": true,
+          "version": true,
+          "vpc_config": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "accelerator_config": [],
+          "architectures": [],
+          "capacity_provider_config": [],
+          "dead_letter_config": [],
+          "durable_config": [],
+          "environment": [],
+          "ephemeral_storage": [],
+          "file_system_config": [],
+          "image_config": [],
+          "logging_config": [],
+          "snap_start": [],
+          "tags_all": {},
+          "tenancy_config": [],
+          "tracing_config": [],
+          "vpc_config": []
+        },
+        "after_identity": {
+          "account_id": null,
+          "function_name": null,
+          "region": null
+        }
+      }
+    },
+    {
+      "address": "module.iam.aws_iam_role.app",
+      "module_address": "module.iam",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "name": "app",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "arn": "arn:aws:iam::123456789012:role/module-app",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "module-app",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "module-app",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "tags_all": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after": {
+          "arn": "arn:aws:iam::123456789012:role/module-app",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+          "create_date": "2026-01-01T00:00:00Z",
+          "description": null,
+          "force_detach_policies": false,
+          "id": "module-app",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "module-app",
+          "name_prefix": null,
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "unique_id": "AROAMADEUP"
+        },
+        "after_unknown": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": true
+        },
+        "before_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": []
+        },
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags_all": {}
+        },
+        "after_identity": {
+          "account_id": null,
+          "name": null
+        }
+      }
+    }
+  ],
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.17.3",
+    "values": {
+      "root_module": {
+        "resources": [
+          {
+            "address": "aws_iam_instance_profile.host",
+            "mode": "managed",
+            "type": "aws_iam_instance_profile",
+            "name": "host",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "arn": "arn:aws:iam::123456789012:instance-profile/host",
+              "create_date": null,
+              "id": "host",
+              "name": "host",
+              "name_prefix": null,
+              "path": "/",
+              "role": "app",
+              "tags": null,
+              "tags_all": null,
+              "unique_id": null
+            },
+            "sensitive_values": {}
+          },
+          {
+            "address": "aws_iam_policy.data",
+            "mode": "managed",
+            "type": "aws_iam_policy",
+            "name": "data",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "arn": "arn:aws:iam::123456789012:policy/data",
+              "attachment_count": null,
+              "delay_after_policy_creation_in_ms": null,
+              "description": null,
+              "id": "arn:aws:iam::123456789012:policy/data",
+              "name": "data",
+              "name_prefix": null,
+              "path": "/",
+              "policy": "{\"Statement\":[{\"Action\":[\"s3:*\"],\"Effect\":\"Allow\",\"Resource\":\"*\"}],\"Version\":\"2012-10-17\"}",
+              "policy_id": null,
+              "tags": null,
+              "tags_all": null
+            },
+            "sensitive_values": {}
+          },
+          {
+            "address": "aws_iam_role.app",
+            "mode": "managed",
+            "type": "aws_iam_role",
+            "name": "app",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "arn": "arn:aws:iam::123456789012:role/app",
+              "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+              "create_date": "2026-01-01T00:00:00Z",
+              "description": null,
+              "force_detach_policies": false,
+              "id": "app",
+              "inline_policy": [
+                {
+                  "name": "by-hand",
+                  "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+                },
+                {
+                  "name": "pass",
+                  "policy": "{\"Statement\":[{\"Action\":\"iam:PassRole\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+                }
+              ],
+              "managed_policy_arns": [
+                "arn:aws:iam::123456789012:policy/data",
+                "arn:aws:iam::aws:policy/ReadOnlyAccess"
+              ],
+              "max_session_duration": 3600,
+              "name": "app",
+              "name_prefix": null,
+              "path": "/",
+              "permissions_boundary": "arn:aws:iam::123456789012:policy/boundary",
+              "tags": null,
+              "tags_all": null,
+              "unique_id": "AROAMADEUP"
+            },
+            "sensitive_values": {
+              "inline_policy": [
+                {},
+                {}
+              ],
+              "managed_policy_arns": [
+                false,
+                false
+              ]
+            }
+          },
+          {
+            "address": "aws_iam_role.each[0]",
+            "mode": "managed",
+            "type": "aws_iam_role",
+            "name": "each",
+            "index": 0,
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "arn": "arn:aws:iam::123456789012:role/each-0",
+              "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+              "create_date": "2026-01-01T00:00:00Z",
+              "description": null,
+              "force_detach_policies": false,
+              "id": "each-0",
+              "inline_policy": [],
+              "managed_policy_arns": [],
+              "max_session_duration": 3600,
+              "name": "each-0",
+              "name_prefix": null,
+              "path": "/",
+              "permissions_boundary": null,
+              "tags": null,
+              "tags_all": null,
+              "unique_id": "AROAMADEUP"
+            },
+            "sensitive_values": {
+              "inline_policy": [],
+              "managed_policy_arns": []
+            }
+          },
+          {
+            "address": "aws_iam_role.each[1]",
+            "mode": "managed",
+            "type": "aws_iam_role",
+            "name": "each",
+            "index": 1,
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "arn": "arn:aws:iam::123456789012:role/each-1",
+              "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+              "create_date": "2026-01-01T00:00:00Z",
+              "description": null,
+              "force_detach_policies": false,
+              "id": "each-1",
+              "inline_policy": [],
+              "managed_policy_arns": [],
+              "max_session_duration": 3600,
+              "name": "each-1",
+              "name_prefix": null,
+              "path": "/",
+              "permissions_boundary": null,
+              "tags": null,
+              "tags_all": null,
+              "unique_id": "AROAMADEUP"
+            },
+            "sensitive_values": {
+              "inline_policy": [],
+              "managed_policy_arns": []
+            }
+          },
+          {
+            "address": "aws_iam_role.own",
+            "mode": "managed",
+            "type": "aws_iam_role",
+            "name": "own",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "arn": "arn:aws:iam::123456789012:role/own-made-up",
+              "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"}}]}",
+              "create_date": "2026-01-01T00:00:00Z",
+              "description": null,
+              "force_detach_policies": false,
+              "id": "own-made-up",
+              "inline_policy": [
+                {
+                  "name": "everything",
+                  "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}"
+                }
+              ],
+              "managed_policy_arns": [
+                "arn:aws:iam::123456789012:policy/data",
+                "arn:aws:iam::aws:policy/AmazonS3FullAccess"
+              ],
+              "max_session_duration": 3600,
+              "name": "own-made-up",
+              "name_prefix": "own-",
+              "path": "/",
+              "permissions_boundary": null,
+              "tags": null,
+              "tags_all": null,
+              "unique_id": "AROAMADEUP"
+            },
+            "sensitive_values": {
+              "inline_policy": [
+                {}
+              ],
+              "managed_policy_arns": [
+                false,
+                false
+              ]
+            }
+          },
+          {
+            "address": "aws_iam_role_policy.by_id",
+            "mode": "managed",
+            "type": "aws_iam_role_policy",
+            "name": "by_id",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "id": "app:by_id-made-up",
+              "name": "by_id-made-up",
+              "name_prefix": null,
+              "policy": "{\"Statement\":[{\"Action\":\"logs:*\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:*:*:log-group:${aws:username}\"}]}",
+              "role": "app"
+            },
+            "sensitive_values": {},
+            "depends_on": [
+              "aws_iam_role.app"
+            ]
+          },
+          {
+            "address": "aws_iam_role_policy.inline",
+            "mode": "managed",
+            "type": "aws_iam_role_policy",
+            "name": "inline",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "id": "app:pass",
+              "name": "pass",
+              "name_prefix": null,
+              "policy": "{\"Statement\":[{\"Action\":\"iam:PassRole\",\"Effect\":\"Allow\",\"Resource\":\"*\"}]}",
+              "role": "app"
+            },
+            "sensitive_values": {}
+          },
+          {
+            "address": "aws_iam_role_policy_attachment.admin",
+            "mode": "managed",
+            "type": "aws_iam_role_policy_attachment",
+            "name": "admin",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "id": "module-app/arn:aws:iam::aws:policy/AdministratorAccess",
+              "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess",
+              "role": "module-app"
+            },
+            "sensitive_values": {},
+            "depends_on": [
+              "module.iam.aws_iam_role.app"
+            ]
+          },
+          {
+            "address": "aws_iam_role_policy_attachment.own_policy",
+            "mode": "managed",
+            "type": "aws_iam_role_policy_attachment",
+            "name": "own_policy",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "id": "app/arn:aws:iam::123456789012:policy/data",
+              "policy_arn": "arn:aws:iam::123456789012:policy/data",
+              "role": "app"
+            },
+            "sensitive_values": {}
+          }
+        ],
+        "child_modules": [
+          {
+            "resources": [
+              {
+                "address": "module.iam.aws_iam_role.app",
+                "mode": "managed",
+                "type": "aws_iam_role",
+                "name": "app",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 0,
+                "values": {
+                  "arn": "arn:aws:iam::123456789012:role/module-app",
+                  "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+                  "create_date": "2026-01-01T00:00:00Z",
+                  "description": null,
+                  "force_detach_policies": false,
+                  "id": "module-app",
+                  "inline_policy": [],
+                  "managed_policy_arns": [],
+                  "max_session_duration": 3600,
+                  "name": "module-app",
+                  "name_prefix": null,
+                  "path": "/",
+                  "permissions_boundary": null,
+                  "tags": null,
+                  "tags_all": null,
+                  "unique_id": "AROAMADEUP"
+                },
+                "sensitive_values": {
+                  "inline_policy": [],
+                  "managed_policy_arns": []
+                }
+              }
+            ],
+            "address": "module.iam"
+          }
+        ]
+      }
+    }
+  },
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.terraform.io/hashicorp/aws",
+        "expressions": {
+          "region": {
+            "constant_value": "us-east-1"
+          },
+          "skip_credentials_validation": {
+            "constant_value": true
+          },
+          "skip_metadata_api_check": {
+            "constant_value": true
+          },
+          "skip_region_validation": {
+            "constant_value": true
+          },
+          "skip_requesting_account_id": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_ecs_task_definition.task",
+          "mode": "managed",
+          "type": "aws_ecs_task_definition",
+          "name": "task",
+          "provider_config_key": "aws",
+          "expressions": {
+            "container_definitions": {},
+            "execution_role_arn": {
+              "references": [
+                "aws_iam_role.app.arn",
+                "aws_iam_role.app"
+              ]
+            },
+            "family": {
+              "constant_value": "task"
+            },
+            "task_role_arn": {
+              "constant_value": "arn:aws:iam::123456789012:role/app"
+            }
+          },
+          "schema_version": 1
+        },
+        {
+          "address": "aws_iam_instance_profile.host",
+          "mode": "managed",
+          "type": "aws_iam_instance_profile",
+          "name": "host",
+          "provider_config_key": "aws",
+          "expressions": {
+            "name": {
+              "constant_value": "host"
+            },
+            "role": {
+              "references": [
+                "aws_iam_role.app.name",
+                "aws_iam_role.app"
+              ]
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_policy.data",
+          "mode": "managed",
+          "type": "aws_iam_policy",
+          "name": "data",
+          "provider_config_key": "aws",
+          "expressions": {
+            "name": {
+              "constant_value": "data"
+            },
+            "policy": {}
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_role.app",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "app",
+          "provider_config_key": "aws",
+          "expressions": {
+            "assume_role_policy": {},
+            "name": {
+              "constant_value": "app"
+            },
+            "permissions_boundary": {
+              "constant_value": "arn:aws:iam::123456789012:policy/boundary"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_role.each",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "each",
+          "provider_config_key": "aws",
+          "expressions": {
+            "assume_role_policy": {},
+            "name": {
+              "references": [
+                "count.index"
+              ]
+            }
+          },
+          "schema_version": 0,
+          "count_expression": {
+            "constant_value": 2
+          }
+        },
+        {
+          "address": "aws_iam_role.own",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "own",
+          "provider_config_key": "aws",
+          "expressions": {
+            "assume_role_policy": {},
+            "inline_policy": [
+              {
+                "name": {
+                  "constant_value": "everything"
+                },
+                "policy": {}
+              }
+            ],
+            "managed_policy_arns": {
+              "references": [
+                "aws_iam_policy.data.arn",
+                "aws_iam_policy.data"
+              ]
+            },
+            "name_prefix": {
+              "constant_value": "own-"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_role_policy.by_id",
+          "mode": "managed",
+          "type": "aws_iam_role_policy",
+          "name": "by_id",
+          "provider_config_key": "aws",
+          "expressions": {
+            "policy": {},
+            "role": {
+              "references": [
+                "aws_iam_role.app.id",
+                "aws_iam_role.app"
+              ]
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_iam_role_policy_attachment.admin",
+          "mode": "managed",
+          "type": "aws_iam_role_policy_attachment",
+          "name": "admin",
+          "provider_config_key": "aws",
+          "expressions": {
+            "policy_arn": {
+              "constant_value": "arn:aws:iam::aws:policy/AdministratorAccess"
+            },
+            "role": {
+              "references": [
+                "module.iam.role_name",
+                "module.iam"
+              ]
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_instance.bare",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "bare",
+          "provider_config_key": "aws",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-12345678"
+            },
+            "instance_type": {
+              "constant_value": "t3.micro"
+            }
+          },
+          "schema_version": 2
+        },
+        {
+          "address": "aws_instance.host",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "host",
+          "provider_config_key": "aws",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-12345678"
+            },
+            "iam_instance_profile": {
+              "references": [
+                "aws_iam_instance_profile.host.name",
+                "aws_iam_instance_profile.host"
+              ]
+            },
+            "instance_type": {
+              "constant_value": "t3.micro"
+            }
+          },
+          "schema_version": 2
+        },
+        {
+          "address": "aws_lambda_function.external",
+          "mode": "managed",
+          "type": "aws_lambda_function",
+          "name": "external",
+          "provider_config_key": "aws",
+          "expressions": {
+            "filename": {
+              "constant_value": "fn.zip"
+            },
+            "function_name": {
+              "constant_value": "external"
+            },
+            "handler": {
+              "constant_value": "index.handler"
+            },
+            "role": {
+              "references": [
+                "var.external_role_arn"
+              ]
+            },
+            "runtime": {
+              "constant_value": "python3.12"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "aws_lambda_function.module_role",
+          "mode": "managed",
+          "type": "aws_lambda_function",
+          "name": "module_role",
+          "provider_config_key": "aws",
+          "expressions": {
+            "filename": {
+              "constant_value": "fn.zip"
+            },
+            "function_name": {
+              "constant_value": "module-role"
+            },
+            "handler": {
+              "constant_value": "index.handler"
+            },
+            "role": {
+              "references": [
+                "module.iam.role_arn",
+                "module.iam"
+              ]
+            },
+            "runtime": {
+              "constant_value": "python3.12"
+            }
+          },
+          "schema_version": 0
+        }
+      ],
+      "module_calls": {
+        "iam": {
+          "source": "./iam",
+          "module": {
+            "outputs": {
+              "role_arn": {
+                "expression": {
+                  "references": [
+                    "aws_iam_role.app.arn",
+                    "aws_iam_role.app"
+                  ]
+                }
+              },
+              "role_name": {
+                "expression": {
+                  "references": [
+                    "aws_iam_role.app.name",
+                    "aws_iam_role.app"
+                  ]
+                }
+              }
+            },
+            "resources": [
+              {
+                "address": "aws_iam_role.app",
+                "mode": "managed",
+                "type": "aws_iam_role",
+                "name": "app",
+                "provider_config_key": "aws",
+                "expressions": {
+                  "assume_role_policy": {},
+                  "name": {
+                    "constant_value": "module-app"
+                  }
+                },
+                "schema_version": 0
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "external_role_arn": {
+          "default": "arn:aws:iam::123456789012:role/service/external"
+        }
+      }
+    }
+  },
+  "relevant_attributes": [
+    {
+      "resource": "aws_iam_role.app",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "module.iam.aws_iam_role.app",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "aws_iam_instance_profile.host",
+      "attribute": [
+        "name"
+      ]
+    },
+    {
+      "resource": "aws_iam_policy.data",
+      "attribute": [
+        "arn"
+      ]
+    },
+    {
+      "resource": "aws_iam_role.app",
+      "attribute": [
+        "name"
+      ]
+    },
+    {
+      "resource": "module.iam.aws_iam_role.app",
+      "attribute": [
+        "name"
+      ]
+    }
+  ],
+  "timestamp": "2026-12-31T02:08:05Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

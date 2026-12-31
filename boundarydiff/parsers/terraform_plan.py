@@ -334,12 +334,45 @@ class _PlannedIam:
         self.attachments: list[tuple] = []
         # (address, evidence, node ID, name, planned name, metadata, role)
         self.inline: list[tuple] = []
-        # (node ID, label, address, evidence, policy ARNs, inline blocks)
+        # (node ID, label, address, evidence, policy ARNs, inline blocks, name,
+        # the arguments of these that the provider fills in)
         self.roles: list[tuple] = []
+        # What the plan destroys: the name of each role, and (role, policy) of
+        # each attachment, by its ARN, and of each inline policy, by its name.
+        self.destroyed: dict[str, set[tuple]] = {}
         # Node ID of each policy whose document can name a bucket or a
         # table -> the evidence of the resource that declares it.
         self.documents: dict[str, list[Evidence]] = {}
         self.edges: dict[tuple, Edge] = {}
+
+    def destroy(self, resource_type: object, before: object) -> None:
+        """Record a resource that the plan destroys, by the values it had."""
+        fields = {
+            "aws_iam_role": ("name",),
+            "aws_iam_role_policy_attachment": ("role", "policy_arn"),
+            "aws_iam_role_policy": ("role", "name"),
+        }.get(resource_type if isinstance(resource_type, str) else "")
+        if fields is None or not isinstance(before, dict):
+            return
+        values = tuple(before.get(field) for field in fields)
+        if all(isinstance(value, str) for value in values):
+            self.destroyed.setdefault(str(resource_type), set()).add(values)
+
+    def detached(self, resource_type: str, role: object, policy: object) -> bool:
+        """Whether the plan takes a policy off a role that lists it.
+
+        A role is known by its name alone, which is unique in an account and
+        not in a plan. A policy stays on a role whose name another role of
+        the plan has, or had, because either could be the one that loses it.
+        """
+        if not isinstance(role, str):
+            return False
+        named = [name for _, name, _ in self.named["role"] if name == role]
+        return (
+            (role, policy) in self.destroyed.get(resource_type, ())
+            and len(named) == 1
+            and (role,) not in self.destroyed.get("aws_iam_role", ())
+        )
 
     def read(
         self,
@@ -350,12 +383,15 @@ class _PlannedIam:
         values: dict,
         masks: tuple,
         expressions: dict | None,
+        generates: Callable[[str], bool | None],
         unlisted: Callable[[str], str],
     ) -> None:
         """Record one planned resource and the fields that relate it.
 
-        unlisted says what is wrong with an unknown block that the
-        configuration section does not list, or "" where nothing writes it.
+        generates says whether a dynamic block writes the blocks of a type, or
+        None where that is not known. unlisted says what is wrong with an
+        unknown block that the configuration section does not list, or ""
+        where nothing writes it.
         """
 
         def field(name: str, report: bool = True):
@@ -407,7 +443,19 @@ class _PlannedIam:
             if computed("inline_policy"):
                 problem = unlisted("inline_policy")
             blocks = self.blocks(address, values, masks, problem)
-            self.roles.append((node_id, label, address, evidence, managed, blocks))
+            filled = set()
+            if _unwritten(expressions, "managed_policy_arns"):
+                filled.add("managed_policy_arns")
+            # The configuration section lists every argument, and not every
+            # block, so that a block is absent there says too little.
+            if (
+                _unwritten(expressions, "inline_policy")
+                and generates("inline_policy") is False
+            ):
+                filled.add("inline_policy")
+            self.roles.append(
+                (node_id, label, address, evidence, managed, blocks, name, filled)
+            )
         elif resource_type == "aws_iam_policy":
             node_id = declare(
                 "boundary:iam_policy:",
@@ -597,7 +645,20 @@ class _PlannedIam:
                 separate.add((role_id, known))
             self.inline_policy(role_id, node_id, name, metadata, evidence)
 
-        for role_id, label, address, evidence, managed, blocks in self.roles:
+        for role in self.roles:
+            role_id, label, address, evidence, managed, blocks, name, filled = role
+            if "managed_policy_arns" in filled and _string_list(managed):
+                managed = [
+                    arn
+                    for arn in managed
+                    if not self.detached("aws_iam_role_policy_attachment", name, arn)
+                ]
+            if "inline_policy" in filled:
+                blocks = [
+                    (policy, metadata)
+                    for policy, metadata in blocks
+                    if not self.detached("aws_iam_role_policy", name, policy)
+                ]
             unread = []
             if managed is WITHHELD or managed is None:
                 pass
@@ -815,6 +876,13 @@ def parse_terraform_plan(
         gaps.append(CoverageGap(code, path.name, address, message))
 
     iam = _PlannedIam(nodes, record_gap)
+    for change in data["resource_changes"]:
+        # Not a resource that is created again, and not one that Terraform
+        # forgets, which stays as it is.
+        if change.get("deposed") is None and change["change"].get("actions") == [
+            "delete"
+        ]:
+            iam.destroy(change.get("type"), change["change"].get("before"))
     # The buckets and tables of the plan, which IAM alone reaches.
     granted: list[Declared] = []
     # The domains of the plan, and the access policies that are resources of
@@ -869,6 +937,11 @@ def parse_terraform_plan(
         actions = change.get("actions")
         created = isinstance(actions, list) and "create" in actions
 
+        def generates(block: str) -> bool | None:
+            if configuration is None:
+                return None
+            return configuration.generates(calls, resource_type, name, block)
+
         def unlisted(block: str) -> str:
             """Why an unknown block that the configuration section does not
             list is a gap, or "" where nothing writes it.
@@ -877,9 +950,7 @@ def parse_terraform_plan(
             provider keeps the blocks that it has, so an unknown one is
             written. For a new resource only the files can tell.
             """
-            generated: bool | None = not created
-            if configuration is not None:
-                generated = configuration.generates(calls, resource_type, name, block)
+            generated = generates(block) if configuration is not None else not created
             if generated is None:
                 return (
                     f"Planned field {block} is unknown, and the role is not in the "
@@ -1020,6 +1091,7 @@ def parse_terraform_plan(
                 values,
                 masks,
                 _expressions(written, resource_type, name),
+                generates,
                 unlisted,
             )
         elif resource_type == "aws_security_group":

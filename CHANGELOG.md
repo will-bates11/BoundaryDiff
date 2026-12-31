@@ -17,6 +17,9 @@ and such changes are called out below.
 
 ### Fixed
 
+- A plan scan no longer relates a role to a managed policy whose attachment
+  the plan destroys, or, with `--terraform-configuration`, to an inline policy
+  whose resource the plan destroys. The role lists both until the next plan.
 - Inline policies of an existing role that a plan leaves unknown are a
   coverage gap. They were read as no inline policy when a `dynamic` block
   generates them.

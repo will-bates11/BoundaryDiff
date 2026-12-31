@@ -1168,9 +1168,17 @@ resource "aws_lambda_function" "deploy" {
   - For a role that exists, the provider lists what the role had when it was
     last read, including policies that were attached outside the
     configuration. An inline policy that has its own `aws_iam_role_policy`
-    in the plan is one node, that of the resource. A policy whose resource
-    the plan destroys stays listed until the next plan
-    ([#78](https://github.com/will-bates11/BoundaryDiff/issues/78)).
+    in the plan is one node, that of the resource.
+  - That list still has a policy whose own resource the same plan destroys.
+    An entry of `managed_policy_arns` is left out when the plan destroys the
+    `aws_iam_role_policy_attachment` of that role and ARN. An inline policy
+    is left out when the plan destroys the `aws_iam_role_policy` of that role
+    and name **and** `--terraform-configuration` shows that no `dynamic`
+    block of the role writes it. Without the option it stays, because the
+    plan does not tell a removed policy from one that moved into such a
+    block. A policy also stays when the role writes the argument itself, when
+    another role of the plan has the same name, and when Terraform only
+    forgets the resource (`removed` with `destroy = false`).
   - A `dynamic "inline_policy"` block with a known `for_each` is read block
     by block. While its `for_each` is unknown until apply, the plan of a new
     role is the same as for a role that writes no inline policy. **Name the
@@ -2979,8 +2987,8 @@ Coverage and identity:
   `dynamic "inline_policy"` block of a new role whose `for_each` is unknown
   until apply is read as no inline policy, without a coverage gap (see
   [IAM in a plan](#iam-in-a-plan)).
-- In a plan scan, a role that exists keeps a policy that the same plan detaches
-  ([#78](https://github.com/will-bates11/BoundaryDiff/issues/78)).
+- In a plan scan without `--terraform-configuration`, a role that exists
+  keeps an inline policy whose resource the same plan destroys.
 - Several Kubernetes environments in one scan have to be named with
   `--kubernetes-environment`, each as a directory of complete manifests. The
   scan does not find them itself and does not apply overlays to a base. See
