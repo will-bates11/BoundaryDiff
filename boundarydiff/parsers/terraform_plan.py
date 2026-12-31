@@ -1547,14 +1547,13 @@ def parse_terraform_plan(
         elif resource_type in GRANTED_TYPES:
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
-            stated = available(
-                GRANTED_TYPES[resource_type].name_argument, diagnostic=False
-            )
             granted.append(
                 Declared(
                     node_id,
                     resource_type,
-                    stated if isinstance(stated, str) and stated else None,
+                    GRANTED_TYPES[resource_type].stated(
+                        lambda argument: available(argument, diagnostic=False)
+                    ),
                     address,
                 )
             )

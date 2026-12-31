@@ -83,6 +83,9 @@ rules may change before 1.0.
   - `aws_s3_bucket` and `aws_dynamodb_table`, typed as datastores, with the
     IAM policies whose statements allow reading or writing them (see
     [Buckets and tables](#buckets-and-tables))
+  - `aws_dsql_cluster`, `aws_keyspaces_table`, `aws_timestreamwrite_table`,
+    `aws_s3tables_table_bucket`, and `aws_s3vectors_vector_bucket`, typed as
+    datastores and related to IAM policies in the same way
   - `aws_s3_bucket_policy`, `aws_s3_bucket_acl`,
     `aws_s3_bucket_public_access_block`,
     `aws_s3_account_public_access_block`, and
@@ -858,7 +861,8 @@ it is on the internet:
   that is not written out. An encryption policy lets nobody in and is no gap.
 
 An S3 bucket and a DynamoDB table are datastores that no security group is
-around. IAM alone reaches them, and
+around. IAM alone reaches them, as it does Aurora DSQL clusters, Keyspaces and
+Timestream tables, S3 table buckets, and S3 vector buckets.
 [Buckets and tables](#buckets-and-tables) describes how a policy is related
 to them.
 
@@ -872,10 +876,9 @@ These AWS types are not datastore nodes:
 - `aws_efs_file_system` and `aws_s3files_file_system` are in no security
   group. Their mount targets are typed, and the file systems themselves are
   counted. Their file system policies are not evaluated.
-- Datastores that IAM alone reaches, other than S3 buckets and DynamoDB
-  tables, are counted too: Aurora DSQL, Keyspaces, Timestream for LiveAnalytics,
-  QLDB, S3 Tables, and S3 Vectors
-  ([#88](https://github.com/will-bates11/BoundaryDiff/issues/88)).
+- `aws_qldb_ledger` is counted, because AWS has withdrawn the documentation of
+  the service and its actions cannot be checked. `aws_s3_directory_bucket` is
+  counted too ([#96](https://github.com/will-bates11/BoundaryDiff/issues/96)).
 
 The image list cannot know every datastore, so a workload of any kind or a
 Service can declare what it is with an annotation in its own `metadata`:
@@ -956,6 +959,29 @@ identity:iam_role:app -> boundary:iam_policy_inline:read   crosses_boundary  IAM
 boundary:iam_policy_inline:read -> datastore:aws_s3_bucket:ledger   reads   IAM policy allows reading
 ```
 
+Other datastores that IAM alone reaches are nodes and are related in the same
+way. What this section says of a bucket or a table holds for each, except
+where it names S3 or DynamoDB:
+
+| Type | Service of the actions | Name in the ARN |
+| --- | --- | --- |
+| `aws_s3_bucket` | `s3` | `bucket` |
+| `aws_dynamodb_table` | `dynamodb` | `name` |
+| `aws_dsql_cluster` | `dsql` | `identifier`, which AWS gives and only a plan of an existing cluster knows |
+| `aws_keyspaces_table` | `cassandra` | `keyspace_name` and `table_name` |
+| `aws_timestreamwrite_table` | `timestream` | `database_name` and `table_name` |
+| `aws_s3tables_table_bucket` | `s3tables` | `name` |
+| `aws_s3vectors_vector_bucket` | `s3vectors` | `vector_bucket_name` |
+
+A table of Keyspaces or Timestream that no resource declares has both names in
+its node ID, as in `datastore:aws_keyspaces_table:shop/table/orders`. A
+statement for a keyspace or a database with a wildcard after it is matched
+against the tables in it, and one for the keyspace or the database alone names
+no table. In source mode the ARN of an `aws_s3vectors_index` or an
+`aws_s3tables_table` stands for the bucket that it is in, and a reference to
+the name or the ARN of an `aws_keyspaces_keyspace` or an
+`aws_timestreamwrite_database` for the literal name that it has.
+
 The documents are those of `aws_iam_policy`, `aws_iam_role_policy`, and the
 `inline_policy` blocks of a role, written in any of the ways that the scan
 reads a document. The trust policy of a role says who may use the role and
@@ -965,13 +991,17 @@ is not read for this.
   `IAM policy allows reading`, `writes` with `IAM policy allows writing`, or
   one of each. The name of the action decides. An action of the service
   whose name starts with `Get`, `List`, `Describe`, `BatchGet`, `Query`,
-  `Scan`, `ConditionCheck`, or `PartiQLSelect` reads. Every other action
+  `Scan`, `ConditionCheck`, or `PartiQLSelect` reads, and so does one that
+  starts with `Select` for Keyspaces, and with `Select`, `PrepareQuery`, or
+  `Unload` for Timestream. `dsql:DbConnect` and `dsql:DbConnectAdmin` open a
+  connection and count as both, because the database decides what the role
+  that connects may do. Every other action
   writes, which includes deleting, tagging, and changing the configuration
   or the policy of the datastore, so an action that the list does not know
   is not shown as less than it is. A wildcard counts for everything it can
   match: `s3:Get*` reads, `s3:Put*` writes, and `s3:*`, `*`, and `s3:*Object`
-  do both. Only actions of `s3` relate a policy to a bucket and only actions
-  of `dynamodb` to a table. A `NotAction` allows both, unless it lists the
+  do both. Only actions of its own service relate a policy to a datastore. A
+  `NotAction` allows both, unless it lists the
   whole service (`s3:*`) or `*`.
 - **A `Resource` that names one datastore.** A reference to the `arn` of a
   declared bucket or table, with or without a path after it, as in
@@ -1028,6 +1058,10 @@ is not read for this.
   | `AmazonDynamoDBFullAccess`, `AmazonDynamoDBFullAccess_v2` | | reads, writes |
   | `AmazonDynamoDBReadOnlyAccess` | | reads |
 
+  `AdministratorAccess` and `PowerUserAccess` are also related to the other
+  types of this section, as reads and writes. The rest of the table is about
+  S3 and DynamoDB alone.
+
   Any other managed policy is related to nothing and is no coverage gap. That
   includes those that read names and configurations alone, such as
   `ViewOnlyAccess`, and those that reach buckets of a certain name, such as
@@ -1041,7 +1075,7 @@ is not read for this.
 
 A `Resource` that the scan cannot match is the coverage gap
 `terraform.datastore_grant_unresolved`, recorded once for a policy and a
-cause, and only for a statement whose actions cover S3 or DynamoDB:
+cause, and only for a statement whose actions cover one of the services above:
 
 - a variable, a module output, a data source whose name argument is not a
   literal or that looks up something else, a function call, or an
@@ -1061,7 +1095,7 @@ cause, and only for a statement whose actions cover S3 or DynamoDB:
 
 A reference to the `arn` of a managed resource of another service, such as
 `aws_kms_key.ledger.arn`, is not a bucket or a table and is no gap. A
-reference to another resource of S3 or DynamoDB, such as
+reference to another resource of one of the services, such as
 `aws_s3_object.report.arn`, or to any other attribute, is a value that is
 not written out. A document that the scan cannot read at all is
 `terraform.iam_policy_unresolved` and is not reported a second time.
@@ -3305,9 +3339,11 @@ Detection:
   resource is not typed.
 - Terraform datastores are typed only for the types listed under
   [Datastores](#datastores) and [Buckets and tables](#buckets-and-tables).
-  The datastores that IAM alone reaches, other than buckets and tables
-  ([#88](https://github.com/will-bates11/BoundaryDiff/issues/88)), are counted
-  as not modeled.
+  S3 directory buckets ([#96](https://github.com/will-bates11/BoundaryDiff/issues/96))
+  and QLDB ledgers are counted as not modeled.
+- The policies on DSQL clusters, S3 table buckets and their tables, and S3
+  vector buckets are coverage gaps
+  ([#95](https://github.com/will-bates11/BoundaryDiff/issues/95)).
 - A database proxy or a VPC endpoint is typed as a datastore without a
   relationship to the datastore behind it.
 - An OpenSearch Serverless collection is not related to the principals of its

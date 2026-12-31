@@ -1,6 +1,6 @@
 import posixpath
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Dict, List
 
 import hcl2
@@ -52,10 +52,13 @@ from boundarydiff.parsers.domain_access import (
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
+    LOOKED_UP_TYPES,
     NAME,
+    RELATED_ARGUMENTS,
     UNRESOLVED,
     Declarations,
     Declared,
+    container_name,
     datastore_grants,
     gap_messages,
     grant_edges,
@@ -549,14 +552,21 @@ def declared_datastore(
     resource: Dict[str, Any],
     scope: str,
     follow: Callable[..., Any],
+    related: Mapping[tuple[str, str], Any],
 ) -> Declared:
-    """A bucket or table that a directory declares."""
-    name = follow(resource.get(GRANTED_TYPES[resource_type].name_argument))
-    written = isinstance(name, str) and name and "${" not in name
+    """A bucket or table that a directory declares.
+
+    related holds the names of the keyspaces and databases of the directory.
+    """
+
+    def stated(argument: str) -> Any:
+        value = follow(resource.get(argument))
+        return container_name(value, related) or value
+
     return Declared(
         f"datastore:{resource_type}:{scoped(scope, label)}",
         resource_type,
-        name if written else None,
+        GRANTED_TYPES[resource_type].stated(stated),
         label,
     )
 
@@ -578,7 +588,9 @@ def buckets_by_name(modules: Dict[str, list[tuple[str, dict]]]) -> Dict[str, lis
                 ):
                     if not isinstance(resource, dict):
                         continue
-                    item = declared_datastore(BUCKET, label, resource, scope, follow)
+                    item = declared_datastore(
+                        BUCKET, label, resource, scope, follow, {}
+                    )
                     if item.name:
                         found.setdefault(item.name, []).append(item.node_id)
     return found
@@ -591,7 +603,8 @@ def looked_up_names(
     found: Dict[tuple[str, str], Any] = {}
     for _, content in parsed:
         for entry in _as_list(content.get("data")):
-            for resource_type, kind in GRANTED_TYPES.items():
+            for resource_type in LOOKED_UP_TYPES:
+                kind = GRANTED_TYPES[resource_type]
                 sources = entry.get(resource_type) if isinstance(entry, dict) else None
                 for label, body in (
                     sources.items() if isinstance(sources, dict) else ()
@@ -602,6 +615,22 @@ def looked_up_names(
                         else None
                     )
                     _declare(found, (resource_type, label), name)
+    return found
+
+
+def related_arguments(
+    parsed: list[tuple[str, dict]], follow: Callable[..., Any]
+) -> Dict[tuple[str, str], Any]:
+    """What the resources state that a datastore is in, or that are in one."""
+    found: Dict[tuple[str, str], Any] = {}
+    for _, content in parsed:
+        for entry in _as_list(content.get("resource")):
+            for resource_type, argument in RELATED_ARGUMENTS.items():
+                items = entry.get(resource_type) if isinstance(entry, dict) else None
+                for label, body in items.items() if isinstance(items, dict) else ():
+                    if isinstance(body, dict):
+                        named = follow(body.get(argument))
+                        _declare(found, (resource_type, label), named)
     return found
 
 
@@ -649,6 +678,7 @@ def _parse_module(
     # Map "resource_type.resource_name" -> Node ID
     resource_map: Dict[str, str] = {}
     follow = named_values(parsed)
+    related = related_arguments(parsed, follow)
 
     # Secondary processing structures
     sg_rules: List[Dict[str, Any]] = []
@@ -952,7 +982,12 @@ def _parse_module(
 
                         elif resource_type in GRANTED_TYPES:
                             item = declared_datastore(
-                                resource_type, resource_name, resource, scope, follow
+                                resource_type,
+                                resource_name,
+                                resource,
+                                scope,
+                                follow,
+                                related,
                             )
                             _add_node(
                                 nodes_by_id,
@@ -1757,7 +1792,7 @@ def _parse_module(
 
     # Process what the policy documents allow on buckets and tables. A trust
     # policy says who may use a role and grants nothing on a datastore.
-    grantable = Declarations(granted, reserved, elsewhere, looked_up)
+    grantable = Declarations(granted, reserved, elsewhere, looked_up, related)
     for policy_node_id, (file_path, resource_name) in grant_documents.items():
         # A policy that the directory declares under the name of a managed one
         # has its node, and what is written out counts.

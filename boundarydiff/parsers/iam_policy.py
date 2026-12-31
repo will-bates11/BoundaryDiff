@@ -49,7 +49,15 @@ MANAGED_ACCESS: dict[str, tuple[str, ...]] = {
     "AmazonS3FullAccess": ("s3:*",),
     "AmazonS3ReadOnlyAccess": ("s3:Get*", "s3:List*"),
     # Everything but IAM, Organizations and account management.
-    "PowerUserAccess": ("dynamodb:*", "s3:*"),
+    "PowerUserAccess": (
+        "cassandra:*",
+        "dsql:*",
+        "dynamodb:*",
+        "s3:*",
+        "s3tables:*",
+        "s3vectors:*",
+        "timestream:*",
+    ),
     "ReadOnlyAccess": ("dynamodb:Get*", "dynamodb:Scan", "s3:Get*", "s3:List*"),
     "job-function/DataScientist": ("dynamodb:*", "s3:Get*", "s3:PutObject"),
     "job-function/DatabaseAdministrator": ("dynamodb:*", "s3:Get*", "s3:PutObject*"),

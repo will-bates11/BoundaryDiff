@@ -1,7 +1,9 @@
-"""Buckets and tables, and the IAM statements that grant access to them.
+"""Buckets, tables and the like, and the IAM statements that grant access.
 
 An S3 bucket and a DynamoDB table are in no security group: IAM alone decides
-what reaches them. Each is a datastore node, and a policy document is related
+what reaches them. So it is for the clusters of Aurora DSQL, the tables of
+Keyspaces and Timestream, and the buckets of S3 Tables and S3 Vectors, and
+what is said of a bucket or table below holds for each. Each is a datastore node, and a policy document is related
 to the ones that its Allow statements name, as reads, as writes, or as both.
 
 A relationship says what the document allows. What a Deny, a Condition, a
@@ -30,33 +32,114 @@ class GrantedType:
     # Whether the ARN carries a region and an account. An S3 ARN with either
     # is an access point or a job, and not a bucket.
     regional: bool = True
+    # For one whose ARN holds the name of what it is in before its own: the
+    # argument for that name, and what stands between the two. Both and what
+    # is between them are then the name of it here.
+    container_argument: str = ""
+    between: str = ""
 
     def arn(self, name: str) -> str:
         return f"arn:aws:{self.service}:::{self.prefix}{name}"
+
+    def stated(self, value_of: Callable[[str], Any]) -> str | None:
+        """The name, where the arguments write it out."""
+        names = [
+            value_of(argument)
+            for argument in (self.container_argument, self.name_argument)
+            if argument
+        ]
+        if all(isinstance(name, str) and name and "${" not in name for name in names):
+            return self.between.join(names)
+        return None
+
+    def end(self, resource: str) -> int:
+        """Where the name ends in the resource part of an ARN: at the first
+        slash after it."""
+        end = resource.find("/", len(self.prefix))
+        if end >= 0 and self.between:
+            end = resource.find("/", end + len(self.between))
+        return len(resource) if end < 0 else end
 
 
 GRANTED_TYPES: Dict[str, GrantedType] = {
     "aws_s3_bucket": GrantedType("s3", "bucket", "bucket", regional=False),
     "aws_dynamodb_table": GrantedType("dynamodb", "name", "table", "table/"),
+    # AWS gives a cluster its identifier, so only a plan can know it.
+    "aws_dsql_cluster": GrantedType("dsql", "identifier", "cluster", "cluster/"),
+    "aws_keyspaces_table": GrantedType(
+        "cassandra",
+        "table_name",
+        "table",
+        "/keyspace/",
+        container_argument="keyspace_name",
+        between="/table/",
+    ),
+    "aws_timestreamwrite_table": GrantedType(
+        "timestream",
+        "table_name",
+        "table",
+        "database/",
+        container_argument="database_name",
+        between="/table/",
+    ),
+    "aws_s3tables_table_bucket": GrantedType(
+        "s3tables", "name", "table bucket", "bucket/"
+    ),
+    "aws_s3vectors_vector_bucket": GrantedType(
+        "s3vectors", "vector_bucket_name", "vector bucket", "bucket/"
+    ),
 }
 # The one of them whose name no other has, in any account or region. A table of
 # a name can exist in each, and two directories can be two of those.
 BUCKET = "aws_s3_bucket"
 # The attributes of a bucket or table that are an ARN of it or of a part
 # of it.
-ARN_ATTRIBUTES = ("arn", "stream_arn")
+ARN_ATTRIBUTES = ("arn", "stream_arn", "vector_bucket_arn")
+# The resources whose ARN is that of one of them with more after it -> the
+# type of that one, the argument that names it or holds its ARN, and the
+# attribute that is the ARN of the part.
+PART_OF = {
+    "aws_s3tables_table": ("aws_s3tables_table_bucket", "table_bucket_arn", "arn"),
+    "aws_s3vectors_index": (
+        "aws_s3vectors_vector_bucket",
+        "vector_bucket_name",
+        "index_arn",
+    ),
+}
+# What the tables with two names are in -> the argument for its name, the type
+# of the tables, and what its ARN ends with.
+CONTAINERS = {
+    "aws_keyspaces_keyspace": ("name", "aws_keyspaces_table", "/"),
+    "aws_timestreamwrite_database": (
+        "database_name",
+        "aws_timestreamwrite_table",
+        "",
+    ),
+}
+# Type -> the argument of it that a reading of the grants needs, for the types
+# that are no datastore of their own.
+RELATED_ARGUMENTS = {
+    **{part: argument for part, (_, argument, _) in PART_OF.items()},
+    **{container: argument for container, (argument, _, _) in CONTAINERS.items()},
+}
 # The types of the other resources of those services. The ARN of one, such
 # as an object or an access point, names a bucket or a table.
-SERVICE_TYPES = ("aws_s3", "aws_dynamodb")
+SERVICE_TYPES = (
+    "aws_dsql",
+    "aws_dynamodb",
+    "aws_keyspaces",
+    "aws_s3",
+    "aws_timestreamwrite",
+)
 
 READING = "IAM policy allows reading"
 WRITING = "IAM policy allows writing"
 REASONS = {EdgeType.READS: READING, EdgeType.WRITES: WRITING}
 UNRESOLVED = "terraform.datastore_grant_unresolved"
 NOT_WRITTEN = "a Resource is not written out"
-NOT_DECLARED = "a Resource refers to a bucket or table that is not declared"
+NOT_DECLARED = "a Resource refers to a datastore that is not declared"
 NOT_AN_ARN = "a Resource with a wildcard is not an ARN"
-TOO_MANY = "the statements are too many to match against the buckets and tables"
+TOO_MANY = "the statements are too many to match against the datastores"
 
 # Characters that matching the statements of one directory or one plan may
 # examine. Source files and plans are untrusted input, and a pattern of many
@@ -79,6 +162,16 @@ READ_ACTIONS = (
     "scan",
 )
 
+# The words of one service for reading. In another they can mean anything.
+SERVICE_READS = {
+    "cassandra": ("select",),
+    # Unload reads a table and writes to a bucket, which is an action of S3.
+    "timestream": ("preparequery", "select", "unload"),
+}
+# The start of the name of an action that reads and writes. What a connection
+# may do is up to the database.
+SERVICE_CONNECTS = {"dsql": ("dbconnect",)}
+
 # Stand-ins for the parts of a Resource that are not text. None of them is a
 # character of an ARN, and a Resource that holds one is not read.
 INTERPOLATED = "\x00"
@@ -91,9 +184,12 @@ REFERENCE = re.compile(
     r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)(?:\[[^\[\]]*\])?"
     r"((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}"
 )
+# The data sources that look one up by the argument that also names it in a
+# resource.
+LOOKED_UP_TYPES = (BUCKET, "aws_dynamodb_table")
 # A data source that looks up a bucket or a table, and the attribute of it.
 DATA_REFERENCE = re.compile(
-    r"\$\{\s*data\.(" + "|".join(GRANTED_TYPES) + r")\.([A-Za-z_][A-Za-z0-9_-]*)"
+    r"\$\{\s*data\.(" + "|".join(LOOKED_UP_TYPES) + r")\.([A-Za-z_][A-Za-z0-9_-]*)"
     r"(?:\[[^\[\]]*\])?\.([A-Za-z_][A-Za-z0-9_]*)\s*\}"
 )
 # The name of a bucket or a table. A star or a slash in the place of one would
@@ -138,13 +234,16 @@ class Declarations:
         reserved: Iterable[str] = (),
         elsewhere: Mapping[str, List[str]] | None = None,
         looked_up: Mapping[tuple[str, str], Any] | None = None,
+        related: Mapping[tuple[str, str], Any] | None = None,
     ) -> None:
         """reserved holds node IDs that a datastore outside this directory
         has and that a bucket or table of that name must not be given.
         elsewhere holds the nodes of the buckets that carry a name in any
         directory of the scan. looked_up holds the name that each data source
-        of a bucket or table states, by its type and label.
+        of a bucket or table states, by its type and label. related holds
+        what each resource of RELATED_ARGUMENTS states, in the same way.
         """
+        self.related = related or {}
         self.elsewhere = elsewhere or {}
         self.looked_up = looked_up or {}
         items = list(declared)
@@ -298,18 +397,32 @@ def access_kinds(statement: dict, service: str) -> set:
             return set()
         return {EdgeType.READS, EdgeType.WRITES}
     kinds = set()
+    reading = READ_ACTIONS + SERVICE_READS.get(service, ())
+    connecting = SERVICE_CONNECTS.get(service, ())
     for action in filter(None, map(_action, _strings(statement.get("Action")))):
         named, name = action
         if not _matches(named, service):
             continue
-        if name.startswith(READ_ACTIONS):
+        if name.startswith(reading):
             # A wildcard after such a start matches only names with it.
             kinds.add(EdgeType.READS)
             continue
         kinds.add(EdgeType.WRITES)
-        if any(_may_match_under(name, start) for start in READ_ACTIONS):
+        if any(_may_match_under(name, start) for start in reading + connecting):
             kinds.add(EdgeType.READS)
     return kinds
+
+
+def container_name(value: Any, related: Mapping[tuple[str, str], Any]) -> str | None:
+    """The name of a keyspace or a database, for a reference to that name."""
+    match = REFERENCE.fullmatch(value) if isinstance(value, str) else None
+    if match is None or match.group(1) not in CONTAINERS:
+        return None
+    resource_type, label, attribute = match.groups()
+    if attribute != f".{CONTAINERS[resource_type][0]}":
+        return None
+    name = related.get((resource_type, label))
+    return name if isinstance(name, str) and NAME.fullmatch(name) else None
 
 
 def _written(value: str, declared: Declarations) -> str:
@@ -329,6 +442,17 @@ def _written(value: str, declared: Declarations) -> str:
     def replaced(match: re.Match) -> str:
         resource_type, label = match.group(1), match.group(2)
         attribute = match.group(3).lstrip(".")
+        if resource_type in PART_OF:
+            return part(resource_type, label, attribute)
+        if resource_type in CONTAINERS:
+            argument, inside, end = CONTAINERS[resource_type]
+            name = container_name(match.group(), declared.related)
+            if name is None and attribute == "arn":
+                name = container_name(
+                    f"${{{resource_type}.{label}.{argument}}}", declared.related
+                )
+                name = name and GRANTED_TYPES[inside].arn(name) + end
+            return name or INTERPOLATED
         kind = GRANTED_TYPES.get(resource_type)
         if kind is None:
             # Only the ARN of a resource of another service is known to name
@@ -342,9 +466,28 @@ def _written(value: str, declared: Declarations) -> str:
         token = declared.tokens.get((resource_type, label), UNDECLARED)
         if attribute in ARN_ATTRIBUTES:
             return kind.arn(token)
-        if attribute in ("id", kind.name_argument):
+        # The ID that Terraform gives one with two names is neither.
+        if attribute == kind.name_argument or (
+            attribute == "id" and not kind.container_argument
+        ):
             return token
         return INTERPOLATED
+
+    def part(resource_type: str, label: str, attribute: str) -> str:
+        """The ARN of a part, as that of what it is in with a slash."""
+        whole, argument, arn = PART_OF[resource_type]
+        named = declared.related.get((resource_type, label))
+        if attribute != arn or not isinstance(named, str):
+            return INTERPOLATED
+        if any(f"{inner}." in named for inner in PART_OF):
+            # No part is in another, and one could be written to be in itself.
+            return INTERPOLATED
+        if any(stand_in in named for stand_in in STAND_INS):
+            return INTERPOLATED
+        named = _written(named, declared)
+        if not argument.endswith("_arn"):
+            named = GRANTED_TYPES[whole].arn(named)
+        return f"{named}/{INTERPOLATED}"
 
     text = REFERENCE.sub(replaced, DATA_REFERENCE.sub(looked_up, value))
     previous = None
@@ -384,9 +527,13 @@ def _pattern(
         _matches(region, "", cost) and _matches(account, "", cost)
     ):
         return None, ""
-    # The name ends at the first slash after what stands before it.
-    cut = resource.find("/", len(kind.prefix))
-    name, rest = (resource, "") if cut < 0 else (resource[:cut], resource[cut:])
+    cut = kind.end(resource)
+    name, rest = resource[:cut], resource[cut:]
+    if kind.between:
+        # A reference in the place of the second name stands for both.
+        _, between, second = name.rpartition(kind.between)
+        if between and MARKED.fullmatch(second):
+            name = kind.prefix + second
     if UNDECLARED in name:
         return None, NOT_DECLARED
     if INTERPOLATED in name or OTHER_RESOURCE in name:
@@ -414,8 +561,11 @@ def _stated_name(pattern: str, kind: GrantedType) -> str:
     """
     if not pattern.startswith(kind.prefix):
         return ""
-    name = pattern[len(kind.prefix) :].split("/", 1)[0]
-    return "" if "*" in name or "?" in name else name
+    name = pattern[len(kind.prefix) : kind.end(pattern)]
+    if "*" in name or "?" in name:
+        return ""
+    # With one name of two it is about what the table is in.
+    return name if kind.between in name or MARKED.fullmatch(name) else ""
 
 
 def datastore_grants(

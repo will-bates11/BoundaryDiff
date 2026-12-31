@@ -9,6 +9,13 @@ and such changes are called out below.
 
 ### Added
 
+- `aws_dsql_cluster`, `aws_keyspaces_table`, `aws_timestreamwrite_table`,
+  `aws_s3tables_table_bucket`, and `aws_s3vectors_vector_bucket` are
+  datastores, and the IAM policies that allow reading or writing one are
+  related to it, in a source scan and with `--terraform-plan`. They were
+  counted. A `Resource` that cannot be matched is a
+  `terraform.datastore_grant_unresolved` coverage gap for the actions of
+  these services too. See [Buckets and tables](README.md#buckets-and-tables).
 - AWS file systems are datastores, in a source scan and with
   `--terraform-plan`: `aws_efs_mount_target`, `aws_s3files_mount_target`,
   `aws_fsx_lustre_file_system`, `aws_fsx_ontap_file_system`,
@@ -21,7 +28,12 @@ and such changes are called out below.
 
 ### Changed
 
-- The first diff across this upgrade reports every AWS file system as new.
+- `aws_dsql_cluster_policy`, `aws_s3tables_table_bucket_policy`,
+  `aws_s3tables_table_policy`, and `aws_s3vectors_vector_bucket_policy` are
+  `terraform.resource_type_unmodeled` coverage gaps. They were counted
+  without one, and `--require-complete` now fails for a scan that holds one.
+- The first diff across this upgrade reports every AWS file system and every
+  datastore of the types above as new, with the grants on it.
 - A Kubernetes workload that runs a message broker (Kafka, RabbitMQ, Redpanda,
   Pulsar, or ActiveMQ) is a datastore, as the brokers of AWS are, and so is a
   Service in front of it. A new path to one scores 3 higher. The first diff

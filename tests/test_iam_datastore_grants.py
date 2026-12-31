@@ -34,7 +34,7 @@ WRITING = "IAM policy allows writing"
 UNRESOLVED = "terraform.datastore_grant_unresolved"
 NOT_WRITTEN = "IAM policy grant is unresolved: a Resource is not written out"
 NOT_DECLARED = (
-    "IAM policy grant is unresolved: a Resource refers to a bucket or table "
+    "IAM policy grant is unresolved: a Resource refers to a datastore "
     "that is not declared"
 )
 NOT_AN_ARN = "IAM policy grant is unresolved: a Resource with a wildcard is not an ARN"
@@ -959,7 +959,7 @@ def test_deny_statement_that_is_not_written_out_is_no_gap(tmp_path):
 
 TOO_MANY = (
     "IAM policy grant is unresolved: the statements are too many to match "
-    "against the buckets and tables"
+    "against the datastores"
 )
 
 
