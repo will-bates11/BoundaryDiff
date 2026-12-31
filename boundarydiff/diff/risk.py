@@ -809,12 +809,19 @@ def _counted(count: int, one: str, several: str) -> str:
     return f"{count} {one if count == 1 else several}"
 
 
-def excluded_inputs_finding(diff: Diff) -> Dict[str, Any] | None:
+def excluded_inputs_finding(
+    diff: Diff, reviewed: Iterable[str] = ()
+) -> Dict[str, Any] | None:
     """The finding for inputs that left the scan while files appeared under
     an excluded path, when both happened and both scans say what they
-    excluded."""
+    excluded. reviewed names files that a policy accepts there."""
     removed = removed_inputs(diff.base_coverage, diff.head_coverage)
-    added = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
+    accepted = set(reviewed)
+    added = [
+        name
+        for name in new_excluded_inputs(diff.base_coverage, diff.head_coverage)
+        if name not in accepted
+    ]
     if not removed or not added:
         return None
     signals: List[str] = []
@@ -834,7 +841,7 @@ def excluded_inputs_finding(diff: Diff) -> Dict[str, Any] | None:
             + f" new under an excluded path ({listed(added)})"
         ),
         "removed_inputs": list(removed),
-        "excluded_inputs": list(added),
+        "excluded_inputs": added,
     }
 
 

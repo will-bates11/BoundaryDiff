@@ -13,6 +13,7 @@ from boundarydiff.diff.risk import (
     SEVERITY_RANK,
     assess_diff_risk,
     compare_severity,
+    excluded_inputs_finding,
     isolation_namespace,
     isolation_state,
     matches_marker,
@@ -49,13 +50,20 @@ RULE_FIELDS = {
 HANDLINGS = ("block", "warn", "allow")
 
 RELATIONSHIP_FIELDS = ("from_node", "to_node", "type")
-EXCEPTION_FIELDS = {"node", *RELATIONSHIP_FIELDS, "reason", "expires"}
+# What an exception can name: exactly one of these sets of fields.
+EXCEPTION_FORMS = (["node"], list(RELATIONSHIP_FIELDS), ["excluded_input"])
+EXCEPTION_FIELDS = {
+    *(field for form in EXCEPTION_FORMS for field in form),
+    "reason",
+    "expires",
+}
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 @dataclass(frozen=True)
 class PolicyException:
-    """A reviewed exception: one node, or one relationship by its nodes and type.
+    """A reviewed exception: one node, one relationship by its nodes and type,
+    or one file under an excluded path.
 
     It names what is accepted and not one state of it, so while it applies
     every change to that node or relationship passes. That is why it has to
@@ -64,20 +72,27 @@ class PolicyException:
 
     node: str | None
     relationship: Tuple[str, str, str] | None
+    excluded_input: str | None
     reason: str
     expires: datetime.date | None
 
     @property
+    def kind(self) -> str:
+        if self.excluded_input is not None:
+            return "excluded_input"
+        return "node" if self.relationship is None else "relationship"
+
+    @property
     def subject(self) -> str:
         if self.relationship is None:
-            return str(self.node)
+            return str(self.excluded_input or self.node)
         source, target, edge_type = self.relationship
         return f"{source} -> {target} ({edge_type})"
 
     def record(self, status: str) -> Dict[str, Any]:
         return {
             "status": status,
-            "kind": "node" if self.relationship is None else "relationship",
+            "kind": self.kind,
             "subject": self.subject,
             "reason": self.reason,
             "expires": None if self.expires is None else self.expires.isoformat(),
@@ -121,11 +136,11 @@ def _read_exceptions(entries: Any) -> List[PolicyException]:
             raise ValueError(f"Exception {index} must be a mapping")
         if set(entry) - EXCEPTION_FIELDS:
             raise ValueError(f"Exception {index} has unknown settings")
-        named = [key for key in ("node", *RELATIONSHIP_FIELDS) if key in entry]
-        if named != ["node"] and named != list(RELATIONSHIP_FIELDS):
+        named = [key for form in EXCEPTION_FORMS for key in form if key in entry]
+        if named not in EXCEPTION_FORMS:
             raise ValueError(
                 f"Exception {index} must name a node, or a relationship by "
-                "from_node, to_node, and type"
+                "from_node, to_node, and type, or a file by excluded_input"
             )
         for key in named:
             value = entry[key]
@@ -142,18 +157,22 @@ def _read_exceptions(entries: Any) -> List[PolicyException]:
         expires = _expiry(entry["expires"], index) if "expires" in entry else None
         relationship = (
             None
-            if named == ["node"]
+            if "type" not in entry
             else (entry["from_node"], entry["to_node"], entry["type"])
         )
         # One entry for one thing, so that what is reported as applied is the
         # reason and the expiry that decided.
-        key = relationship or entry["node"]
+        key = tuple((field, entry[field]) for field in named)
         if key in seen:
             raise ValueError(f"Exception {index} repeats exception {seen[key]}")
         seen[key] = index
         exceptions.append(
             PolicyException(
-                entry.get("node"), relationship, " ".join(reason.split()), expires
+                entry.get("node"),
+                relationship,
+                entry.get("excluded_input"),
+                " ".join(reason.split()),
+                expires,
             )
         )
     return exceptions
@@ -275,10 +294,14 @@ def check_policy(
         (edge.from_node, edge.to_node, edge.type.value) for edge in diff.added_edges
     }
     added_nodes = {node.id for node in diff.added_nodes}
+    new_files = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
+    reviewed_files: set[str] = set()
     excepted_edges: set[Tuple[str, str, str]] = set()
     excepted_nodes: set[str] = set()
     for exception in declared:
-        if exception.relationship is None:
+        if exception.excluded_input is not None:
+            met = exception.excluded_input in new_files
+        elif exception.relationship is None:
             met = exception.node in added_nodes
         else:
             met = exception.relationship in added_edges
@@ -288,9 +311,13 @@ def check_policy(
             continue
         # An exception applies through the day it names.
         expired = exception.expires is not None and day > exception.expires
-        if not expired and exception.relationship is None:
+        if expired:
+            pass
+        elif exception.excluded_input is not None:
+            reviewed_files.add(exception.excluded_input)
+        elif exception.relationship is None:
             excepted_nodes.add(str(exception.node))
-        elif not expired:
+        else:
             excepted_edges.add(exception.relationship)
         if exceptions is not None:
             exceptions.append(exception.record("expired" if expired else "applied"))
@@ -302,14 +329,25 @@ def check_policy(
                 finding.get("to_node"),
                 finding.get("edge_type"),
             ) in excepted_edges
+        if finding.get("kind") == "inputs":
+            return excluded_inputs_finding(diff, reviewed_files) is None
         return finding.get("kind") == "node" and finding.get("id") in excepted_nodes
 
     # The findings the score and severity rules count. An excepted node or
     # relationship is not evaluated by any rule, so its finding is not here.
+    # The finding for excluded files is, for as long as one was not reviewed.
     excepted_score = sum(
         int(finding.get("score", 0)) for finding in findings if set_aside(finding)
     )
-    findings = [finding for finding in findings if not set_aside(finding)]
+    findings = [
+        (
+            excluded_inputs_finding(diff, reviewed_files)
+            if reviewed_files and finding.get("kind") == "inputs"
+            else finding
+        )
+        for finding in findings
+        if not set_aside(finding)
+    ]
 
     risk_by_edge = {}
     for finding in findings:
@@ -505,7 +543,7 @@ def check_policy(
                 else:
                     continue
                 violations.append(_violation(rule_type, message, "high", 7))
-            added = new_excluded_inputs(diff.base_coverage, diff.head_coverage)
+            added = [name for name in new_files if name not in reviewed_files]
             if added:
                 count = "1 file is" if len(added) == 1 else f"{len(added)} files are"
                 violations.append(
@@ -515,7 +553,7 @@ def check_policy(
                         "high",
                         7,
                         {
-                            "excluded_inputs": list(added),
+                            "excluded_inputs": added,
                             "evidence": [{"file": name} for name in added],
                         },
                     )

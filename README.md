@@ -225,22 +225,27 @@ exceptions:
     expires: 2027-06-30
   - node: endpoint:www.example.com
     reason: Hostname of the public website
+  - excluded_input: chart/templates/web.yaml
+    reason: Reviewed in the chart migration, CI scans the rendered output
+    expires: 2027-03-31
 ```
 
-An entry names a relationship by `from_node`, `to_node`, and `type`, or a
-node by `node`. The IDs are those of `diff.json` and `diff.md`, and they are
-compared exactly: there are no patterns.
+An entry names a relationship by `from_node`, `to_node`, and `type`, a node by
+`node`, or a file under an excluded path by `excluded_input`. The IDs are those
+of `diff.json` and `diff.md`, the file is named as in the
+`coverage.excluded_inputs` of the head, and all of them are compared exactly:
+there are no patterns.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `from_node`, `to_node`, `type` | all three, or `node` | The relationship that is accepted. `type` is a relationship type, such as `calls`. |
-| `node` | or the three above | The node that is accepted. |
+| `from_node`, `to_node`, `type` | all three, or one of the next two | The relationship that is accepted. `type` is a relationship type, such as `calls`. |
+| `node` | or another form | The node that is accepted. |
+| `excluded_input` | or another form | The file that is accepted under an excluded path (see [Files that appear under an excluded path](#files-that-appear-under-an-excluded-path)). |
 | `reason` | yes | Why it is accepted. It is shown wherever the exception is used. |
-| `expires` | no | The last day the exception applies, as `YYYY-MM-DD`. The day is compared in UTC. From the next day on, the rules evaluate the node or relationship again. |
+| `expires` | no | The last day the exception applies, as `YYYY-MM-DD`. The day is compared in UTC. From the next day on, the rules evaluate what it names again. |
 
-Unknown fields are rejected, and so are an entry that names both a node and a
-relationship or neither, an `expires` that is not a date, and a second entry
-for the same node or relationship.
+Unknown fields are rejected, and so are an entry that names two of the three or
+none, an `expires` that is not a date, and a second entry for the same thing.
 
 While an exception applies:
 
@@ -250,6 +255,10 @@ While an exception applies:
 - `max_total_risk_score`, `block_severity_at_or_above`, and
   `max_findings_at_or_above` do not count the finding of the node or
   relationship.
+- `no_new_excluded_inputs` does not count the file, and neither does the
+  finding `scan:excluded_inputs`. That finding is counted by the rules above
+  until every new file is accepted. A side that does not record its excluded
+  files is blocked in any case.
 - `require_complete_coverage` and `require_same_version` are unchanged. They
   are about the scans and not about a node or a relationship.
 
@@ -1373,9 +1382,9 @@ directory is no longer evaluated, whatever it declares there. A diff compares
   `1 input is no longer read (db.yaml) and 1 file is new under an excluded path (chart/templates/db.yaml)`,
   and the fields `removed_inputs` and `excluded_inputs` name all of them.
 - The finding counts in the total score and under the severity rules like
-  any other. It names no node and no relationship, so an
-  [exception](#exceptions) cannot set it aside
-  ([#74](https://github.com/will-bates11/BoundaryDiff/issues/74)).
+  any other. An [exception](#exceptions) can name a new file that was
+  reviewed. The policy then does not count that file, nor the finding once
+  every new file is accepted.
 - A new file alone raises no finding, since adding a template to a chart is
   an ordinary change. Neither does an edit or a removal under an excluded
   path, nor an input that is removed while nothing appears there.
@@ -1392,10 +1401,11 @@ rules:
 
 It blocks when the head lists a file under an excluded path that the base
 does not, whether or not an input left the scan, so it also blocks a manifest
-that is written there to begin with. A change that it blocks needs a look at
-the file, or a path for it that the scan reads. The rule has no exception for
-a file that was reviewed
-([#74](https://github.com/will-bates11/BoundaryDiff/issues/74)).
+that is written there to begin with. A change that it blocks needs a path for
+the file that the scan reads, or a look at the file and an
+[exception](#exceptions) with `excluded_input`. The exception accepts the name
+and not the contents, which the scan does not read. Once the file is merged it
+is not new any more, and an edit of it is not reported.
 
 A scan of a version before 0.41.0 that excluded a path records no list. A
 diff with such a scan on either side raises no such finding, and

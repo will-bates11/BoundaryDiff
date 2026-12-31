@@ -24,6 +24,11 @@ and such changes are called out below.
   `cluster_network_rules`. A diff reports a `Deny` that is narrowed, or that an
   `Allow` is put in front of (`cluster_network_deny_narrowed`).
 
+- A policy exception can accept a reviewed file under an excluded path with
+  `excluded_input`. `no_new_excluded_inputs` and the finding
+  `scan:excluded_inputs` then do not count it. See
+  [Exceptions](README.md#exceptions).
+
 ### Changed
 
 - The first diff across this upgrade reports each isolated workload, and each
