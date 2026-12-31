@@ -29,6 +29,7 @@ from boundarydiff.parsers.collection_access import (
     COLLECTION_TYPES,
     ENCRYPTION,
     SECURITY_POLICY,
+    VPC_ENDPOINT,
     Collection,
     Policies,
     Policy,
@@ -962,6 +963,7 @@ def _parse_module(
                                         owner,
                                         document,
                                         value if document is None else document,
+                                        evidence=[Evidence(**owner)],
                                     )
                                 )
                                 continue
@@ -1414,12 +1416,6 @@ def _parse_module(
             )
         )
 
-    for collection in collection_policies.collections:
-        collection.name = written_out(collection.name, stated)
-    edges.extend(collection_policies.relate(nodes_by_id))
-    for owner, code, message in collection_policies.gaps:
-        record_gap(owner, code, message)
-
     # Process workload -> IAM role assumptions
     for binding in workload_role_refs:
         workload_node_id = binding["workload_node_id"]
@@ -1629,7 +1625,7 @@ def _parse_module(
             )
 
     looked_up = looked_up_names(parsed, follow)
-    declared = {item.node_id: item for item in granted}
+    datastore_of = {item.node_id: item for item in granted}
 
     def access_targets(kind: PolicyOf, value: Any) -> list[tuple[str, str, str]]:
         """The datastores that an argument names."""
@@ -1638,13 +1634,13 @@ def _parse_module(
             return []
         text = value.strip()
         found = []
-        if _resolve_ref(text, resource_map) in declared:
+        if _resolve_ref(text, resource_map) in datastore_of:
             found = [_resolve_ref(text, resource_map)]
         elif not kind.by_arn:
             # The same expression as the name. A name is no ARN.
             for resource_type in kind.resource_types:
                 found += written_names.get((resource_type, text), [])
-        items = [declared[node_id] for node_id in found]
+        items = [datastore_of[node_id] for node_id in found]
         if items:
             return [
                 (item.resource_type, item.node_id, item.label)
@@ -1668,7 +1664,7 @@ def _parse_module(
         if resource_type == BUCKET:
             found = found or (elsewhere or {}).get(name, [])
         outside = f"datastore:{resource_type}:{name}"
-        if not found and (outside in declared or outside in reserved):
+        if not found and (outside in datastore_of or outside in reserved):
             # The ID is that of a declared one with another name.
             return []
         return [(resource_type, node_id, name) for node_id in found or [outside]]
@@ -1685,6 +1681,27 @@ def _parse_module(
         if node_id:
             return node_id, named.get(node_id), ""
         return outside_principal(value)
+
+    def endpoint_groups(value: str) -> list[str] | None:
+        """The security groups of a VPC endpoint that a network policy lists."""
+        node_id = declared(value, VPC_ENDPOINT)
+        if node_id:
+            # Nothing but its groups is related to an endpoint.
+            return [edge.from_node for edge in edges if edge.to_node == node_id]
+        # The groups of an endpoint of another stack are not in the scan.
+        return None if "${" in follow(value) else []
+
+    for collection in collection_policies.collections:
+        collection.name = written_out(collection.name, stated)
+    edges.extend(
+        collection_policies.relate(
+            nodes_by_id,
+            lambda principal: named_principal(follow(principal, ROLE_DATA)),
+            endpoint_groups,
+        )
+    )
+    for owner, code, message in collection_policies.gaps:
+        record_gap(owner, code, message)
 
     def switches(resource: Dict[str, Any], certain: bool) -> Dict[str, Any]:
         """What each argument of a public access block says. An argument that

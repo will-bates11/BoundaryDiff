@@ -9,6 +9,12 @@ and such changes are called out below.
 
 ### Added
 
+- The IAM principals and SAML identities of a data access policy of OpenSearch
+  Serverless are related to the collections that it names, as reading, writing,
+  or both, and the security groups of a VPC endpoint that a network policy
+  lists are related to the collection behind it. The node of the collection
+  recorded a hash of each policy alone. The first diff across this upgrade
+  reports these relationships as new. See [Datastores](README.md#datastores).
 - A bucket policy that lets every principal in under a `Condition` on a fixed
   organization, account, principal, VPC, VPC endpoint, resource, or access
   point gives no public exposure, and what the value names is related to the

@@ -178,6 +178,7 @@ READ_ACTIONS = (
 
 # The words of one service for reading. In another they can mean anything.
 SERVICE_READS = {
+    "aoss": ("readdocument",),
     "cassandra": ("select",),
     # Unload reads a table and writes to a bucket, which is an action of S3.
     "timestream": ("preparequery", "select", "unload"),

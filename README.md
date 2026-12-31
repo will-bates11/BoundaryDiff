@@ -844,7 +844,22 @@ it is on the internet:
   public and another does not, AWS makes it public. The dashboard of a
   collection counts like its endpoint.
 - With `AllowFromPublic = false` in every one, VPC endpoints and services
-  alone reach it, and it has no such relationship.
+  alone reach it, and it has no such relationship. The security groups of an
+  `aws_opensearchserverless_vpc_endpoint` that `SourceVPCEs` lists are related
+  to the collection as to a datastore that is in them, by a reference to the
+  endpoint, or with a plan by its ID. An endpoint ID that the scan does not
+  declare relates nothing. A value that is not written out is a
+  `terraform.collection_policy_unresolved` gap.
+- A data access policy that names it (`aws_opensearchserverless_access_policy`)
+  relates each of its principals to it: `reads` with the reason
+  `Data access policy allows reading`, `writes` with
+  `Data access policy allows writing`, or one of each. `aoss:ReadDocument` and
+  the permissions that start with `aoss:Describe` read, `aoss:*` does both,
+  and every other one writes. A role is the node that it has elsewhere in the
+  graph, and a user or a SAML identity is `identity:aws_principal:<principal>`.
+  A new relationship is a high finding (6). It says what the data access
+  policy allows: AWS also asks for `aoss:APIAccessAll` in an IAM policy of the
+  principal, which is not evaluated.
 - A policy names a collection by its name or by the start of one with a `*` at
   the end, as in `collection/logs-*`. A reference to the `name` of a declared
   collection and a local are followed, and any other interpolation is compared
@@ -858,12 +873,11 @@ it is on the internet:
   with a `terraform.plan_value_unavailable` gap. That is the case for one that
   refers to the ID of a VPC endpoint which the same plan creates.
 - The node records `network_policy_sha256` and `access_policy_sha256`, so an
-  edit of a policy that names the collection is a low finding for it. Which
-  principals read or write the data, and which VPC endpoints reach it, is not
-  evaluated ([#93](https://github.com/will-bates11/BoundaryDiff/issues/93)).
+  edit of a policy that names the collection is a low finding for it.
 - A policy that names no collection of its directory, or of the plan, is a
   `terraform.collection_policy_unresolved` gap, and so is a data access policy
-  that is not written out. An encryption policy lets nobody in and is no gap.
+  that is not written out, may name the collection, or has a principal or a
+  permission that is not written out. An encryption policy lets nobody in and is no gap.
 
 An S3 bucket and a DynamoDB table are datastores that no security group is
 around. IAM alone reaches them, as it does Aurora DSQL clusters, Keyspaces and
@@ -3382,9 +3396,10 @@ Detection:
   QLDB ledgers are counted as not modeled.
 - A database proxy or a VPC endpoint is typed as a datastore without a
   relationship to the datastore behind it.
-- An OpenSearch Serverless collection is not related to the principals of its
-  data access policies or to the VPC endpoints of its network policies
-  ([#93](https://github.com/will-bates11/BoundaryDiff/issues/93)).
+- The relationship of a principal to an OpenSearch Serverless collection says
+  what the data access policies allow. The `aoss:APIAccessAll` that the
+  principal needs in an IAM policy as well is not evaluated. See
+  [Datastores](#datastores).
 - A relationship from an IAM policy to a bucket or a table says what the
   document allows. A `Deny`, a `Condition`, a permissions boundary, and a
   service control policy are not evaluated and remove no relationship, and

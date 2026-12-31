@@ -465,8 +465,9 @@ def test_change_of_a_data_access_policy_is_a_change_of_the_collection(tmp_path):
     assert len(node(base).metadata["access_policy_sha256"]) == 64
     assert node(base).metadata == node(same).metadata
     diff = compute_diff(base, head)
-    assert [item.id for item in diff.added_nodes] == [NODE]
-    assert diff.added_edges == []
+    assert {item.id for item in diff.added_nodes} == {NODE, "identity:iam_role:other"}
+    (added,) = diff.added_edges
+    assert (added.from_node, added.type.value) == ("identity:iam_role:other", "reads")
 
 
 def test_change_of_the_vpc_endpoints_is_a_change_of_the_collection(tmp_path):
@@ -507,7 +508,6 @@ def test_policies_of_other_collections_do_not_count(tmp_path):
         "collection/logs",
         "model/logs/*",
         "index/*/*",
-        "index/${var.name}/*",
     ],
 )
 def test_data_access_policy_that_names_the_collection(tmp_path, resource):
@@ -737,3 +737,420 @@ def test_plan_data_access_policy(tmp_path):
     assert "access_policy_sha256" in node(graph).metadata
     assert gaps(graph) == []
     assert [code for code, _, _ in gaps(withheld)] == [UNAVAILABLE]
+
+
+# Whom a data access policy lets in.
+
+READING = "Data access policy allows reading"
+WRITING = "Data access policy allows writing"
+ROLE = 'resource "aws_iam_role" "app" {\n  name = "app"\n}\n'
+MAY_NAME = "Data access policy has a Resource that may name a collection of the scan"
+ACCESS_SHAPE = "Data access policy has a part that cannot be read"
+WHO = "Data access policy has a principal that is not written out"
+
+
+def data(
+    principals="aws_iam_role.app.arn",
+    permissions='"aoss:ReadDocument"',
+    resource='"index/logs/*"',
+    more="",
+):
+    return (
+        f'resource "{ACCESS}" "data" {{\n  name = "x"\n  type = "data"\n'
+        "  policy = jsonencode([{\n"
+        f'    Rules = [{{ ResourceType = "index", Resource = [{resource}], '
+        f"Permission = [{permissions}] }}{more}]\n"
+        f"    Principal = [{principals}]\n  }}])\n}}\n"
+    )
+
+
+def users(graph):
+    return sorted(
+        (edge.from_node, edge.to_node, edge.type.value, edge.reason)
+        for edge in graph.edges
+        if edge.type.value in ("reads", "writes")
+    )
+
+
+def test_principal_of_a_data_access_policy(tmp_path):
+    permissions = '"aoss:ReadDocument", "aoss:WriteDocument"'
+    graph = source(
+        tmp_path, ROLE + collection() + network(PRIVATE) + data(permissions=permissions)
+    )
+
+    assert users(graph) == [
+        ("identity:iam_role:app", NODE, "reads", READING),
+        ("identity:iam_role:app", NODE, "writes", WRITING),
+    ]
+    assert {
+        (item.file, item.resource_name)
+        for edge in graph.edges
+        for item in edge.evidence
+    } == {("main.tf", "data")}
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    "permission, kinds",
+    [
+        ("aoss:ReadDocument", ["reads"]),
+        ("aoss:DescribeIndex", ["reads"]),
+        ("aoss:DescribeCollectionItems", ["reads"]),
+        ("aoss:WriteDocument", ["writes"]),
+        ("aoss:CreateIndex", ["writes"]),
+        ("aoss:DeleteIndex", ["writes"]),
+        ("aoss:UpdateIndex", ["writes"]),
+        ("aoss:*", ["reads", "writes"]),
+        ("es:ESHttpGet", []),
+    ],
+)
+def test_what_a_permission_allows(tmp_path, permission, kinds):
+    graph = source(
+        tmp_path,
+        ROLE + collection() + network(PRIVATE) + data(permissions=f'"{permission}"'),
+    )
+
+    assert [kind for _, _, kind, _ in users(graph)] == kinds
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    "principal, who",
+    [
+        ('"arn:aws:iam::123456789012:role/app"', ["identity:iam_role:app"]),
+        ('"arn:aws:iam::123456789012:role/other"', ["identity:iam_role:other"]),
+        ("local.app", ["identity:iam_role:app"]),
+        (
+            '"arn:aws:iam::123456789012:user/jane"',
+            ["identity:aws_principal:arn:aws:iam::123456789012:user/jane"],
+        ),
+        (
+            '"saml/123456789012/okta/group/admins"',
+            ["identity:aws_principal:saml/123456789012/okta/group/admins"],
+        ),
+        (
+            'aws_iam_role.app.arn, "saml/123456789012/okta/user/jane"',
+            [
+                "identity:iam_role:app",
+                "identity:aws_principal:saml/123456789012/okta/user/jane",
+            ],
+        ),
+    ],
+)
+def test_who_a_data_access_policy_names(tmp_path, principal, who):
+    graph = source(
+        tmp_path,
+        "locals {\n  app = aws_iam_role.app.arn\n}\n"
+        + ROLE
+        + collection()
+        + network(PRIVATE)
+        + data(principal),
+    )
+
+    assert [item for item, _, _, _ in users(graph)] == sorted(who)
+    assert gaps(graph) == []
+    assert all(node(graph, item) for item in who)
+
+
+def test_each_rule_counts_for_the_collections_that_it_names(tmp_path):
+    second = (
+        ', { ResourceType = "index", Resource = ["index/sales/*"], '
+        'Permission = ["aoss:WriteDocument"] }'
+    )
+    graph = source(
+        tmp_path,
+        ROLE
+        + collection()
+        + collection('"sales"', "sales")
+        + network(entry(rule('"collection/*"'), "false", ENDPOINTS))
+        + data(more=second),
+    )
+
+    assert [(to, kind) for _, to, kind, _ in users(graph)] == [
+        (NODE, "reads"),
+        (f"datastore:{COLLECTION}:sales", "writes"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "policy, message",
+    [
+        (data(resource='"index/${var.name}/*"'), MAY_NAME),
+        (data("var.role"), WHO),
+        (data('"arn:aws:iam::${var.account}:user/jane"'), WHO),
+        (data(permissions="var.permission"), ACCESS_SHAPE),
+        (data(permissions='"aoss:${var.verb}Document"'), ACCESS_SHAPE),
+        (data(permissions="7"), ACCESS_SHAPE),
+        (
+            data().replace("[aws_iam_role.app.arn]", "var.principals"),
+            ACCESS_SHAPE,
+        ),
+        (data().replace("Principal =", "Principals ="), ACCESS_SHAPE),
+        (data().replace("Rules =", "Rule ="), ACCESS_SHAPE),
+        (data().replace("Permission =", "Permissions ="), ACCESS_SHAPE),
+    ],
+)
+def test_data_access_policy_that_is_read_in_part_is_a_gap(tmp_path, policy, message):
+    graph = source(tmp_path, ROLE + collection() + network(PRIVATE) + policy)
+
+    assert users(graph) == []
+    assert gaps(graph) == [(POLICY_GAP, "data", message)]
+
+
+def test_principal_beside_one_that_is_not_written_out(tmp_path):
+    graph = source(
+        tmp_path,
+        ROLE
+        + collection()
+        + network(PRIVATE)
+        + data("var.role, aws_iam_role.app.arn", '"aoss:ReadDocument", var.more'),
+    )
+
+    assert [(who, kind) for who, _, kind, _ in users(graph)] == [
+        ("identity:iam_role:app", "reads")
+    ]
+    assert gaps(graph) == [
+        (POLICY_GAP, "data", ACCESS_SHAPE),
+        (POLICY_GAP, "data", WHO),
+    ]
+
+
+def test_policy_of_another_collection_is_not_read(tmp_path):
+    graph = source(
+        tmp_path,
+        ROLE
+        + collection()
+        + collection('"other"', "other")
+        + network(entry(rule('"collection/*"'), "false", ENDPOINTS))
+        + data(resource='"index/other/*"'),
+    )
+
+    assert {to for _, to, _, _ in users(graph)} == {f"datastore:{COLLECTION}:other"}
+
+
+def test_new_principal_is_a_high_finding(tmp_path):
+    text = ROLE + collection() + network(PRIVATE)
+    other = 'aws_iam_role.app.arn, "arn:aws:iam::123456789012:role/other"'
+    base = source(tmp_path / "a", text + data())
+    head = source(tmp_path / "b", text + data(other))
+    risk = assess_diff_risk(compute_diff(base, head), head)
+    scores = {item["id"]: item["score"] for item in risk["findings"]}
+
+    assert scores[f"identity:iam_role:other->{NODE}:reads"] == 6
+
+
+# The VPC endpoints of a network policy.
+
+ENDPOINT = "aws_opensearchserverless_vpc_endpoint"
+IN_GROUP = "Datastore is in security group"
+
+
+def endpoint(groups="aws_security_group.search.id", label="app"):
+    return (
+        f'resource "{ENDPOINT}" "{label}" {{\n  name = "{label}"\n'
+        '  vpc_id = "vpc-1"\n  subnet_ids = ["subnet-1"]\n'
+        f"  security_group_ids = [{groups}]\n}}\n"
+    )
+
+
+def group(label="search"):
+    return f'resource "aws_security_group" "{label}" {{\n  name = "{label}"\n}}\n'
+
+
+def through(value=f"{ENDPOINT}.app.id", public="false"):
+    return network(entry(public=public, more=f"SourceVPCEs = [{value}]"))
+
+
+def members(graph, node_id=NODE):
+    return sorted(
+        (edge.from_node, edge.type.value, edge.reason)
+        for edge in graph.edges
+        if edge.to_node == node_id and edge.from_node.startswith("boundary:")
+    )
+
+
+def test_collection_is_in_the_groups_of_its_endpoint(tmp_path):
+    groups = "aws_security_group.search.id, aws_security_group.admin.id"
+    graph = source(
+        tmp_path,
+        group() + group("admin") + endpoint(groups) + collection() + through(),
+    )
+
+    found = members(graph)
+    assert [reason for _, _, reason in found] == [IN_GROUP, IN_GROUP]
+    assert found == members(graph, f"datastore:{ENDPOINT}:app")
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    "value, count",
+    [
+        ("local.endpoint", 1),
+        (f"{ENDPOINT}.app.id, {ENDPOINT}.app.id", 1),
+        # One of another stack. The scan has no rules for it.
+        ('"vpce-1"', 0),
+    ],
+)
+def test_endpoint_of_a_network_policy(tmp_path, value, count):
+    graph = source(
+        tmp_path,
+        f"locals {{\n  endpoint = {ENDPOINT}.app.id\n}}\n"
+        + group()
+        + endpoint()
+        + collection()
+        + through(value),
+    )
+
+    assert len(members(graph)) == count
+    assert gaps(graph) == []
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        through("var.endpoint"),
+        through(f"{ENDPOINT}.other.id"),
+        through("aws_security_group.search.id"),
+        network(entry(public="false", more="SourceVPCEs = var.endpoints")),
+        through("7"),
+    ],
+)
+def test_endpoint_that_is_not_known_is_a_gap(tmp_path, policy):
+    graph = source(tmp_path, group() + endpoint() + collection() + policy)
+
+    assert members(graph) == []
+    assert gaps(graph) == [
+        (
+            POLICY_GAP,
+            "network",
+            "Network policy has a VPC endpoint that cannot be resolved",
+        )
+    ]
+
+
+@pytest.mark.parametrize("more", ["", "SourceVPCEs = null", "SourceVPCEs = []"])
+def test_policy_without_an_endpoint(tmp_path, more):
+    # Services alone reach the collection.
+    graph = source(tmp_path, collection() + network(entry(public="false", more=more)))
+
+    assert graph.edges == []
+    assert gaps(graph) == []
+
+
+def test_endpoints_beside_public_access_do_not_count(tmp_path):
+    graph = source(
+        tmp_path, group() + endpoint() + collection() + through(public="true")
+    )
+
+    assert members(graph) == []
+    assert reached(graph) == PUBLIC
+
+
+def test_endpoint_of_another_collection_does_not_count(tmp_path):
+    graph = source(
+        tmp_path,
+        group()
+        + endpoint()
+        + collection()
+        + collection('"other"', "other")
+        + through()
+        + network(entry(rule('"collection/other"'), "false"), label="other"),
+    )
+
+    assert members(graph, f"datastore:{COLLECTION}:other") == []
+    assert len(members(graph)) == 1
+
+
+def test_groups_of_another_endpoint_do_not_count(tmp_path):
+    graph = source(
+        tmp_path,
+        group()
+        + group("admin")
+        + endpoint()
+        + endpoint("aws_security_group.admin.id", "ops")
+        + collection()
+        + through(),
+    )
+
+    assert members(graph) == members(graph, f"datastore:{ENDPOINT}:app")
+
+
+def test_endpoint_that_a_policy_adds_is_a_new_relationship(tmp_path):
+    text = group() + endpoint() + collection()
+    base = source(tmp_path / "a", text + network(PRIVATE))
+    head = source(tmp_path / "b", text + through())
+    (added,) = compute_diff(base, head).added_edges
+
+    assert (added.to_node, added.reason) == (NODE, IN_GROUP)
+    assert [item.resource_name for item in added.evidence] == ["network"]
+
+
+def planned_access(*principals, label="data"):
+    policy = [
+        {
+            "Rules": [
+                {
+                    "ResourceType": "index",
+                    "Resource": ["index/logs/*"],
+                    "Permission": ["aoss:*"],
+                }
+            ],
+            "Principal": list(principals),
+        }
+    ]
+    return planned(ACCESS, label, name="x", type="data", policy=json.dumps(policy))
+
+
+def test_plan_principals(tmp_path):
+    graph = plan(
+        tmp_path,
+        LOGS,
+        planned_network(written(public=False)),
+        planned("aws_iam_role", "app", name="app-role"),
+        planned_access(
+            "arn:aws:iam::123456789012:role/app-role",
+            "saml/123456789012/okta/user/jane",
+        ),
+    )
+
+    saml = "identity:aws_principal:saml/123456789012/okta/user/jane"
+    assert users(graph) == [
+        (saml, NODE, "reads", READING),
+        (saml, NODE, "writes", WRITING),
+        ("identity:iam_role:app", NODE, "reads", READING),
+        ("identity:iam_role:app", NODE, "writes", WRITING),
+    ]
+    assert gaps(graph) == []
+
+
+def test_plan_principal_of_a_collection_whose_name_is_unknown(tmp_path):
+    graph = plan(
+        tmp_path,
+        planned(COLLECTION, "logs"),
+        planned_network(written("collection/*", False)),
+        planned_access("arn:aws:iam::123456789012:role/app"),
+        unknown={f"{COLLECTION}.logs": {"name": True}},
+    )
+
+    assert users(graph) == []
+    assert gaps(graph) == [
+        (
+            UNAVAILABLE,
+            f"{COLLECTION}.logs",
+            "Planned field name is unknown or sensitive",
+        )
+    ]
+
+
+@pytest.mark.parametrize("value, count", [("vpce-1", 1), ("vpce-2", 0)])
+def test_plan_endpoint(tmp_path, value, count):
+    graph = plan(
+        tmp_path,
+        planned("aws_security_group", "search", id="sg-1", name="search"),
+        planned(ENDPOINT, "app", id="vpce-1", security_group_ids=["sg-1"]),
+        LOGS,
+        planned_network(written(public=False, SourceVPCEs=[value])),
+    )
+
+    assert len(members(graph)) == count
+    assert len(members(graph, f"datastore:{ENDPOINT}:app")) == 1

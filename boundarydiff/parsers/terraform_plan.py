@@ -25,6 +25,7 @@ from boundarydiff.parsers.collection_access import (
     COLLECTION_TYPES,
     ENCRYPTION,
     SECURITY_POLICY,
+    VPC_ENDPOINT,
     Collection,
     Policies,
     Policy,
@@ -1027,6 +1028,8 @@ def parse_terraform_plan(
     domains: list[dict] = []
     domain_policies: list[dict] = []
     collection_policies = Policies()
+    # The ID of each VPC endpoint of OpenSearch Serverless -> its node.
+    vpc_endpoints: dict[str, str] = {}
     # Who the policies and the ACLs of buckets and tables let in, each added
     # once the names of the buckets and tables are known.
     access = ResourceAccess()
@@ -1549,6 +1552,7 @@ def parse_terraform_plan(
                     document,
                     value if document is None else document,
                     withheld("policy"),
+                    evidence,
                 )
             )
         elif resource_type in GRANTED_TYPES:
@@ -1584,6 +1588,10 @@ def parse_terraform_plan(
             )
         elif resource_type in DATASTORE_TYPES:
             kind = DATASTORE_TYPES[resource_type]
+            if resource_type == VPC_ENDPOINT:
+                endpoint_id = available("id", diagnostic=False)
+                if isinstance(endpoint_id, str):
+                    vpc_endpoints[endpoint_id] = f"datastore:{resource_type}:{label}"
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
             # What holds the groups argument: its values, their masks, the
@@ -1835,10 +1843,6 @@ def parse_terraform_plan(
             )
         )
 
-    lb_edges.extend(collection_policies.relate(nodes))
-    for owner, code, message in collection_policies.gaps:
-        record_gap(owner, code, message)
-
     def named_principal(value: object) -> tuple[str, Node | None, str]:
         """The node of a principal that a statement names."""
         if isinstance(value, str) and ":role/" in value:
@@ -1871,6 +1875,19 @@ def parse_terraform_plan(
                 "A security group of this datastore is not in the plan, so rules "
                 "into it are not related to the datastore",
             )
+
+    def endpoint_groups(value: str) -> list[str]:
+        """The security groups of a VPC endpoint that a network policy lists."""
+        return [
+            edge.from_node
+            for edge in edges
+            # Nothing but its groups is related to an endpoint.
+            if edge.to_node == vpc_endpoints.get(value)
+        ]
+
+    edges.extend(collection_policies.relate(nodes, named_principal, endpoint_groups))
+    for owner, code, message in collection_policies.gaps:
+        record_gap(owner, code, message)
     coverage = ScanCoverage.collect((path.name,), gaps, ("terraform-plan",), unmodeled)
     return BoundaryGraph(
         list(nodes.values()),

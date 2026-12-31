@@ -5,10 +5,16 @@ network policy of the account names collections, by name or by the start of
 one, and says whether they are on the internet. Where several name a
 collection, one that makes it public decides.
 
+A private one is reached through the VPC endpoints that its policies list. The
+security groups of an endpoint decide who gets that far, so the collection is
+related to them as a datastore in them is.
+
 A collection never lets in a request that nobody signed: a data access policy
 names the IAM principals and the SAML identities that may use it. So a public
-one admits principals. Who they are is not evaluated. The node records a hash
-of the policies that name it, so that an edit of one is a change.
+one admits principals, and each of them is related to the collection. AWS also
+asks for aoss:APIAccessAll in an IAM policy of the principal, which is not
+evaluated. The node records a hash of the policies that name it, so that an
+edit of one is a change.
 """
 
 import re
@@ -19,16 +25,23 @@ from typing import Any
 from boundarydiff.model.boundary import (
     Admits,
     Edge,
+    EdgeType,
     Evidence,
     ExposureState,
     Node,
 )
 from boundarydiff.parsers.domain_access import policies_hash
-from boundarydiff.parsers.terraform_datastores import public_access_edge
+from boundarydiff.parsers.iam_datastores import access_kinds
+from boundarydiff.parsers.resource_policy import Resolved
+from boundarydiff.parsers.terraform_datastores import (
+    membership_edge,
+    public_access_edge,
+)
 
 COLLECTION = "aws_opensearchserverless_collection"
 SECURITY_POLICY = "aws_opensearchserverless_security_policy"
 ACCESS_POLICY = "aws_opensearchserverless_access_policy"
+VPC_ENDPOINT = "aws_opensearchserverless_vpc_endpoint"
 COLLECTION_TYPES = frozenset({COLLECTION, SECURITY_POLICY, ACCESS_POLICY})
 NAME_ARGUMENT = "name"
 POLICY_ARGUMENT = "policy"
@@ -52,7 +65,17 @@ NO_POLICY = (
     "on the internet is not known"
 )
 NO_COLLECTION = "This policy names no collection that is declared with it"
+ENDPOINT = "Network policy has a VPC endpoint that cannot be resolved"
 ACCESS_NOT_WRITTEN = "Data access policy is not written out"
+ACCESS_SHAPE = "Data access policy has a part that cannot be read"
+ACCESS_RESOURCE = (
+    "Data access policy has a Resource that may name a collection of the scan"
+)
+SERVICE = "aoss"
+REASONS = {
+    EdgeType.READS: "Data access policy allows reading",
+    EdgeType.WRITES: "Data access policy allows writing",
+}
 
 # The kinds of resource in a rule, each followed by the name of a collection.
 KINDS = ("collection", "index", "model")
@@ -87,6 +110,7 @@ class Policy:
     hashed: Any
     # The gap for a document that is not known.
     gap: Gap | None = None
+    evidence: list[Evidence] = field(default_factory=list)
 
 
 @dataclass
@@ -97,6 +121,9 @@ class Outcome:
     # None where only VPC endpoints and services reach it.
     state: ExposureState | None
     metadata: dict[str, str] = field(default_factory=dict)
+    # The SourceVPCEs of each entry that keeps the collection private, with
+    # the policy of the entry.
+    endpoints: list[tuple[Policy, Any]] = field(default_factory=list)
 
 
 def written_out(text: Any, stands_for: Callable[[str], Any]) -> str | None:
@@ -223,6 +250,7 @@ class Policies:
         """Whether a collection is on the internet."""
         public = private = False
         undecided: list[tuple[Any, Gap]] = []
+        endpoints: list[tuple[Policy, Any]] = []
         hashed = []
         for index, policy in enumerate(self.network):
             entries = _entries(policy)
@@ -253,19 +281,20 @@ class Policies:
                     )
                 elif named:
                     private = True
+                    endpoints.append((policy, entry.get("SourceVPCEs")))
             if counts:
                 hashed.append(policy.hashed)
                 used.add(index)
         metadata = {NETWORK_HASH: policies_hash(hashed)} if hashed else {}
         if public:
-            return Outcome(collection, ExposureState.PUBLIC, metadata)
+            return Outcome(collection, ExposureState.PUBLIC, metadata, endpoints)
         if not undecided and private:
-            return Outcome(collection, None, metadata)
+            return Outcome(collection, None, metadata, endpoints)
         for owner, gap in undecided:
             self._record(collection.owner if gap is collection.gap else owner, gap)
         if not undecided:
             self._record(collection.owner, collection.gap or (UNDECIDED, NO_POLICY))
-        return Outcome(collection, ExposureState.UNKNOWN, metadata)
+        return Outcome(collection, ExposureState.UNKNOWN, metadata, endpoints)
 
     def _access(self, outcome: Outcome, used: set[int]) -> None:
         """Record the data access policies that name a collection."""
@@ -310,11 +339,100 @@ class Policies:
                 )
         return outcomes
 
-    def relate(self, nodes: dict[str, Node]) -> list[Edge]:
-        """Relate the internet to the collections that are on it or may be."""
-        edges = []
+    def _kinds(self, policy: Policy, entry: Any, collection: Collection) -> set:
+        """Whether an entry of a data access policy reads or writes a
+        collection."""
+        if _resources(entry) is None:
+            self._record(policy.owner, (UNRESOLVED, ACCESS_SHAPE))
+            return set()
+        kinds = set()
+        for rule in entry["Rules"]:
+            named = self._names(rule["Resource"], collection, KINDS)
+            if named is None:
+                self._record(
+                    collection.owner if collection.gap else policy.owner,
+                    collection.gap or (UNRESOLVED, ACCESS_RESOURCE),
+                )
+            if not named:
+                continue
+            permissions = rule.get("Permission")
+            if not isinstance(permissions, list) or not all(
+                isinstance(item, str) and "${" not in item for item in permissions
+            ):
+                self._record(policy.owner, (UNRESOLVED, ACCESS_SHAPE))
+            kinds |= access_kinds({"Action": permissions}, SERVICE)
+        return kinds
+
+    def _principals(
+        self,
+        collection: Collection,
+        nodes: dict[str, Node],
+        principal: Callable[[Any], Resolved],
+    ) -> Iterator[Edge]:
+        """The relationships from those that the data access policies name."""
+        for policy in self.access:
+            for entry in _entries(policy) or []:
+                kinds = self._kinds(policy, entry, collection)
+                if not kinds:
+                    continue
+                named = entry.get("Principal")
+                if not isinstance(named, list):
+                    self._record(policy.owner, (UNRESOLVED, ACCESS_SHAPE))
+                    continue
+                for value in named:
+                    who, node, problem = principal(value)
+                    if problem:
+                        self._record(
+                            policy.owner,
+                            (UNRESOLVED, f"Data access policy {problem}"),
+                        )
+                    if not who:
+                        continue
+                    if node is not None:
+                        nodes.setdefault(who, node)
+                    for kind in sorted(kinds, key=lambda item: item.value):
+                        yield Edge(
+                            from_node=who,
+                            to_node=collection.node_id,
+                            type=kind,
+                            evidence=policy.evidence,
+                            reason=REASONS[kind],
+                        )
+
+    def _memberships(
+        self, outcome: Outcome, groups: Callable[[str], list[str] | None]
+    ) -> Iterator[Edge]:
+        """The security groups in front of a collection."""
+        for policy, listed in outcome.endpoints:
+            if listed is None:
+                # Services alone are let in.
+                continue
+            for value in listed if isinstance(listed, list) else [None]:
+                found = groups(value) if isinstance(value, str) else None
+                if found is None:
+                    self._record(policy.owner, (UNRESOLVED, ENDPOINT))
+                for group in found or []:
+                    yield membership_edge(
+                        group, outcome.collection.node_id, policy.evidence
+                    )
+
+    def relate(
+        self,
+        nodes: dict[str, Node],
+        principal: Callable[[Any], Resolved],
+        groups: Callable[[str], list[str] | None],
+    ) -> list[Edge]:
+        """Relate the internet, the principals and the security groups to the
+        collections that they reach.
+
+        principal gives the node of a principal, and groups the security
+        groups of a VPC endpoint, or None where the endpoint is not known.
+        """
+        edges: list[Edge] = []
         for outcome in self.evaluate():
             collection = outcome.collection
+            edges.extend(self._principals(collection, nodes, principal))
+            edges.extend(self._memberships(outcome, groups))
             nodes[collection.node_id].metadata.update(outcome.metadata)
             if outcome.state is not None:
                 edges.append(

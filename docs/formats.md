@@ -164,8 +164,8 @@ file is no change.
 | Value | Stands for |
 | --- | --- |
 | `calls` | Traffic that can reach the target: a Service exposure, an Ingress or Gateway API route, an environment variable that names a Service. |
-| `reads` | An IAM policy allows actions that read an S3 bucket or a DynamoDB table. |
-| `writes` | An IAM policy allows actions that change an S3 bucket or a DynamoDB table: any action that does not only read. |
+| `reads` | A policy allows actions that read a datastore: an IAM policy, the policy of a bucket or a table, or a data access policy of OpenSearch Serverless. |
+| `writes` | Such a policy allows actions that change the datastore: any action that does not only read. |
 | `assumes_identity` | The source runs as the target identity: a workload and its ServiceAccount, a function and its IAM role. |
 | `crosses_boundary` | A grant or a network permission: a RoleBinding, an IAM policy attachment, a NetworkPolicy rule, a security group rule, a load balancer scheme. |
 
@@ -341,7 +341,7 @@ Terraform input, `scan` for the two together.
 | `k8s.service_account_trust_unresolved` | The trust policy of a declared role that an annotation of a ServiceAccount names cannot be read, so it is not known whether it lets the ServiceAccount in. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
-| `terraform.collection_policy_unresolved` | A network or data access policy of OpenSearch Serverless names no collection that is declared in its directory, or with a plan none that is in the plan. Also recorded for a data access policy that is not written out. |
+| `terraform.collection_policy_unresolved` | A network or data access policy of OpenSearch Serverless names no collection that is declared in its directory, or with a plan none that is in the plan. Also recorded for a data access policy that is not written out, may name a collection of the scan, or has a principal, a permission, or a rule that cannot be read, and for a VPC endpoint of a network policy that cannot be resolved. |
 | `terraform.datastore_grant_unresolved` | A `Resource` or `NotResource` of an IAM statement with actions of S3, DynamoDB, or another service whose datastores IAM alone reaches cannot be matched against the datastores of the scan: it is not written out, refers to one that is not declared, is a wildcard that is not an ARN, or is a wildcard beside a datastore of that service whose name is not written out. Also recorded when the wildcards of a directory or a plan cost more to match than the scan allows, 20 million characters. |
 | `terraform.datastore_public_access_unresolved` | The public access argument of a datastore is not a literal boolean, the `connection_type` of a serverless cache or the `public_access` type of an MSK cluster is not a literal that is known, the `publicly_accessible` of a shard group is not set, the `vpc_options` block of a domain is generated, or the access policy of a domain outside a VPC cannot be decided: it is not written out, has no `Statement`, has a principal that is not written out, has a `Condition` that is not evaluated, or has a statement that cannot be read. Also the `advanced_security_options` of such a domain cannot be read and its access policy lets everyone in. Or the network policies do not say whether an OpenSearch Serverless collection is public: none names it, or one is not written out, may name it, or has an `AllowFromPublic` that is not a literal boolean. Or a bucket policy lets everyone in under a condition that is not evaluated, a bucket ACL is not written out, or it is not known whether a public access block applies. |
 | `terraform.datastore_security_group_default` | A datastore names no security group, so it is in the default security group of its VPC, whose rules are outside the scan. |
