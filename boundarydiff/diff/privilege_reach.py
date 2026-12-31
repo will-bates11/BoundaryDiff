@@ -22,6 +22,8 @@ from boundarydiff.model.environment import split_environment
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 SERVICE_ACCOUNT_PREFIX = "identity:sa:"
 GROUP_PREFIX = "identity:group:"
+BUILTIN_ADMIN = "rbac_builtin_admin"
+GROUP_PREFIX = "identity:group:"
 # Every label of every ClusterRole is looked at once per selector, so the
 # work grows with the product of the two. Past this many lookups the
 # remaining aggregated roles are taken to select every ClusterRole, which
@@ -200,6 +202,15 @@ def _environment(node_id: str) -> str:
     return split_environment(node_id[len(CLUSTER_ROLE_PREFIX) :])[0]
 
 
+def _is_masters(node_id: str) -> bool:
+    """Whether a node is the group that every API server lets do anything,
+    without a binding that a scan could hold."""
+    return (
+        node_id.startswith(GROUP_PREFIX)
+        and split_environment(node_id[len(GROUP_PREFIX) :])[1] == "system:masters"
+    )
+
+
 def _groups(node_id: str) -> list[str]:
     """Groups that Kubernetes puts a service account in.
 
@@ -236,6 +247,8 @@ def identity_flags(
         elif edge.type == EdgeType.ASSUMES_IDENTITY:
             assumed.setdefault(edge.from_node, []).append(edge.to_node)
     for node_id in {target for targets in assumed.values() for target in targets}:
+        if _is_masters(node_id):
+            flags.setdefault(node_id, set()).add(BUILTIN_ADMIN)
         if node_id.startswith(SERVICE_ACCOUNT_PREFIX):
             assumed.setdefault(node_id, []).extend(_groups(node_id))
     _spread(flags, assumed)

@@ -235,6 +235,7 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:azure_identity:<client ID>` | `identity` | The Azure identity that an `azure.workload.identity/client-id` annotation of a ServiceAccount names, by its client ID in lower case. |
 | `boundary:rbac_role:<namespace>:<name>` | `boundary` | A Role. |
 | `boundary:rbac_cluster_role:<name>` | `boundary` | A ClusterRole. |
+| `boundary:namespace:<namespace>` | `boundary` | A Namespace. |
 | `boundary:network_policy:<namespace>:<name>` | `boundary` | A NetworkPolicy that selects no workload of the scan. |
 | `boundary:cluster_network_policy:<kind>:<name>` | `boundary` | An evaluated AdminNetworkPolicy, BaselineAdminNetworkPolicy, or ClusterNetworkPolicy that selects no workload of the scan. |
 | `endpoint:public` | `endpoint` | The internet. |
@@ -255,6 +256,7 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:aws_principal:<arn>` | `identity` | Any other AWS principal that such a policy names, such as a user. |
 | `identity:aws_organization:<id>` | `identity` | An AWS organization that a condition of such a policy limits every principal to. |
 | `identity:aws_vpc:<id>` | `identity` | A VPC that such a condition names. |
+| `identity:iam_user:<name>` | `identity` | An IAM user that the `aws-auth` ConfigMap names. |
 | `identity:aws_vpc_endpoint:<id>` | `identity` | A VPC endpoint that such a condition names. |
 | `identity:aws_resource:<arn>` | `identity` | An AWS resource that such a condition names as the source of a request. |
 | `identity:iam_profile:<name>` | `identity` | An `aws_iam_instance_profile`. |
@@ -315,6 +317,8 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `network_peers` | Kubernetes workload, network policy | An object with a key for each direction in which a NetworkPolicy selects the workload: the list of the label selectors that a NetworkPolicy, or an `Allow` of the admin tier of a cluster-wide policy, admits. An entry has `namespaces` and `pods`, each a list of `[key, operator, values]`, `ports` as text (empty for all), and `in_scan`, which is `false` where a node of its own stands for the peer. An `Allow` that a `Pass` stands in front of has `after_pass`, the peers of the `Pass` rules with their ports, or a digest of more than 50 of them. On the node of a policy there is no `in_scan`, and an address range is an entry with `network` and, when it has exceptions, `except`. A direction that a cluster-wide `Deny` of every pod closes is left out. A list of more than 16384 characters is its digest, as in `sha256:<hex>`. |
 | `cluster_network_rules` | Kubernetes workload, cluster-wide network policy | An object with a key for each direction whose `cluster_network_deny` is `some`: the rules up to the last `Deny`, in order. A rule has `action` (`allow`, `deny`, or `pass`), `tier` (`admin` or `baseline`), `order` (the position of its priority, and of its policy among those of that priority), `peers` (each `namespaces` and `pods` as above, or `network`), and `ports`. A direction in which a policy only may select the workload is left out. A long list is a digest, as above. |
 | `host_network` | Kubernetes workload | `true` when the pods share the network of their node. Absent otherwise. |
+| `host_access` | Kubernetes workload | How the pods reach into their node, as a sorted array of text: `privileged`, `hostProcess`, `hostPID`, `hostIPC`, `hostPath <path>`, `hostPath <path> read-only`, or `capability <name>`. Absent when they do not. |
+| `pod_security` | Namespace | The value of the label `pod-security.kubernetes.io/enforce`. Absent without the label. |
 | `service` | Kubernetes Service | An object with the `selector` as written and `ports`, a sorted array of text such as `443/TCP to 8443`. |
 | `exposure` | Gateway, ListenerSet | `public`, `private`, or `unknown`: where the Gateway is reached from. |
 | `listeners` | Gateway, ListenerSet | The listeners as a sorted array of objects with `hostname`, `port`, `protocol`, and `routes_from`, all text. `routes_from` says where the routes that the listener takes can be: `same`, `all`, `none`, or `selector` and the label selector. |
@@ -346,14 +350,17 @@ Terraform input, `scan` for the two together.
 
 | Code | Recorded when |
 | --- | --- |
+| `k8s.aws_auth_unresolved` | An entry of the `aws-auth` ConfigMap cannot be read, so the groups that it gives an IAM identity are not known. |
 | `k8s.datastore_annotation_invalid` | The `boundarydiff/datastore` annotation of a resource is not `true` or `false`. |
 | `k8s.gateway_exposure_unknown` | The class or the address of a Gateway does not establish where it is reached from. |
+| `k8s.host_port_exposure_unknown` | A pod takes a port of its node, and where the node is reached from is not established. |
 | `k8s.ingress_backend_unmodeled` | An Ingress backend does not reference a Service. |
 | `k8s.ingress_exposure_unknown` | The controller or the scheme of an Ingress is not established. |
 | `k8s.ingress_service_unresolved` | The Service that an Ingress backend names is not in the scan input. |
 | `k8s.network_policy_unresolved` | A network policy selects by labels that the input does not show, or has a part that is not evaluated. |
 | `k8s.node_id_collision` | Two Kubernetes resources produce one node ID and are merged, or a hostname would produce the ID of a reserved endpoint. |
 | `k8s.resource_kind_unmodeled` | A resource of a kind that can grant access or expose a workload is not evaluated. |
+| `k8s.role_unresolved` | The role that a binding names is not in the scan input and is no built-in role whose rules are known. |
 | `k8s.route_attachment_unresolved` | Whether a Gateway listener accepts a route depends on something the input does not show. |
 | `k8s.route_backend_unmodeled` | A route backend does not reference a Service. |
 | `k8s.route_gateway_unresolved` | The Gateway or ListenerSet that a route names, or a default Gateway that it asks for, is not in the scan input. |
@@ -664,6 +671,8 @@ compares it with the score that was written.
 | `restrictions_added` | relationship | 0 | Carries the number of `restrictions` that a modified relationship gains. |
 | `restrictions_removed` | relationship | 0 | Carries the number of `restrictions` that a modified relationship loses. |
 | `access_not_widened` | node, relationship | sets 1 | A modified role or policy whose change adds no grant, or a `reads` or `writes` relationship from such a policy to a datastore that the change does not declare, or a relationship with pods outside the scan that the network policies of the workload admitted before, or a relationship from a Service to pods or an address that a Service reached before with the same or a wider exposure, or a relationship that only gains `restrictions` or is no longer public, or a modified Gateway or ListenerSet that is not widened. The score is 1 in place of the sum so far, and a relationship carries no other signal but its type and the number of its restrictions that changed. |
+| `host_access_added` | node | 6 when one of them gives the whole node, else 3 | Carries one entry of `host_access` that the base does not have. The points are added once, however many there are. |
+| `pod_security_lowered` | node | 3 to `baseline`, else 6 | A namespace enforces a lower Pod Security level than in the base. |
 | `resource_policy` | node | 2 | A bucket or table whose own policy is new, changed, or removed. |
 | `datastore_retyped` | node | 3 | A node that was a datastore in the base and is not one in the head. |
 | `inputs_removed` | inputs | 5 | Carries the number of input files of the base that the head does not read. It is on a finding only when a file is also new under an excluded path. |

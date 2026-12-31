@@ -25,6 +25,8 @@ rules may change before 1.0.
     the `NginxProxy` of NGINX Gateway Fabric, and the `ConfigMap` of an
     Istio Gateway
   - `ServiceAccount`, `Role`, `ClusterRole`, `RoleBinding`, `ClusterRoleBinding`
+  - A `Secret` that holds a service account token, without its data, and the
+    `aws-auth` `ConfigMap` of EKS
   - Workloads: `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
     `ReplicationController`, `Job`, `CronJob`, and `Pod`
   - Inferred app-to-app calls from workload environment variable values that
@@ -385,6 +387,16 @@ zero, except for NetworkPolicy isolation as described below.
 - A RoleBinding grants its role in its own namespace. The namespace is part of
   the relationship, so binding the same ServiceAccount to the same ClusterRole
   in another namespace is a new grant.
+- A binding to a role that the scan does not hold grants something unknown. It
+  is a `k8s.role_unresolved` coverage gap that names the role, and the grant
+  scores without a privilege flag. The roles that every cluster has and whose
+  rules are known are no gap: `cluster-admin`, `admin`, `edit`, `view`,
+  `system:auth-delegator`, `system:basic-user`, `system:discovery`,
+  `system:kube-dns`, `system:monitoring`, `system:public-info-viewer`, and the
+  Role `extension-apiserver-authentication-reader` of `kube-system`.
+- A workload that gains access to its node, and a namespace that enforces a
+  lower Pod Security level, gain 3 or 6. See
+  [Kubernetes workloads](#kubernetes-workloads).
 - A relationship in which a workload or an identity assumes an identity gains
   3 when that identity is granted a role or policy with a privilege flag. It
   carries `privileged_identity` and one `identity_privilege=<flag>` for each
@@ -568,7 +580,7 @@ Privilege flags describe what a role or policy grants:
 
 | Flag | Meaning |
 | --- | --- |
-| `rbac_builtin_admin` | The built-in `cluster-admin`, `admin`, or `edit` ClusterRole. |
+| `rbac_builtin_admin` | The built-in `cluster-admin`, `admin`, or `edit` ClusterRole, or the group `system:masters`. |
 | `rbac_wildcard_verbs`, `rbac_wildcard_resources` | A rule with `*` as a verb or as a resource. |
 | `rbac_secrets` | Read access to `secrets`. |
 | `rbac_exec` | Access to `pods/exec` or `pods/attach`, also as `*/exec` or `*/attach`. |
@@ -2341,6 +2353,14 @@ of a CronJob, or the Pod itself.
 
   A change that drops the token removes the relationship, and a change that
   mounts it again adds it, which is a high finding.
+- **Token in a Secret.** A Secret of type
+  `kubernetes.io/service-account-token` holds the token of the ServiceAccount
+  that its annotation `kubernetes.io/service-account.name` names. A pod that
+  has such a Secret of its namespace in a volume, a projected volume, `env`,
+  or `envFrom` gets an `assumes_identity` relationship to that ServiceAccount,
+  as in `Deployment reads the token of ServiceAccount boss`, whatever account
+  it runs as. The scan reads the type, the name, and that annotation. It never
+  reads or writes the data of a Secret, and no other Secret is read.
 - **Cloud identity.** An annotation of a ServiceAccount lets its pods act as
   an identity of the cloud. The service account gets an `assumes_identity`
   relationship to that identity, with the reason
@@ -2473,6 +2493,16 @@ of a CronJob, or the Pod itself.
     the blocks are told apart by `service_account`.
   - An add-on without a role adds nothing. Its pods use the role of the node,
     which is not read.
+- **IAM identities in an EKS cluster.** `mapRoles` and `mapUsers` of the
+  ConfigMap `aws-auth` in `kube-system` let IAM identities into the cluster.
+  Each role and user gets an `assumes_identity` relationship to each group of
+  its entry, and to its user when a binding of the scan names that user. A
+  role that the scan declares in Terraform is that node. The group
+  `system:masters` may do anything without a binding, so joining it scores
+  as a grant of `cluster-admin`. An entry that cannot be read, for example
+  because it holds a template, is a `k8s.aws_auth_unresolved` coverage gap.
+  `mapAccounts` gives no group and is not read, and neither are the access
+  entries of EKS.
 - **Calls.** An `env` value that names a Service is a call to it, in
   `containers`, `initContainers`, and `ephemeralContainers`.
 - **Host network.** Pods with `hostNetwork` share the network of their node.
@@ -2483,6 +2513,35 @@ of a CronJob, or the Pod itself.
   same namespace records the same. Any value but `false` counts as set. No
   coverage gap is recorded, since a node agent on the host network is
   ordinary and nothing in the manifests could resolve it.
+- **Access to the node.** What lets a pod reach past its containers is
+  recorded in `host_access`, from every list of containers:
+
+  | Recorded | Field |
+  | --- | --- |
+  | `privileged` | `securityContext.privileged` |
+  | `hostProcess` | `securityContext.windowsOptions.hostProcess` |
+  | `hostPID`, `hostIPC` | The field of the pod |
+  | `hostPath <path>` | A `hostPath` volume, with `read-only` when every mount of it is |
+  | `capability <name>` | An entry of `capabilities.add` that the `baseline` level of the Pod Security Standards does not allow |
+
+  Gaining `privileged`, `hostProcess`, `hostPath /`, or the capability `ALL`,
+  `SYS_ADMIN`, or `SYS_MODULE` adds 6 points, and any other entry 3, on a new
+  workload and on a modified one. The finding carries `host_access_added`. A
+  workload that has one of the first group already gains nothing by another,
+  and dropping an entry scores 1. Any value but `false` counts as set.
+- **Host ports.** A container with a `hostPort` takes a port of its node. The
+  workload gets a `calls` relationship from `endpoint:public` with unknown
+  exposure, as in `DaemonSet takes host ports 80/TCP`, and a
+  `k8s.host_port_exposure_unknown` coverage gap, as a Service of type
+  `NodePort` does. A port with a loopback `hostIP` is not an entry.
+- **Pod Security.** Each `Namespace` is a node `boundary:namespace:<name>`.
+  It records the label `pod-security.kubernetes.io/enforce` as
+  `pod_security`. Lowering the level from `restricted` to `baseline` adds 3
+  points, and lowering it to `privileged` or to none adds 6, with
+  `pod_security_lowered`. A namespace without the label counts as
+  `privileged`, which is what a cluster enforces by default. The scan does not
+  check the pods against the level, and the `audit`, `warn`, and version
+  labels are not read.
 - **NetworkPolicy.** A policy selects a workload by the labels of its pod
   template. A template without labels is matched by the labels of the
   workload's selector, which the pods carry at least, so a policy that asks
@@ -2521,7 +2580,7 @@ that shares its kind with a built-in one is not read as that one:
 
 | API group | Kinds |
 | --- | --- |
-| core (`v1`) | `Service`, `Pod`, `ServiceAccount`, `Namespace`, `ReplicationController` |
+| core (`v1`) | `Service`, `Pod`, `ServiceAccount`, `Namespace`, `ReplicationController`, and a `Secret` of type `kubernetes.io/service-account-token` |
 | `apps` | `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet` |
 | `batch` | `Job`, `CronJob` |
 | `networking.k8s.io` | `Ingress`, `IngressClass`, `NetworkPolicy` |
@@ -2549,8 +2608,9 @@ that shares its kind with a built-in one is not read as that one:
 - A `ConfigMap` is read only when a Gateway names it in
   `spec.infrastructure.parametersRef`, or when it carries the label
   `gateway.istio.io/defaults-for-class`, which makes it the defaults of an
-  Istio Gateway class. Only its `service` key is read then. Any other
-  ConfigMap is not read, and a ConfigMap of any shape does not fail a scan.
+  Istio Gateway class. Only its `service` key is read then. The ConfigMap
+  `aws-auth` of `kube-system` is read for the IAM identities that it lets in.
+  Any other ConfigMap is not read, and a ConfigMap of any shape does not fail a scan.
 - The kinds that are gaps by name, such as `XListenerSet` or `Rollout`, are
   gaps in any group.
 
@@ -3800,9 +3860,9 @@ Detection:
   `domainNames` peers are not evaluated, and what the baseline tier admits in
   front of a `Deny` is recorded on the workload and is not a relationship (see
   [Cluster-wide network policies](#cluster-wide-network-policies)).
-- A service account token that reaches a pod another way is not seen: a
-  Secret of type `kubernetes.io/service-account-token` that the pod mounts,
-  for its own service account or another one.
+- A service account token that reaches a pod in a Secret is seen only when the
+  manifest of the Secret is in the scan. One that exists in the cluster alone,
+  or that a controller fills in from elsewhere, is not.
 - An annotated Google service account or Azure identity that has no binding
   in the scan is related to the service account, so such a relationship can
   be reported and not work. A new Azure identity is always such a one. The

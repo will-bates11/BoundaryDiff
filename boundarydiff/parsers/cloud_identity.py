@@ -264,7 +264,12 @@ def match_declared_roles(
     for account, role_id in sorted(refused):
         untrusted.setdefault(account, []).append(role_id)
     related = [
-        replace(edge, to_node=replaced.get(edge.to_node, edge.to_node))
+        replace(
+            edge,
+            # A role that the aws-auth ConfigMap maps to a group.
+            from_node=replaced.get(edge.from_node, edge.from_node),
+            to_node=replaced.get(edge.to_node, edge.to_node),
+        )
         for edge in kubernetes.edges
     ]
     return replace(

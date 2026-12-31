@@ -40,6 +40,22 @@ and such changes are called out below.
   change:** the first diff between a base artifact of an older version and a
   new scan reports every Gateway as new, and every route of a listener with TLS
   as modified with a score of 1.
+- Access of a pod to its node is recorded and scored: `privileged`,
+  `hostProcess`, `hostPID`, `hostIPC`, `hostPath` volumes, and added
+  capabilities. A `hostPort` is an entry with unknown exposure and a
+  `k8s.host_port_exposure_unknown` coverage gap. Each Namespace is a node that
+  records its enforced Pod Security level, and lowering the level is a
+  finding. **Existing diffs change:** the first diff between a base artifact
+  of an older version and a new scan reports every such workload and every
+  Namespace once.
+- A binding to a role that the scan does not hold is a `k8s.role_unresolved`
+  coverage gap, except for built-in roles whose rules are known.
+  `require_complete_coverage` blocks it.
+- A pod that reads a Secret with the token of a ServiceAccount is related to
+  that ServiceAccount when the Secret is in the scan. The data of a Secret is
+  never read.
+- The `aws-auth` ConfigMap of EKS is read. An IAM role that joins
+  `system:masters` is scored as an administrator of the cluster.
 - A Service without a selector for which the scan holds no addresses is a
   `k8s.service_backend_unresolved` coverage gap, which
   `require_complete_coverage` blocks.

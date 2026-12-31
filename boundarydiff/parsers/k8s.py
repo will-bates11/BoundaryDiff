@@ -20,6 +20,7 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.environment import scoped_id
+from boundarydiff.parsers import aws_auth, known_roles
 from boundarydiff.parsers.alb_ingress import CONTROLLER as ALB_CONTROLLER
 from boundarydiff.parsers.alb_ingress import (
     PARAMETERS,
@@ -66,6 +67,13 @@ from boundarydiff.parsers.network_policy import (
     sorted_records,
 )
 from boundarydiff.parsers.plain import plain
+from boundarydiff.parsers.pod_access import (
+    all_containers,
+    host_access,
+    host_ports,
+    read_secrets,
+    token_secret,
+)
 from boundarydiff.parsers.rbac_aggregation import (
     aggregation_metadata,
     named_label_keys,
@@ -435,20 +443,6 @@ def _pod_template(kind: str, doc: dict) -> tuple[Any, bool, dict]:
     return selector, False, pod_spec
 
 
-# Every list of containers in a pod spec. Each can call a Service. Only the
-# first decides what the workload is: an init or ephemeral container that
-# runs the image of a datastore is its client, a migration or a shell.
-CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
-
-
-def _all_containers(pod_spec: dict) -> list:
-    return [
-        container
-        for field in CONTAINER_LISTS
-        for container in pod_spec.get(field) or []
-    ]
-
-
 def _projects_token(pod_spec: dict) -> bool:
     """Whether a volume of the pod is a projected service account token.
 
@@ -586,6 +580,10 @@ def _parse_k8s_manifests(
     # network plugins do not apply it.
     host_network: set[str] = set()
     host_network_pods: list[tuple[str, dict]] = []
+    host_reached: dict[str, set[str]] = {}
+    # (namespace, name) of a Secret with a service account token -> accounts.
+    token_accounts: dict[tuple[str, str], set[str]] = {}
+    iam_mappings: list[tuple[Evidence, aws_auth.Mapping]] = []
     # Service accounts that some declaration lets mount their token. One that
     # only says automountServiceAccountToken: false is recorded as False.
     account_mounts: dict[tuple[str, str], bool] = {}
@@ -733,6 +731,17 @@ def _parse_k8s_manifests(
                     )
                     if not all(isinstance(part, str) for part in held):
                         continue
+                    if aws_auth.is_aws_auth(metadata):
+                        inputs.add(file_path)
+                        mappings, problems = aws_auth.read_mappings(doc.get("data"))
+                        source_of = Evidence(file=file_path, resource_name=held[2])
+                        iam_mappings.extend((source_of, item) for item in mappings)
+                        gaps.extend(
+                            CoverageGap(
+                                "k8s.aws_auth_unresolved", file_path, held[2], problem
+                            )
+                            for problem in problems
+                        )
                     gateway_resources.settings.setdefault(held, []).append(
                         config_map_settings(doc)
                     )
@@ -748,6 +757,12 @@ def _parse_k8s_manifests(
                         gateway_resources.class_defaults.setdefault(
                             class_name, set()
                         ).add(held[1:])
+                    continue
+                if kind == "Secret" and _api_group(doc) in (None, CORE_GROUP):
+                    token = token_secret(doc)
+                    if token is not None:
+                        inputs.add(file_path)
+                        token_accounts.setdefault(token[0], set()).add(token[1])
                     continue
                 if not isinstance(kind, str) or kind not in KIND_GROUPS:
                     continue
@@ -835,13 +850,47 @@ def _parse_k8s_manifests(
                         host_network.add(node_id)
                         if complete and isinstance(labels, dict):
                             host_network_pods.append((namespace, labels))
+                    if reached := host_access(pod_spec):
+                        host_reached.setdefault(node_id, set()).update(reached)
+                    if ports := host_ports(pod_spec):
+                        # Who gets to the addresses of the nodes is not in the
+                        # manifests, as for a Service of type NodePort.
+                        _add_node(
+                            nodes_by_id,
+                            "endpoint:public",
+                            NodeType.ENDPOINT,
+                            "public",
+                        )
+                        edges.append(
+                            Edge(
+                                from_node="endpoint:public",
+                                to_node=node_id,
+                                type=EdgeType.CALLS,
+                                evidence=[evidence],
+                                reason=f"{kind} takes host ports {', '.join(ports)}",
+                                exposure=Exposure(
+                                    ExposureState.UNKNOWN,
+                                    "Host port on the addresses of the node",
+                                ),
+                                network_rule=NetworkRule.INGRESS,
+                            )
+                        )
+                        gaps.append(
+                            CoverageGap(
+                                "k8s.host_port_exposure_unknown",
+                                file_path,
+                                name,
+                                f"{kind} takes ports of its node, which is reached "
+                                "from wherever its addresses are",
+                            )
+                        )
                     pod_owners.append(
                         {
                             "id": node_id,
                             "kind": kind,
                             "namespace": namespace,
                             "name": name,
-                            "containers": _all_containers(pod_spec),
+                            "containers": all_containers(pod_spec),
                             "file": str(file_path),
                             # serviceAccount is the deprecated name of the field.
                             "service_account_name": pod_spec.get("serviceAccountName")
@@ -849,6 +898,7 @@ def _parse_k8s_manifests(
                             or "default",
                             "automount": pod_spec.get("automountServiceAccountToken"),
                             "projects_token": _projects_token(pod_spec),
+                            "secrets": read_secrets(pod_spec),
                         }
                     )
 
@@ -925,7 +975,17 @@ def _parse_k8s_manifests(
                     )
 
                 elif kind == "Namespace":
-                    namespaces[name] = doc["metadata"].get("labels") or {}
+                    labels = doc["metadata"].get("labels") or {}
+                    namespaces[name] = labels
+                    level = _mapping(labels).get("pod-security.kubernetes.io/enforce")
+                    _add_node(
+                        nodes_by_id,
+                        f"boundary:namespace:{name}",
+                        NodeType.BOUNDARY,
+                        name,
+                        {} if level is None else {"pod_security": plain(level)},
+                        evidence=evidence,
+                    )
                 elif kind == "IngressClass":
                     ingress_classes[name] = _mapping(doc.get("spec"))
 
@@ -1342,6 +1402,28 @@ def _parse_k8s_manifests(
                 )
             )
 
+        # A token in a Secret is that of the account that the Secret names,
+        # whatever account the pod runs as.
+        for account in sorted(
+            {
+                account
+                for secret in deployment["secrets"]
+                for account in token_accounts.get((deployment["namespace"], secret), ())
+            }
+        ):
+            account_node = f"identity:sa:{deployment['namespace']}:{account}"
+            _add_node(nodes_by_id, account_node, NodeType.IDENTITY, account)
+            edges.append(
+                replace(
+                    use,
+                    to_node=account_node,
+                    reason=(
+                        f"{deployment['kind']} reads the token of ServiceAccount "
+                        f"{account}"
+                    ),
+                )
+            )
+
         # Implicit app-to-app calls inferred from env vars
         for container in containers:
             for env in container.get("env") or []:
@@ -1480,6 +1562,8 @@ def _parse_k8s_manifests(
         nodes_by_id[node_id].metadata["cluster_network_deny"] = denies
     for node_id, rules in cluster_wide.rules.items():
         nodes_by_id[node_id].metadata["cluster_network_rules"] = rules
+    for node_id, reached in host_reached.items():
+        nodes_by_id[node_id].metadata["host_access"] = sorted(reached)
     for node_id in host_network:
         nodes_by_id[node_id].metadata["host_network"] = True
 
@@ -1491,18 +1575,23 @@ def _parse_k8s_manifests(
         )
 
     # 2d. RBAC bindings
-    for binding in role_bindings:
+    for binding in [*role_bindings, *cluster_role_bindings]:
         current_file[0] = binding["file"]
         doc = binding["doc"]
         namespace = binding["namespace"]
-        role_node_id = role_ref_to_node_id(namespace, doc.get("roleRef") or {})
+        in_cluster = doc["kind"] == "ClusterRoleBinding"
+        role_ref = doc.get("roleRef") or {}
+        role_node_id = role_ref_to_node_id(namespace, role_ref)
         if not role_node_id:
             continue
 
+        grants = False
         for subject in doc.get("subjects") or []:
             subject_kind = subject.get("kind", "")
             subject_name = subject.get("name", "")
-            subject_namespace = subject.get("namespace") or namespace
+            subject_namespace = subject.get("namespace") or (
+                "default" if in_cluster else namespace
+            )
             if not subject_name:
                 continue
 
@@ -1515,6 +1604,7 @@ def _parse_k8s_manifests(
             else:
                 continue
 
+            grants = True
             _add_node(nodes_by_id, subject_node_id, NodeType.IDENTITY, subject_name)
             edges.append(
                 Edge(
@@ -1526,45 +1616,54 @@ def _parse_k8s_manifests(
                     ],
                     # Where the role is granted. The same subject and role
                     # in another namespace is another grant.
-                    to_boundary=f"namespace:{namespace}",
-                    reason=f"RoleBinding grants permissions in namespace {namespace}",
+                    to_boundary="cluster" if in_cluster else f"namespace:{namespace}",
+                    reason=(
+                        "ClusterRoleBinding grants permissions"
+                        if in_cluster
+                        else f"RoleBinding grants permissions in namespace {namespace}"
+                    ),
                 )
             )
 
-    for binding in cluster_role_bindings:
-        current_file[0] = binding["file"]
-        doc = binding["doc"]
-        role_node_id = role_ref_to_node_id("cluster", doc.get("roleRef") or {})
-        if not role_node_id:
-            continue
+        role_name = role_ref.get("name")
+        if role_ref.get("kind") == "Role":
+            known = ("Role", namespace, role_name) in declared or (
+                namespace,
+                role_name,
+            ) in known_roles.ROLES
+        else:
+            known = (
+                role_node_id in cluster_roles or role_name in known_roles.CLUSTER_ROLES
+            )
+        if grants and not known:
+            gaps.append(
+                CoverageGap(
+                    "k8s.role_unresolved",
+                    binding["file"],
+                    binding["name"],
+                    f"What the binding grants is unknown: {role_ref.get('kind')} "
+                    f"{role_name} is absent from the scan input",
+                )
+            )
 
-        for subject in doc.get("subjects") or []:
-            subject_kind = subject.get("kind", "")
-            subject_name = subject.get("name", "")
-            subject_namespace = subject.get("namespace") or "default"
-            if not subject_name:
-                continue
-
-            if subject_kind == "ServiceAccount":
-                subject_node_id = f"identity:sa:{subject_namespace}:{subject_name}"
-            elif subject_kind == "User":
-                subject_node_id = f"identity:user:{subject_name}"
-            elif subject_kind == "Group":
-                subject_node_id = f"identity:group:{subject_name}"
-            else:
-                continue
-
-            _add_node(nodes_by_id, subject_node_id, NodeType.IDENTITY, subject_name)
+    # 2e. IAM identities that the aws-auth ConfigMap lets into the cluster
+    for source_of, mapped in iam_mappings:
+        targets = [
+            (f"identity:group:{group}", group, "group") for group in mapped.groups
+        ]
+        user = f"identity:user:{mapped.user}"
+        if user in nodes_by_id:
+            targets.append((user, str(mapped.user), "user"))
+        for target, target_name, form in targets:
+            _add_node(nodes_by_id, mapped.identity, NodeType.IDENTITY, mapped.name)
+            _add_node(nodes_by_id, target, NodeType.IDENTITY, target_name)
             edges.append(
                 Edge(
-                    from_node=subject_node_id,
-                    to_node=role_node_id,
-                    type=EdgeType.CROSSES_BOUNDARY,
-                    evidence=[
-                        Evidence(file=binding["file"], resource_name=binding["name"])
-                    ],
-                    to_boundary="cluster",
-                    reason="ClusterRoleBinding grants permissions",
+                    from_node=mapped.identity,
+                    to_node=target,
+                    type=EdgeType.ASSUMES_IDENTITY,
+                    evidence=[source_of],
+                    reason=f"ConfigMap aws-auth maps the {mapped.text} to the {form}",
                 )
             )
 

@@ -20,14 +20,16 @@ OPTION = "--kubernetes-environment"
 # addresses.
 SHARED_IDS = frozenset({"endpoint:public", "endpoint:private", "endpoint:network:any"})
 SHARED_PREFIX = "endpoint:cidr:"
-# A cloud identity that an annotation of a service account names. It is one
-# identity whichever environment names it.
+# A cloud identity that an annotation of a service account or the aws-auth
+# ConfigMap names. It is one identity whichever environment names it.
 IAM_ROLE_PREFIX = "identity:iam_role:"
+IAM_USER_PREFIX = "identity:iam_user:"
 GOOGLE_ACCOUNT_PREFIX = "identity:gcp_service_account:"
 AZURE_IDENTITY_PREFIX = "identity:azure_identity:"
 SHARED_PREFIXES = (
     SHARED_PREFIX,
     IAM_ROLE_PREFIX,
+    IAM_USER_PREFIX,
     GOOGLE_ACCOUNT_PREFIX,
     AZURE_IDENTITY_PREFIX,
 )
@@ -40,6 +42,7 @@ KUBERNETES_PREFIXES = (
     "identity:group:",
     "boundary:rbac_role:",
     "boundary:rbac_cluster_role:",
+    "boundary:namespace:",
     # A network policy that selects no workload of the scan.
     "boundary:network_policy:",
     "boundary:cluster_network_policy:",

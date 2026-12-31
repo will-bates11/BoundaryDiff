@@ -10,6 +10,11 @@ from boundarydiff.diff.gateways import (
     reached_by_more,
     takes_from_more,
 )
+from boundarydiff.diff.host_access import (
+    NAMESPACE_PREFIX,
+    gained_host_access,
+    pod_security_score,
+)
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
 from boundarydiff.diff.iam_grants import without_everyone
 from boundarydiff.diff.network_peers import (
@@ -1023,6 +1028,12 @@ def score_node(
     elif node.type == NodeType.IDENTITY:
         score = 4
         signals.append(f"{state}_identity")
+    elif node.id.startswith(NAMESPACE_PREFIX):
+        # A namespace grants nothing itself. It decides what its pods can ask.
+        signals.append(f"{state}_boundary")
+        if lowered := pod_security_score(previous, node):
+            score += lowered
+            signals.append("pod_security_lowered")
     elif node.type == NodeType.BOUNDARY:
         # What a change of a network policy admits is scored below.
         policy = previous is not None and node.id.startswith(NETWORK_POLICY_PREFIXES)
@@ -1050,6 +1061,11 @@ def score_node(
             if reach and node.id in reach.everyone:
                 score += BROAD_SUBJECT_SCORE
                 signals.append("broad_subject")
+
+    if node.type in (NodeType.WORKLOAD, NodeType.DATASTORE):
+        added_score, reached = gained_host_access(previous, node)
+        score += added_score
+        signals.extend(f"host_access_added={item}" for item in reached)
 
     for direction, _ in lost_isolation(previous, node):
         score += ISOLATION_LOSS_SCORE[direction]

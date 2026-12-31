@@ -107,6 +107,16 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
             file.write(
                 f"{indent}- Host network: pods share the network of their node\n"
             )
+        if reached := item.metadata.get("host_access"):
+            shown = (
+                ", ".join(map(markdown_text, reached))
+                if isinstance(reached, list)
+                else markdown_text(reached)
+            )
+            file.write(f"{indent}- Host access: {shown}\n")
+        if "pod_security" in item.metadata:
+            level = markdown_text(item.metadata["pod_security"])
+            file.write(f"{indent}- Enforced Pod Security level: {level}\n")
         if labels := item.metadata.get("aggregation_labels"):
             shown = (
                 ", ".join(
