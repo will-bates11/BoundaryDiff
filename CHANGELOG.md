@@ -134,6 +134,16 @@ and such changes are called out below.
   for running commands or code on every instance, task, or function.
 - Findings have the change `removed` for a relationship: an IAM policy with a
   `Deny` that is detached from a role.
+- The privilege flags `rbac_token`, `rbac_nodes`, and `rbac_webhooks`, for a
+  role that can create tokens of service accounts, reach the kubelet through
+  `nodes/proxy`, or change admission webhooks. Adding such a rule scored 3 and
+  passed the example policy. **A role that has one scores 3 more than before.**
+  A role that can create pods carries the signal `starts_workloads`, which adds
+  nothing.
+- A policy that is attached by ARN and that the scan does not know records
+  `policy_not_in_scan` and carries a signal of that name. **Existing diffs
+  change:** the first diff between a base artifact of an older version and a
+  new scan reports every such policy once.
 - The comparison of two IAM documents reads conditions and denials. Adding a
   condition, taking a value from one, and adding a `Deny` score as a narrowing,
   and they kept the head score before.
@@ -144,6 +154,13 @@ and such changes are called out below.
   scored by what the role can do. An administrator role that trusts another
   account, loses its `sts:ExternalId` condition, or loses its permissions
   boundary scored 4 and passed the example policy. It scores 7 now.
+- A change to an IAM policy that may allow more on a bucket or a table that the
+  policy reached before scores 6. Taking away its `aws:SourceVpce` condition, or
+  widening `ledger/public/*` to `ledger/*`, scored 3 and passed the example
+  policy.
+- `DataScientist`, `DatabaseAdministrator`, and
+  `AmazonElasticMapReduceforEC2Role` carry `service_wildcard`, for the access to
+  DynamoDB and S3 that the scan already recorded for them.
 - An IAM policy with a `Deny` that is deleted or detached was no finding. It is
   one now, and a `high` one where the role holds a privilege flag.
 - `iam_escalation` stood for `iam:*` and `iam:PassRole` alone. It covers the

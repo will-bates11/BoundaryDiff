@@ -80,8 +80,8 @@ from boundarydiff.parsers.iam_policy import (
     TRUST_REASON,
     assuming_principals,
     literal_policy_name,
-    managed_policy_privileges,
     managed_policy_statements,
+    named_policy_metadata,
     own_policy_name,
     policy_metadata,
     unread_policies_hash,
@@ -1026,8 +1026,7 @@ class _PlannedIam:
                 f"the {kind} {name} is not in the plan and shares its node ID "
                 "with a planned resource",
             )
-        privileges = managed_policy_privileges(value) if kind == "policy" else []
-        metadata = {"privileges": privileges} if privileges else {}
+        metadata = named_policy_metadata(value) if kind == "policy" else {}
         return node_id, Node(node_id, node_type, name, metadata), ""
 
     def relate(self) -> list[Edge]:

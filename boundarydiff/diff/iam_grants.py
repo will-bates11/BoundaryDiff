@@ -312,10 +312,8 @@ def denials_kept(before: Any, held: Iterable[Any]) -> bool:
         kept |= more
         kept_others |= more_others
     try:
-        # What a statement with a reference covers beyond itself is not known.
-        known = frozenset(grant for grant in kept if _literal(grant))
         return others <= kept_others and not _uncovered(
-            denied - kept, known, _Budget(MAX_PATTERN_STEPS)
+            denied, frozenset(kept), _Budget(MAX_PATTERN_STEPS)
         )
     except _Unknown:
         return False
@@ -477,18 +475,23 @@ def _is_pattern(grant: Grant) -> bool:
 def _uncovered(
     grants: frozenset[Grant], others: frozenset[Grant], budget: _Budget
 ) -> int:
-    """How many of grants no grant of others covers."""
+    """How many of grants no grant of others covers.
+
+    What a value with a reference covers beyond the same text is not known, so
+    one with a reference covers only what is written like it.
+    """
     # The same grant with other conditions, which needs no pattern.
     alike: dict[tuple, list[Grant]] = {}
     for grant in others:
-        alike.setdefault(grant[:3], []).append(grant)
+        if _literal(grant[3]):
+            alike.setdefault(grant[:3], []).append(grant)
     candidates = [
         grant
         for grant in grants
         if grant not in others
         and not any(_covers(near, grant, budget) for near in alike.get(grant[:3], ()))
     ]
-    patterns = [grant for grant in others if _is_pattern(grant)]
+    patterns = [grant for grant in others if _is_pattern(grant) and _literal(grant)]
     if len(candidates) * len(patterns) > MAX_PATTERN_CHECKS:
         raise _Unknown
     return sum(
@@ -518,3 +521,66 @@ def grant_changes(before: Any, after: Any) -> tuple[int, int] | None:
         # A statement that cannot be written as text, for example one nested
         # too deeply, is not one that can be compared.
         return None
+
+
+def _touches(statement: dict, services: frozenset[str]) -> bool:
+    """Whether a statement is, or may be, about an action of the services."""
+    actions = _texts(statement.get("Action"))
+    if actions is None:
+        # Everything but what NotAction lists, or nothing that is read.
+        return True
+    return any(_is_of(action.lower(), services) for action in actions)
+
+
+def _is_of(action: str, services: frozenset[str]) -> bool:
+    if not _literal(action):
+        return True
+    named = action.partition(":")[0]
+    budget = _Budget(MAX_PATTERN_STEPS)
+    return any(_glob_covers(named, service, budget) for service in services)
+
+
+def access_may_widen(before: Any, after: Any, services: frozenset[str]) -> bool:
+    """Whether a policy may allow more on some services than it did.
+
+    before and after are the recorded statements. grant_changes needs to read
+    all of both documents, and this one what is new in after and about the
+    services. What cannot be read there counts as wider.
+    """
+    try:
+        base, head = _listed(before), _listed(after)
+        denials = [
+            statement
+            for statement in base
+            if not _is_allow(statement)
+            and not (isinstance(statement, dict) and not _touches(statement, services))
+        ]
+        if not denials_kept(denials, [head]):
+            return True
+        allowed, new = _Grants(), _Grants()
+        for statement in base:
+            plain = _plain(statement) if _is_allow(statement) else None
+            if plain is not None:
+                allowed.add(plain)
+        for statement in head:
+            if (
+                not _is_allow(statement)
+                or statement in base
+                or not _touches(statement, services)
+            ):
+                continue
+            plain = _plain(statement)
+            if plain is None:
+                return True
+            principals, actions, resources, conditions = plain
+            actions = [action for action in actions if _is_of(action, services)]
+            new.add((principals, actions, resources, conditions))
+        return bool(
+            _uncovered(
+                frozenset(new.found),
+                frozenset(allowed.found),
+                _Budget(MAX_PATTERN_STEPS),
+            )
+        )
+    except (_Unknown, TypeError, ValueError, RecursionError):
+        return True

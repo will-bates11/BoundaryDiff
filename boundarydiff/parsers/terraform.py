@@ -93,6 +93,7 @@ from boundarydiff.parsers.iam_policy import (
     literal_policy_name,
     managed_policy_privileges,
     managed_policy_statements,
+    named_policy_metadata,
     own_policy_name,
     policy_metadata,
     read_document,
@@ -413,13 +414,12 @@ def _resolve_policy_node_id(
     policy_node_id = (
         f"boundary:iam_policy:{literal_policy_name(policy_ref, policy_name)}"
     )
-    privileges = managed_policy_privileges(policy_ref)
     _add_node(
         nodes_by_id,
         policy_node_id,
         NodeType.BOUNDARY,
         policy_name,
-        {"privileges": privileges} if privileges else None,
+        named_policy_metadata(policy_ref),
     )
     return policy_node_id
 

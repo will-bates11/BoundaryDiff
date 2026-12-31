@@ -756,7 +756,7 @@ def test_role_and_policy_that_the_plan_lacks_are_known_by_name(tmp_path):
         )
     ]
     assert node(graph, "identity:iam_role:legacy").evidence == []
-    assert node(graph, "boundary:iam_policy:b").metadata == {}
+    assert node(graph, "boundary:iam_policy:b").metadata == {"policy_not_in_scan": True}
     assert gaps(graph) == []
 
 

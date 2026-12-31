@@ -346,6 +346,7 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `policy_sha256` | IAM role, IAM policy, bucket or table with a policy | SHA-256 of the policy document, or of the trust policy for a role, so that any edit is a change. For a bucket with several policies, of all of them. |
 | `policy_statements` | IAM role, IAM policy, bucket or table with a policy | The statements of that document as written, or as a plan holds them, when the scan can read them. An escaped template start such as `$${aws:username}` keeps its escape in a source scan, which tells it from a reference. Absent for a bucket with several policies. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
+| `policy_not_in_scan` | IAM policy | `true` for a policy that the input only names and that the scan does not know. Absent otherwise. |
 | `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
 | `not_trusted_by` | ServiceAccount | The node IDs of the identities that its annotations name and that do not let it in, by the trust policy of a declared role or by the bindings of a Google or an Azure identity, as a sorted array. Absent when there are none. |
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
@@ -668,6 +669,9 @@ compares it with the score that was written.
 | `denial_removed` | both | 0 | An IAM policy that is deleted, detached from a role that stays, or changed, no longer denies a role what it denied, and no other policy of the role does. Also given for a policy that is deleted or detached and could not be read. |
 | `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. |
 | `privilege` | both | 3 | Carries one privilege flag of the role, policy, or identity. The points are added once, however many flags there are. |
+| `policy_not_in_scan` | both | 0 | The IAM policy is known by its name alone, so what it allows is not known. |
+| `starts_workloads` | node | 0 | A Role or ClusterRole can create or change pods, or what makes them, and through them act as the service accounts of the namespace. |
+| `datastore_access_widened` | node | 3 | An IAM policy that was related to a datastore before may allow more on its service than it did. |
 | `aggregated_privilege` | both | 0 | A privilege flag of a ClusterRole comes from a role aggregated into it. |
 | `broad_subject` | both | 3 | A grant to every authenticated user, every ServiceAccount, or every unauthenticated caller, or a modified role that is granted to one of them, itself or through a role that aggregates it. |
 | `cluster_scope` | relationship | 1 | A grant made by a ClusterRoleBinding. |

@@ -15,8 +15,8 @@ from boundarydiff.diff.host_access import (
     gained_host_access,
     pod_security_score,
 )
+from boundarydiff.diff.iam_grants import access_may_widen, without_everyone
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
-from boundarydiff.diff.iam_grants import without_everyone
 from boundarydiff.diff.network_peers import (
     admits_no_more,
     denies_kept,
@@ -29,7 +29,12 @@ from boundarydiff.diff.privilege_reach import (
     with_parts,
 )
 from boundarydiff.diff.rbac_grants import grant_changes
-from boundarydiff.diff.removed_denials import Lost, RemovedDenials, lost_reason
+from boundarydiff.diff.removed_denials import (
+    IAM_POLICY_PREFIXES,
+    Lost,
+    RemovedDenials,
+    lost_reason,
+)
 from boundarydiff.diff.unevaluated import (
     CHANGED_SCORE,
     KEPT_SCORE,
@@ -143,6 +148,27 @@ BROAD_SUBJECTS = {
     "identity:user:system:anonymous",
 }
 EXEC_RESOURCES = {"pods/exec", "pods/attach", "*/exec", "*/attach"}
+TOKEN_RESOURCES = {"serviceaccounts/token", "*/token"}
+# The API of the kubelet, which runs commands in every pod of a node.
+NODE_RESOURCES = {"nodes/proxy", "*/proxy"}
+# What the API server sends each request to, or lets change it.
+WEBHOOK_RESOURCES = {
+    "mutatingadmissionpolicies",
+    "mutatingadmissionpolicybindings",
+    "mutatingwebhookconfigurations",
+    "validatingwebhookconfigurations",
+}
+WORKLOAD_RESOURCES = {
+    "cronjobs",
+    "daemonsets",
+    "deployments",
+    "jobs",
+    "pods",
+    "replicasets",
+    "replicationcontrollers",
+    "statefulsets",
+}
+CHANGING_VERBS = {"create", "patch", "update", "*"}
 SUBJECT_PREFIXES = ("identity:group:", "identity:user:")
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 ROLE_PREFIX = "boundary:rbac_role:"
@@ -182,6 +208,20 @@ DATASTORE_RETYPED_SCORE = 3
 # Score of an IAM policy that is gone with a Deny, which is that of a policy
 # that is new.
 REMOVED_POLICY_SCORE = 3
+# Added to an IAM policy that may allow more on a datastore that it reached
+# before: what a new relationship to that datastore gains.
+DATASTORE_ACCESS_SCORE = 3
+# The types of datastore that IAM alone lets in -> the services of the actions.
+DATASTORE_SERVICES = {
+    "aws_dsql_cluster": frozenset({"dsql"}),
+    "aws_dynamodb_table": frozenset({"dynamodb"}),
+    "aws_keyspaces_table": frozenset({"cassandra"}),
+    "aws_s3_bucket": frozenset({"s3"}),
+    "aws_s3_directory_bucket": frozenset({"s3express"}),
+    "aws_s3tables_table_bucket": frozenset({"s3tables"}),
+    "aws_s3vectors_vector_bucket": frozenset({"s3vectors"}),
+    "aws_timestreamwrite_table": frozenset({"timestream"}),
+}
 # Added to a bucket or table whose own policy is new, changed or removed.
 RESOURCE_POLICY_SCORE = 2
 
@@ -221,7 +261,56 @@ def _rbac_privileges(rules: Any) -> set[str]:
             flags.add("rbac_exec")
         if verbs & {"bind", "escalate", "impersonate"}:
             flags.add("rbac_escalation")
+        if resources & TOKEN_RESOURCES and verbs & {"create", "*"}:
+            flags.add("rbac_token")
+        if resources & NODE_RESOURCES and verbs & {"create", "get", "*"}:
+            flags.add("rbac_nodes")
+        if resources & WEBHOOK_RESOURCES and verbs & CHANGING_VERBS:
+            flags.add("rbac_webhooks")
     return flags
+
+
+def starts_workloads(node: Node) -> bool:
+    """Whether a role can create or change what runs as a service account.
+
+    It is said and not scored: any role that deploys something can."""
+    rules = (node.metadata or {}).get("rules")
+    return any(
+        isinstance(rule, dict)
+        and _names(rule.get("resources")) & WORKLOAD_RESOURCES
+        and _names(rule.get("verbs")) & CHANGING_VERBS
+        for rule in (rules if isinstance(rules, list) else [])
+    )
+
+
+def reached_services(edges: Iterable[Edge]) -> Dict[str, frozenset[str]]:
+    """Policy -> the services of the datastores that it is related to."""
+    found: Dict[str, frozenset[str]] = {}
+    for edge in edges:
+        kind = edge.to_node.removeprefix("datastore:").partition(":")[0]
+        services = DATASTORE_SERVICES.get(kind, frozenset())
+        found[edge.from_node] = found.get(edge.from_node, frozenset()) | services
+    return found
+
+
+def datastore_access_widened(
+    previous: Node | None, node: Node, services: frozenset[str]
+) -> bool:
+    """Whether a policy that reaches datastores may let more through to them."""
+    if previous is None or not services or not node.id.startswith(IAM_POLICY_PREFIXES):
+        return False
+    before, after = previous.metadata or {}, node.metadata or {}
+    return any(
+        before.get(part) != after.get(part)
+        for part in ("policy_sha256", "policy_statements")
+    ) and access_may_widen(
+        before.get("policy_statements"), after.get("policy_statements"), services
+    )
+
+
+def policy_not_in_scan(node: Node | None) -> bool:
+    """Whether a policy is known by its name alone."""
+    return node is not None and (node.metadata or {}).get("policy_not_in_scan") is True
 
 
 def _own_privileges(node_id: str, node: Node | None) -> set[str]:
@@ -438,6 +527,8 @@ def score_edge(
         if privileges:
             score += PRIVILEGE_SCORE
             signals.extend(f"privilege={flag}" for flag in privileges)
+        if policy_not_in_scan(node_lookup.get(edge.to_node)):
+            signals.append("policy_not_in_scan")
         if reach and reach.aggregated.get(edge.to_node):
             signals.append("aggregated_privilege")
         if broad_subject(edge.from_node):
@@ -1057,6 +1148,7 @@ def score_node(
     reach: Reach | None = None,
     previous_reach: Reach | None = None,
     lost_denial: Lost | None = None,
+    services: frozenset[str] = frozenset(),
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
@@ -1066,7 +1158,8 @@ def score_node(
     grants holds the counts of grants it gains and loses, and grant_parts the
     changed parts those counts explain, both from node_grant_changes. reach
     and previous_reach are what graph_reach read from the graph of each side.
-    lost_denial says for a policy which roles are no longer denied what it denied.
+    lost_denial says for a policy which roles are no longer denied what it denied,
+    and services holds those of the datastores that it reaches on both sides.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -1129,6 +1222,10 @@ def score_node(
         if privileges:
             score += PRIVILEGE_SCORE
             signals.extend(f"privilege={flag}" for flag in privileges)
+        if starts_workloads(node):
+            signals.append("starts_workloads")
+        if policy_not_in_scan(node):
+            signals.append("policy_not_in_scan")
         if reach and reach.aggregated.get(node.id):
             signals.append("aggregated_privilege")
         if previous is not None:
@@ -1196,6 +1293,9 @@ def score_node(
         if privileged := held_privileges(reach, holders):
             score += PRIVILEGE_SCORE
             signals.extend(privileged)
+        if datastore_access_widened(previous, node, services):
+            score += DATASTORE_ACCESS_SCORE
+            signals.append("datastore_access_widened")
         if previous.type == NodeType.DATASTORE != node.type:
             score += DATASTORE_RETYPED_SCORE
             signals.append("datastore_retyped")
@@ -1357,6 +1457,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     denials = RemovedDenials(
         base_nodes, node_lookup, gone, [*kept, *diff.removed_edges], head_edges
     )
+    services = reached_services(kept)
     merged = merged_roles(diff)
     iam_merged = merged_iam_declarations(diff)
     opened = open_policies(diff, head_graph.edges if head_graph else None)
@@ -1389,6 +1490,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             reach,
             previous_reach,
             lost_denial,
+            services.get(node.id, frozenset()),
         )
 
     def already_granted(edge: Edge) -> bool:
@@ -1527,8 +1629,12 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 reason += ", " + ", ".join(_grant_counts(grants))
             if "denial_removed" in signals:
                 reason += ", a Deny is gone"
+            if "datastore_access_widened" in signals:
+                reason += ", access to a datastore that it reaches may be wider"
         else:
             reason = "new node introduced"
+            if "policy_not_in_scan" in signals:
+                reason += ", its statements are not in the scan"
         findings.append(
             {
                 "kind": "node",

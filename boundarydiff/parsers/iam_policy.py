@@ -65,7 +65,35 @@ MANAGED_ACCESS: dict[str, tuple[str, ...]] = {
     "service-role/AmazonEC2RoleforSSM": ("s3:GetObject", "s3:PutObject"),
     "service-role/AmazonElasticMapReduceforEC2Role": ("dynamodb:*", "s3:*"),
 }
-MANAGED_NAMES = frozenset(path.rpartition("/")[2] for path in MANAGED_ACCESS)
+# Common AWS managed policies that carry no flag and reach no bucket or table,
+# each read from the same reference.
+MANAGED_WITHOUT_FLAG = frozenset(
+    {
+        "AWSLambdaBasicExecutionRole",
+        "AWSLambdaKinesisExecutionRole",
+        "AWSLambdaSQSQueueExecutionRole",
+        "AWSLambdaVPCAccessExecutionRole",
+        "AWSXRayDaemonWriteAccess",
+        "AmazonAPIGatewayPushToCloudWatchLogs",
+        "AmazonEBSCSIDriverPolicy",
+        "AmazonEC2ContainerRegistryPullOnly",
+        "AmazonEC2ContainerRegistryReadOnly",
+        "AmazonECSTaskExecutionRolePolicy",
+        "AmazonEKSClusterPolicy",
+        "AmazonEKSVPCResourceController",
+        "AmazonEKSWorkerNodeMinimalPolicy",
+        "AmazonEKSWorkerNodePolicy",
+        "AmazonEKS_CNI_Policy",
+        "AmazonRDSEnhancedMonitoringRole",
+        "AmazonRoute53ReadOnlyAccess",
+        "AmazonSSMManagedInstanceCore",
+        "CloudWatchAgentServerPolicy",
+        "ViewOnlyAccess",
+    }
+)
+MANAGED_NAMES = MANAGED_WITHOUT_FLAG | {
+    path.rpartition("/")[2] for path in MANAGED_ACCESS
+}
 # What stands before the name of a policy of the account that is named like
 # one of AWS that is known here, in the ID of its node.
 CUSTOMER = "customer:"
@@ -171,9 +199,24 @@ def managed_policy_privileges(arn: str) -> list[str]:
     arn = arn.strip()
     if AWS_MANAGED_ADMIN.fullmatch(arn):
         return ["aws_managed_admin"]
-    if AWS_MANAGED_SERVICE_WILDCARD.fullmatch(arn):
+    named = MANAGED_ARN.fullmatch(arn)
+    actions = MANAGED_ACCESS.get(named.group(1), ()) if named else ()
+    if AWS_MANAGED_SERVICE_WILDCARD.fullmatch(arn) or any(
+        service in SENSITIVE_SERVICES and name == "*"
+        for service, _, name in (action.partition(":") for action in actions)
+    ):
         return ["service_wildcard"]
     return []
+
+
+def named_policy_metadata(arn: str) -> dict[str, Any]:
+    """What is known of a policy that the input only names."""
+    if privileges := managed_policy_privileges(arn):
+        return {"privileges": privileges}
+    named = MANAGED_ARN.fullmatch(arn.strip())
+    if named and named.group(1).rpartition("/")[2] in MANAGED_NAMES:
+        return {}
+    return {"policy_not_in_scan": True}
 
 
 def own_policy_name(name: str) -> str:

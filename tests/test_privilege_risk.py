@@ -141,6 +141,26 @@ def test_read_only_role_bound_to_one_service_account_keeps_its_score(tmp_path):
         ("[{resources: ['*'], verbs: [get]}]", ["rbac_wildcard_resources"]),
         ("[{resources: [secrets], verbs: [get]}]", ["rbac_secrets"]),
         ("[{resources: [secrets], verbs: [create]}]", []),
+        ("[{resources: [serviceaccounts/token], verbs: [create]}]", ["rbac_token"]),
+        ("[{resources: ['*/token'], verbs: [create]}]", ["rbac_token"]),
+        ("[{resources: [serviceaccounts/token], verbs: [get]}]", []),
+        ("[{resources: [serviceaccounts], verbs: [create]}]", []),
+        ("[{resources: [nodes/proxy], verbs: [get]}]", ["rbac_nodes"]),
+        ("[{resources: ['*/proxy'], verbs: [create]}]", ["rbac_nodes"]),
+        ("[{resources: [nodes, services/proxy], verbs: [get]}]", []),
+        (
+            "[{resources: [mutatingwebhookconfigurations], verbs: [patch]}]",
+            ["rbac_webhooks"],
+        ),
+        (
+            "[{resources: [ValidatingWebhookConfigurations], verbs: [update]}]",
+            ["rbac_webhooks"],
+        ),
+        (
+            "[{resources: [mutatingadmissionpolicies], verbs: [create]}]",
+            ["rbac_webhooks"],
+        ),
+        ("[{resources: [mutatingwebhookconfigurations], verbs: [get, list]}]", []),
         ("[{resources: [pods/exec], verbs: [create]}]", ["rbac_exec"]),
         ("[{resources: [roles], verbs: [bind]}]", ["rbac_escalation"]),
         ("[{resources: [users], verbs: [impersonate]}]", ["rbac_escalation"]),
@@ -164,6 +184,32 @@ def test_role_rules_determine_privilege_signals(tmp_path, rules, flags):
         "identity:sa:prod:app->boundary:rbac_role:prod:helper:crosses_boundary"
     ]
     assert edge["score"] == (7 if flags else 4)
+
+
+@pytest.mark.parametrize(
+    ("rules", "created"),
+    [
+        ("[{resources: [pods], verbs: [create]}]", True),
+        ("[{resources: [deployments, jobs], verbs: [get, patch]}]", True),
+        ("[{resources: [cronjobs], verbs: [update]}]", True),
+        ("[{resources: [daemonsets], verbs: ['*']}]", True),
+        ("[{resources: [pods, deployments], verbs: [get, delete]}]", False),
+        ("[{resources: [deployments/scale], verbs: [update]}]", False),
+        ("[{resources: [configmaps], verbs: [create]}]", False),
+    ],
+)
+def test_role_that_starts_workloads_says_so_without_a_flag(tmp_path, rules, created):
+    """A pod runs as any service account of its namespace, and most roles for
+    a deployment need this."""
+    findings = _findings(_k8s(tmp_path, _role(rules) + _binding()))
+    role = findings["boundary:rbac_role:prod:helper"]
+
+    assert ("starts_workloads" in role["signals"]) is created
+    assert "privilege=" not in " ".join(role["signals"]).replace(
+        "privilege=rbac_wildcard_verbs", ""
+    )
+    if "'*'" not in rules:
+        assert role["score"] == 3
 
 
 @pytest.mark.parametrize(

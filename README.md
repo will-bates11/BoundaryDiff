@@ -663,6 +663,9 @@ Privilege flags describe what a role or policy grants:
 | `rbac_secrets` | Read access to `secrets`. |
 | `rbac_exec` | Access to `pods/exec` or `pods/attach`, also as `*/exec` or `*/attach`. |
 | `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
+| `rbac_token` | Creating `serviceaccounts/token`, also as `*/token`, which signs in as any service account in the scope of the grant. |
+| `rbac_nodes` | The `get` or `create` verb on `nodes/proxy`, also as `*/proxy`, which reaches the kubelet and through it every pod of a node. |
+| `rbac_webhooks` | Creating or changing `mutatingwebhookconfigurations`, `validatingwebhookconfigurations`, `mutatingadmissionpolicies`, or `mutatingadmissionpolicybindings`, which see or change what everyone else submits. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
 | `iam_escalation` | An IAM action that lets a principal raise its own privileges, allowed on every role, user, group, or policy that it is about. |
 | `iam_secrets` | Reading the value of every secret of AWS Secrets Manager. |
@@ -671,6 +674,14 @@ Privilege flags describe what a role or policy grants:
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
 | `wildcard_subject` | An IAM trust policy that lets every subject of an OIDC provider assume the role, such as every service account of a cluster: `sts:AssumeRoleWithWebIdentity` with no condition but one on the audience, or with a pattern for the subject that names neither a namespace nor an organization, such as `system:serviceaccount:*:*` or `repo:*/*`. Also one for Amazon Cognito, Google, Facebook or Login with Amazon without a condition on the audience, because these sign for the applications of everyone. |
 | `aws_managed_admin` | The AWS managed `AdministratorAccess`, `PowerUserAccess`, or `IAMFullAccess` policy. |
+
+A role that can create or change pods, or what makes them, such as
+Deployments and Jobs, can run a pod as any service account of the namespace.
+Nearly every role that deploys something can do that, so it is no flag and
+adds nothing to a score. The finding for the role carries the signal
+`starts_workloads`. Approving certificate requests, creating persistent
+volumes, and changing the labels of a namespace can also lead to more rights,
+and nothing is said about them.
 
 `service_wildcard` applies to `cloudformation`, `dynamodb`, `ec2`, `ecs`,
 `eks`, `kms`, `lambda`, `organizations`, `rds`, `s3`, `secretsmanager`, `ssm`,
@@ -720,13 +731,43 @@ listed in the table. `service_wildcard` is carried by `AmazonS3FullAccess`,
 `AmazonEC2FullAccess`, `AmazonDynamoDBFullAccess`,
 `AmazonDynamoDBFullAccess_v2`, `AmazonRDSFullAccess`, `AWSLambda_FullAccess`,
 `AWSLambdaFullAccess`, `SecretsManagerReadWrite`, `AmazonSSMFullAccess`,
-`AmazonECS_FullAccess`, `AWSCloudFormationFullAccess`, and
-`AWSOrganizationsFullAccess`. Each has a statement that allows every action
+`AmazonECS_FullAccess`, `AWSCloudFormationFullAccess`,
+`AWSOrganizationsFullAccess`, `job-function/DataScientist`,
+`job-function/DatabaseAdministrator`, and
+`service-role/AmazonElasticMapReduceforEC2Role`. Each has a statement that allows every action
 of one of the services above on every resource, without a condition. The
 names match an ARN of the AWS account in any partition. AWS adds and renames
-managed policies, and one that is not named here carries no flag. A policy of
+managed policies, and one that is not named here carries no flag.
+
+What any other policy that is attached by ARN allows is not known: a customer
+managed policy that the scan does not declare, or an AWS managed policy that
+is on none of the lists of the scan. Its node records `policy_not_in_scan`, and
+the findings for the policy and for its attachment carry the signal of the
+same name. It adds nothing to a score and is no coverage gap, so read such a
+policy where it is kept. The common AWS managed policies that are known to
+carry no flag, such as `AWSLambdaBasicExecutionRole`, do not get it. Neither
+does a policy that is detached: one that is known by its name alone is not
+reported when it goes, even if it held a `Deny`. A policy of
 your own with the name or the label of one that the scan knows is another node,
 `boundary:iam_policy:customer:<name>`, and has the flags of its own document.
+
+#### Wider access to a datastore
+
+The relationship of an IAM policy to a bucket or a table says that the policy
+allows reading or writing it, and not how much of it. A policy that is
+modified and had that relationship before gains 3 and the signal
+`datastore_access_widened` when it may allow more on the service of the
+datastore than it did, which makes it `high`: a condition such as
+`aws:SourceVpce` is gone, `ledger/public/*` becomes `ledger/*`, an action is
+added, or a `Deny` about the service is gone.
+
+- Only the statements that are new or changed and that are about an action of
+  that service count. Adding a statement for `logs:PutLogEvents` keeps the
+  score.
+- They are compared as described above. A statement with a reference is taken
+  to allow what one that is written the same allowed, so that adding a
+  condition to it does not count. Any other change to it does.
+- What cannot be read or compared counts as more.
 
 #### Privileges held through another node
 
@@ -1250,8 +1291,9 @@ is not read for this.
   types of this section, as reads and writes. The rest of the table is about
   S3 and DynamoDB alone.
 
-  Any other managed policy is related to nothing and is no coverage gap. That
-  includes those that read names and configurations alone, such as
+  Any other managed policy is related to nothing and is no coverage gap, and
+  its node says so when the scan does not know it (see
+  [Risk scoring](#risk-scoring)). That includes those that read names and configurations alone, such as
   `ViewOnlyAccess`, and those that reach buckets of a certain name, such as
   `AmazonAthenaFullAccess`. AWS changes its policies, and the table is from
   December 2026.
@@ -4204,7 +4246,8 @@ Detection:
 - A policy that is attached by ARN without being declared in the scan is
   known by its name only. Of the AWS managed policies, those named under
   [Risk scoring](#risk-scoring) carry a flag. Any other, and every customer
-  managed policy that is attached this way, carries none, whatever it grants.
+  managed policy that is attached this way, carries none, whatever it grants,
+  and the signal `policy_not_in_scan` when the scan does not know what it is.
 - Network policies of other projects, such as `CiliumNetworkPolicy`, Calico
   `GlobalNetworkPolicy`, and the `ClusterNetworkPolicy` of Antrea, are
   coverage gaps and are not evaluated. The scan reads neither what they

@@ -13,7 +13,7 @@ from boundarydiff.cli import app
 from boundarydiff.diff.diff import compute_diff
 from boundarydiff.diff.risk import assess_diff_risk
 from boundarydiff.model.boundary import BoundaryGraph, Node, NodeType
-from boundarydiff.parsers.iam_policy import SENSITIVE_SERVICES
+from boundarydiff.parsers.iam_policy import MANAGED_NAMES, SENSITIVE_SERVICES
 from boundarydiff.parsers.terraform import parse_terraform_files
 
 EMPTY = BoundaryGraph([], [])
@@ -94,6 +94,75 @@ def test_managed_full_access_policy_carries_the_service_wildcard_flag(tmp_path, 
     node = findings[f"boundary:iam_policy:{name}"]
     assert node["score"] == 6
     assert "privilege=service_wildcard" in node["signals"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "job-function/DataScientist",
+        "job-function/DatabaseAdministrator",
+        "service-role/AmazonElasticMapReduceforEC2Role",
+    ],
+)
+def test_policy_whose_access_is_known_carries_the_flag_of_it(tmp_path, path):
+    graph = _attached(tmp_path, _arn(path))
+    name = path.partition("/")[2]
+
+    assert _policy(graph, name).metadata == {"privileges": ["service_wildcard"]}
+    assert _findings(graph)[_grant(name)]["score"] == 7
+
+
+NOT_IN_SCAN = {"policy_not_in_scan": True}
+
+
+@pytest.mark.parametrize(
+    "arn,name",
+    [
+        ("arn:aws:iam::123456789012:policy/deploy", "deploy"),
+        ("arn:aws:iam::123456789012:policy/team/deploy", "deploy"),
+        (_arn("AmazonAthenaFullAccess"), "AmazonAthenaFullAccess"),
+        # A policy of the account with the name of one that is known.
+        (
+            "arn:aws:iam::123456789012:policy/ReadOnlyAccess",
+            "customer:ReadOnlyAccess",
+        ),
+        (
+            "arn:aws:iam::123456789012:policy/AWSLambdaBasicExecutionRole",
+            "customer:AWSLambdaBasicExecutionRole",
+        ),
+    ],
+)
+def test_policy_whose_document_is_not_known_says_so(tmp_path, arn, name):
+    graph = _attached(tmp_path, arn)
+    findings = _findings(graph)
+
+    assert _policy(graph, name).metadata == NOT_IN_SCAN
+    assert graph.coverage.gaps == ()
+    node, grant = findings[f"boundary:iam_policy:{name}"], findings[_grant(name)]
+    assert (node["score"], grant["score"]) == (3, 4)
+    assert "policy_not_in_scan" in node["signals"]
+    assert "policy_not_in_scan" in grant["signals"]
+    assert node["reason"].endswith("its statements are not in the scan")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "service-role/AWSLambdaBasicExecutionRole",
+        "service-role/AWSLambdaBasicExecutionRole ",
+        "AmazonS3ReadOnlyAccess",
+        "ReadOnlyAccess",
+        "AmazonS3FullAccess",
+        "AdministratorAccess",
+    ],
+)
+def test_policy_that_is_known_by_name_records_nothing_new(tmp_path, path):
+    graph = _attached(tmp_path, _arn(path))
+
+    name = path.strip().rpartition("/")[2]
+    assert "policy_not_in_scan" not in (_policy(graph, name).metadata or {})
+    for finding in _findings(graph).values():
+        assert "policy_not_in_scan" not in finding["signals"]
 
 
 def test_managed_full_access_policy_scores_like_the_statement_written_out(tmp_path):
@@ -193,9 +262,12 @@ def test_other_managed_policy_keeps_its_score(tmp_path, name):
     graph = _attached(tmp_path, _arn(name), LAMBDA)
     findings = _findings(graph)
 
-    assert _policy(graph, name).metadata == {}
+    known = name in MANAGED_NAMES
+    assert _policy(graph, name).metadata == ({} if known else NOT_IN_SCAN)
     assert findings[_grant(name)]["score"] == 4
-    assert findings[_grant(name)]["signals"] == ["edge_type=crosses_boundary"]
+    assert findings[_grant(name)]["signals"] == ["edge_type=crosses_boundary"] + (
+        [] if known else ["policy_not_in_scan"]
+    )
     assert findings[f"boundary:iam_policy:{name}"]["score"] == 3
     assumed = findings["workload:lambda:app->identity:iam_role:app:assumes_identity"]
     assert assumed["score"] == 6
