@@ -88,6 +88,7 @@ rules may change before 1.0.
     `aws_opensearchserverless_vpc_endpoint`, `aws_msk_vpc_connection`, typed
     as datastores, because what reaches one of them reaches the datastore
     behind it
+  - `aws_db_proxy_target`, which says what database is behind a proxy
   - `aws_opensearch_domain_policy` and `aws_elasticsearch_domain_policy`, and
     the `access_policies` argument of a domain: who the access policy of a
     domain outside a VPC lets in
@@ -878,8 +879,7 @@ These Terraform resource types are `datastore` nodes, in source mode and with
 A message broker is in the table because it holds the messages of its
 clients. An SQS queue is not: IAM alone reaches it. A proxy or a VPC endpoint
 in front of a datastore is in the table because what reaches it reaches the
-data, as a Kubernetes Service in front of a datastore is one. Which datastore
-is behind it is not recorded. A file system is in the table by the resource
+data, as a Kubernetes Service in front of a datastore is one. A file system is in the table by the resource
 that has the security groups: for EFS and S3 Files that is the mount target,
 and one file system can have a mount target in each zone.
 
@@ -892,6 +892,17 @@ and one file system can have a mount target in each zone.
   a group is itself a high finding (7), because everything that the group
   admits now reaches it. A change that takes the datastore out of the group
   ends this, also for a rule that the same change adds.
+- **What is behind a proxy or an endpoint.** A proxy is related to the
+  database that an `aws_db_proxy_target` names for it, an
+  `aws_db_proxy_endpoint` to its proxy, an `aws_redshift_endpoint_access` to
+  its cluster, and an `aws_redshiftserverless_endpoint_access` to its
+  workgroup, as `calls` with the reason
+  `Datastore is behind this proxy or endpoint`. The other one is named by a
+  reference, or by the name that one resource of the directory or the plan
+  states. Anything else is the coverage gap
+  `terraform.datastore_behind_unresolved`, and so is a proxy without a target.
+  What is behind the endpoints of the other types in the table is not
+  recorded.
 - **A group that does not resolve.** In source mode a group resolves when it
   is a reference to an `aws_security_group` of the same directory, and with a
   plan when its ID is that of a group in the plan. Any other entry, and
@@ -1302,6 +1313,24 @@ is not read for this.
   policy, and a `Deny` in the resource policy of the bucket or table can take
   access away, and none of them removes a relationship. A statement with a
   `Condition` is related like one without.
+
+- **A connection to a relational database.** IAM can stand in for the login of
+  a database, so a policy is related as `reads` and `writes` to each database
+  that one of these statements names:
+
+  | Action | Datastores | `Resource` |
+  | --- | --- | --- |
+  | `rds-db:connect` | `aws_db_instance`, `aws_rds_cluster`, `aws_db_proxy` | `arn:aws:rds-db:<region>:<account>:dbuser:<resource ID>/<login>` |
+  | `rds-data:ExecuteStatement`, `BatchExecuteStatement`, `ExecuteSql` | `aws_rds_cluster` | `arn:aws:rds:<region>:<account>:cluster:<cluster_identifier>` |
+
+  `"*"` names each of them. AWS gives the resource ID, so it is known from a
+  reference to `resource_id` or `cluster_resource_id`, from the plan of a
+  database that exists, or for a wildcard that covers every ID of a kind, such
+  as `cluster-*`. An ARN that names a database which the scan does not hold,
+  or whose ID it does not know, is a coverage gap and gives no node. A
+  statement that allows every action, with `"*"` or `NotAction`, is related
+  only where its `Resource` is the ARN of a cluster or a login. With `"*"`
+  there as well it names no database, and its privilege flags are about it.
 
 A `Resource` that the scan cannot match is the coverage gap
 `terraform.datastore_grant_unresolved`, recorded once for a policy and a
@@ -4323,8 +4352,13 @@ Detection:
   which is not related to it. A public address that an instance gets from
   `aws_eip` or from its subnet is not followed, and neither are the network
   interfaces and launch templates that give it groups.
-- A database proxy or a VPC endpoint is typed as a datastore without a
+- A VPC endpoint of OpenSearch, OpenSearch Serverless, or MSK, and a private
+  graph endpoint of Neptune Analytics, is typed as a datastore without a
   relationship to the datastore behind it.
+- Whether a database takes an IAM login or has the Data API on is not
+  evaluated for a policy that allows either. The IAM logins of Neptune,
+  DocumentDB, ElastiCache, MemoryDB, MSK, and Redshift are not related to a
+  datastore.
 - The relationship of a principal to an OpenSearch Serverless collection says
   what the data access policies allow. The `aoss:APIAccessAll` that the
   principal needs in an IAM policy as well is not evaluated. See

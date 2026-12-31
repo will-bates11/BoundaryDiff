@@ -43,6 +43,16 @@ from boundarydiff.parsers.collection_access import (
     Policy,
     written_out,
 )
+from boundarydiff.parsers.datastore_fronts import (
+    BEHIND_OF,
+    NAME_ARGUMENTS,
+    PROXY,
+    PROXY_TARGET,
+    Front,
+    Named,
+    front_edges,
+    named_arguments,
+)
 from boundarydiff.parsers.domain_access import (
     ANONYMOUS,
     HASH,
@@ -69,6 +79,12 @@ from boundarydiff.parsers.group_members import (
     member_edges,
 )
 from boundarydiff.parsers.group_members import UNRESOLVED as MEMBER_UNRESOLVED
+from boundarydiff.parsers.iam_databases import (
+    DATABASE_TYPES,
+    Databases,
+    database,
+    policy_grants,
+)
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
@@ -79,7 +95,6 @@ from boundarydiff.parsers.iam_datastores import (
     Declarations,
     Declared,
     container_name,
-    datastore_grants,
     gap_messages,
     grant_edges,
     passed_on,
@@ -913,6 +928,7 @@ def _parse_module(
     grouped: List[tuple[str, str, str, Dict[str, Any]]] = []
     datastores: List[Dict[str, Any]] = []
     domain_policies: List[Dict[str, Any]] = []
+    proxy_targets: List[Dict[str, Any]] = []
     collection_names: Dict[str, Any] = {}
 
     def stated(reference: str) -> Any:
@@ -1224,6 +1240,18 @@ def _parse_module(
                             datastores.append(
                                 {
                                     "node_id": node_id,
+                                    "type": resource_type,
+                                    "resource": resource,
+                                    "file": str(file_path),
+                                    "resource_name": resource_name,
+                                    "address": address,
+                                }
+                            )
+
+                        elif resource_type == PROXY_TARGET:
+                            proxy_targets.append(
+                                {
+                                    "node_id": "",
                                     "type": resource_type,
                                     "resource": resource,
                                     "file": str(file_path),
@@ -1857,6 +1885,49 @@ def _parse_module(
             )
         )
 
+    named_nodes: Dict[tuple[str, str], List[str]] = {}
+    for item in datastores:
+        if item["type"] in NAME_ARGUMENTS:
+            stated = follow(item["resource"].get(NAME_ARGUMENTS[item["type"]]))
+            if isinstance(stated, str):
+                named_nodes.setdefault((item["type"], stated), []).append(
+                    item["node_id"]
+                )
+
+    def behind_front(named: Named, value: Any) -> str:
+        """The one datastore that a front names, by reference or by name."""
+        value = follow(value)
+        if node_id := declared(value, named.resource_type):
+            return node_id
+        found = (
+            named_nodes.get((named.resource_type, value), [])
+            if isinstance(value, str)
+            else []
+        )
+        return found[0] if len(found) == 1 else ""
+
+    edges.extend(
+        front_edges(
+            [
+                Front(
+                    item["type"],
+                    item["node_id"],
+                    [Evidence(file=item["file"], resource_name=item["resource_name"])],
+                    item,
+                    {
+                        named.argument: item["resource"].get(named.argument)
+                        for named in named_arguments(item["type"])
+                    },
+                )
+                for item in (*datastores, *proxy_targets)
+                if item["type"] in BEHIND_OF
+            ],
+            [(item["node_id"], item) for item in datastores if item["type"] == PROXY],
+            behind_front,
+            record_gap,
+        )
+    )
+
     # Process workload -> IAM role assumptions
     for binding in workload_role_refs:
         workload_node_id = binding["workload_node_id"]
@@ -2311,6 +2382,16 @@ def _parse_module(
     # Process what the policy documents allow on buckets and tables. A trust
     # policy says who may use a role and grants nothing on a datastore.
     grantable = Declarations(granted, reserved, elsewhere, looked_up, related)
+    databases = Databases(
+        database(
+            item["node_id"],
+            item["type"],
+            item["resource_name"],
+            lambda argument, resource=item["resource"]: follow(resource.get(argument)),
+        )
+        for item in datastores
+        if item["type"] in DATABASE_TYPES
+    )
     for policy_node_id, (file_path, resource_name) in grant_documents.items():
         managed_grants[policy_node_id] = (
             nodes_by_id[policy_node_id].metadata.get("policy_statements"),
@@ -2318,7 +2399,7 @@ def _parse_module(
         )
     for policy_node_id, (statements, owner) in managed_grants.items():
         file_path, resource_name = owner
-        found = datastore_grants(statements, grantable, follow)
+        found = policy_grants(statements, grantable, databases, follow)
         for node_id, node in found.named.items():
             nodes_by_id.setdefault(node_id, node)
         edges.extend(

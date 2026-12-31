@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from boundarydiff.parsers.collection_access import COLLECTION_TYPES
+from boundarydiff.parsers.datastore_fronts import PROXY_TARGET
 from boundarydiff.parsers.domain_access import POLICY_TYPES
 from boundarydiff.parsers.iam_datastores import GRANTED_TYPES
 from boundarydiff.parsers.resource_policy import ACCESS_TYPES
@@ -22,6 +23,7 @@ SOURCE_TYPES = frozenset(
         *DATASTORE_TYPES,
         *GRANTED_TYPES,
         *POLICY_TYPES,
+        PROXY_TARGET,
         "aws_alb",
         "aws_ecs_task_definition",
         "aws_eks_addon",

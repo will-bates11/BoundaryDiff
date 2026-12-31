@@ -37,6 +37,16 @@ from boundarydiff.parsers.collection_access import (
     Policies,
     Policy,
 )
+from boundarydiff.parsers.datastore_fronts import (
+    BEHIND_OF,
+    NAME_ARGUMENTS,
+    PROXY,
+    PROXY_TARGET,
+    Front,
+    Named,
+    front_edges,
+    named_arguments,
+)
 from boundarydiff.parsers.detached_rules import DetachedRules
 from boundarydiff.parsers.domain_access import (
     ANONYMOUS,
@@ -65,6 +75,13 @@ from boundarydiff.parsers.group_members import (
     member_edges,
 )
 from boundarydiff.parsers.group_members import UNRESOLVED as MEMBER_UNRESOLVED
+from boundarydiff.parsers.iam_databases import (
+    DATABASE_TYPES,
+    Database,
+    Databases,
+    database,
+    policy_grants,
+)
 from boundarydiff.parsers.iam_datastores import (
     BUCKET,
     GRANTED_TYPES,
@@ -72,7 +89,6 @@ from boundarydiff.parsers.iam_datastores import (
     UNRESOLVED,
     Declarations,
     Declared,
-    datastore_grants,
     gap_messages,
     grant_edges,
 )
@@ -1192,14 +1208,17 @@ class _PlannedIam:
             "IAM inline role policy",
         )
 
-    def grant(self, declared: list[Declared]) -> list[Edge]:
-        """What the policy documents allow on the buckets and tables.
+    def grant(
+        self, declared: list[Declared], connectable: list[Database]
+    ) -> list[Edge]:
+        """What the policy documents allow on the datastores of the plan.
 
         A trust policy says who may use a role and grants nothing on a
         datastore, so the documents of the roles themselves are not read.
         """
         edges = []
         declarations = Declarations(declared, by_address=True)
+        databases = Databases(connectable, by_address=True)
         documents = [
             (node_id, self.nodes[node_id].metadata.get("policy_statements"), evidence)
             for node_id, evidence in self.documents.items()
@@ -1208,7 +1227,7 @@ class _PlannedIam:
             for node_id, (statements, evidence) in self.managed.items()
         ]
         for node_id, statements, evidence in documents:
-            found = datastore_grants(statements, declarations)
+            found = policy_grants(statements, declarations, databases)
             for named in found.named.values():
                 self.name(named)
             edges.extend(grant_edges(node_id, evidence, found))
@@ -1343,6 +1362,12 @@ def parse_terraform_plan(
             detached_rules.add(change.get("type"), before)
     # The buckets and tables of the plan, which IAM alone reaches.
     granted: list[Declared] = []
+    connectable: list[Database] = []
+    # What is behind each proxy and endpoint, and the datastores by address
+    # and by the name that such a resource has for them.
+    fronts: list[Front] = []
+    datastore_at: dict[str, str] = {}
+    named_nodes: dict[tuple[str, str], list[str]] = {}
     # The domains of the plan, and the access policies that are resources of
     # their own. A policy can come before its domain.
     domains: list[dict] = []
@@ -1971,6 +1996,18 @@ def parse_terraform_plan(
                     )
                 )
 
+        def front(node_id: str) -> None:
+            """What this proxy target or endpoint says is behind it."""
+            stated = {
+                named.argument: available(
+                    named.argument,
+                    diagnostic=False,
+                    target=Target((named.resource_type,), named.attributes),
+                )
+                for named in named_arguments(resource_type)
+            }
+            fronts.append(Front(resource_type, node_id, evidence, address, stated))
+
         def add_to_target(add: Callable) -> None:
             """Do something once the bucket or table of this one is known."""
             if resource_type == BUCKET:
@@ -2182,6 +2219,8 @@ def parse_terraform_plan(
                     "hashed": hashed,
                 }
             )
+        elif resource_type == PROXY_TARGET:
+            front("")
         elif resource_type in DATASTORE_TYPES:
             kind = DATASTORE_TYPES[resource_type]
             if resource_type == VPC_ENDPOINT:
@@ -2192,6 +2231,22 @@ def parse_terraform_plan(
                 vpc_endpoints[endpoint_id] = f"datastore:{resource_type}:{label}"
             node_id = f"datastore:{resource_type}:{label}"
             nodes[node_id] = Node(node_id, NodeType.DATASTORE, label, {}, evidence)
+            datastore_at[address] = node_id
+            if resource_type in NAME_ARGUMENTS:
+                stated = available(NAME_ARGUMENTS[resource_type], diagnostic=False)
+                if isinstance(stated, str):
+                    named_nodes.setdefault((resource_type, stated), []).append(node_id)
+            if resource_type in BEHIND_OF:
+                front(node_id)
+            if resource_type in DATABASE_TYPES:
+                connectable.append(
+                    database(
+                        node_id,
+                        resource_type,
+                        address,
+                        lambda argument: available(argument, diagnostic=False),
+                    )
+                )
             # What holds the groups argument: its values, their masks, the
             # name of the field in a message, and what the configuration
             # section holds for it.
@@ -2446,7 +2501,31 @@ def parse_terraform_plan(
         )
     edges.extend(member_edges(found_members, edges))
     edges.extend(iam.relate())
-    edges.extend(iam.grant(granted))
+    edges.extend(iam.grant(granted, connectable))
+
+    def behind_front(named: Named, value: object) -> str:
+        """The one datastore that a front names, by address or by name."""
+        if isinstance(value, Planned):
+            return datastore_at.get(value.address, "")
+        found = (
+            named_nodes.get((named.resource_type, value), [])
+            if isinstance(value, str)
+            else []
+        )
+        return found[0] if len(found) == 1 else ""
+
+    edges.extend(
+        front_edges(
+            fronts,
+            [
+                (node_id, address)
+                for address, node_id in datastore_at.items()
+                if node_id.startswith(f"datastore:{PROXY}:")
+            ],
+            behind_front,
+            record_gap,
+        )
+    )
     for node_id, address, evidence, group_ids in memberships:
         groups = [resolve_group(group_id) for group_id in dict.fromkeys(group_ids)]
         edges.extend(

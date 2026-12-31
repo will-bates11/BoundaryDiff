@@ -131,11 +131,20 @@ def domain(kind, body=""):
 
 
 def gaps(graph):
-    return [(gap.code, gap.resource) for gap in graph.coverage.gaps]
+    # What is behind a proxy or an endpoint is in test_datastore_fronts.py.
+    return [
+        (gap.code, gap.resource)
+        for gap in graph.coverage.gaps
+        if gap.code != "terraform.datastore_behind_unresolved"
+    ]
 
 
 def messages(graph):
-    return [gap.message for gap in graph.coverage.gaps]
+    return [
+        gap.message
+        for gap in graph.coverage.gaps
+        if gap.code != "terraform.datastore_behind_unresolved"
+    ]
 
 
 def types(graph):
@@ -539,8 +548,7 @@ def test_datastore_that_names_no_group_is_a_gap(tmp_path, kind, groups):
     assert gaps(graph) == [(DEFAULT, "x")]
     assert messages(graph) == [DEFAULT_MESSAGE]
     assert graph.coverage.status == "incomplete"
-    (gap,) = graph.coverage.gaps
-    assert gap.file == "main.tf"
+    assert {gap.file for gap in graph.coverage.gaps} == {"main.tf"}
 
 
 @pytest.mark.parametrize("kind", sorted(ARGUMENTS))

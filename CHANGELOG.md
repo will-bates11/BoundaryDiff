@@ -147,6 +147,14 @@ and such changes are called out below.
 - The comparison of two IAM documents reads conditions and denials. Adding a
   condition, taking a value from one, and adding a `Deny` score as a narrowing,
   and they kept the head score before.
+- A database proxy is related to the database that its `aws_db_proxy_target`
+  names, and an endpoint of a proxy or of Redshift to what is behind it.
+  **A proxy or an endpoint for which that is not known is now a coverage gap**,
+  `terraform.datastore_behind_unresolved`.
+- An IAM policy that allows `rds-db:connect` or statements of the RDS Data API
+  is related to the databases that it names. It was related to none. **A
+  `Resource` of such a statement that names a database outside the scan, or by
+  an ID that the scan does not know, is now a coverage gap.**
 
 ### Fixed
 

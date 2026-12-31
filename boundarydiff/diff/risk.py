@@ -213,9 +213,12 @@ REMOVED_POLICY_SCORE = 3
 DATASTORE_ACCESS_SCORE = 3
 # The types of datastore that IAM alone lets in -> the services of the actions.
 DATASTORE_SERVICES = {
+    "aws_db_instance": frozenset({"rds-db"}),
+    "aws_db_proxy": frozenset({"rds-db"}),
     "aws_dsql_cluster": frozenset({"dsql"}),
     "aws_dynamodb_table": frozenset({"dynamodb"}),
     "aws_keyspaces_table": frozenset({"cassandra"}),
+    "aws_rds_cluster": frozenset({"rds-data", "rds-db"}),
     "aws_s3_bucket": frozenset({"s3"}),
     "aws_s3_directory_bucket": frozenset({"s3express"}),
     "aws_s3tables_table_bucket": frozenset({"s3tables"}),

@@ -141,7 +141,9 @@ def _gaps(graph):
 
 
 def _listed(graph):
-    return [gap for gap in graph.coverage.gaps if gap.code != NO_GROUP]
+    # What is behind a proxy or an endpoint is in test_datastore_fronts.py.
+    left_out = (NO_GROUP, "terraform.datastore_behind_unresolved")
+    return [gap for gap in graph.coverage.gaps if gap.code not in left_out]
 
 
 def _types(graph):
