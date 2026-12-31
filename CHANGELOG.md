@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.47.0 - 2026-12-30
+
 ### Added
 
 - `scan --terraform-plan` takes `--terraform-configuration`, the directory
