@@ -262,7 +262,7 @@ def test_role_that_every_service_account_can_assume_is_flagged(open_to_all):
         statement(Condition=None, Effect="Deny"),
         statement(Condition=None, Action="sts:AssumeRole"),
         statement(
-            Condition=None, Principal={"Federated": "cognito-identity.amazonaws.com"}
+            Condition=None, Principal={"Federated": "arn:aws:iam::1:saml-provider/x"}
         ),
         statement(Condition=None, Principal={"Service": "ec2.amazonaws.com"}),
     ],

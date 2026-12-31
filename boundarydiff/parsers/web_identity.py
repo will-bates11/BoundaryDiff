@@ -11,6 +11,7 @@ the scan does not know the one of the cluster. Any other condition can only
 narrow what the subject allows, and is not evaluated.
 """
 
+import re
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from typing import Any
@@ -19,8 +20,32 @@ WEB_IDENTITY = "sts:assumerolewithwebidentity"
 SUBJECT_KEY = ":sub"
 AUDIENCE_KEY = ":aud"
 SUBJECT_PARTS = 4
-# Patterns that match the subject of every service account.
-EVERY_SUBJECT = frozenset({"*", "system:serviceaccount:*", "system:serviceaccount:*:*"})
+# A service account that nothing names. A pattern that matches it matches all.
+ANY_SERVICE_ACCOUNT = "system:serviceaccount:\x00:\x00"
+# What stands before the organization in the subjects of the providers that
+# serve many of them. Anyone can have an organization there, so a pattern with
+# a wildcard in its place lets everyone in, whatever comes after it.
+BEFORE_TENANT = ("repo:", "project_path:", "organization:")
+SHARED_ISSUERS = (
+    "token.actions.githubusercontent.com",
+    "gitlab.com",
+    "app.terraform.io",
+    "agent.buildkite.com",
+)
+WILDCARD = re.compile(r"[*?]")
+# The providers that IAM knows without a resource for them. Each signs for the
+# applications of everyone, which the audience alone tells apart.
+PUBLIC_PROVIDERS = frozenset(
+    {
+        "accounts.google.com",
+        "cognito-identity.amazonaws.com",
+        "graph.facebook.com",
+        "www.amazon.com",
+    }
+)
+APPLICATION_KEYS = (AUDIENCE_KEY, ":app_id", SUBJECT_KEY)
+# How a user signed in, which is no matter of whose application it was.
+METHOD_KEY = ":amr"
 # Whether each operator takes wildcards, and whether it ignores case.
 OPERATORS = {
     "stringequals": (False, False),
@@ -29,7 +54,7 @@ OPERATORS = {
 }
 
 
-def _matches(pattern: str, value: str) -> bool:
+def matches(pattern: str, value: str) -> bool:
     # IAM has no character classes, so a bracket stands for itself.
     return fnmatchcase(value, pattern.replace("[", "[[]"))
 
@@ -59,7 +84,7 @@ def _allows_action(statement: dict) -> bool | None:
     def allows(action: Any) -> bool | None:
         if not isinstance(action, str) or "${" in action:
             return None
-        return _matches(action.lower(), WEB_IDENTITY)
+        return matches(action.lower(), WEB_IDENTITY)
 
     return _any(map(allows, actions))
 
@@ -126,13 +151,13 @@ def _operator(name: str) -> tuple[bool, bool] | None:
 def _is_subject(pattern: str, wild: bool, namespace: str | None, name: str) -> bool:
     if namespace is not None:
         subject = f"system:serviceaccount:{namespace}:{name}"
-        return _matches(pattern, subject) if wild else pattern == subject
+        return matches(pattern, subject) if wild else pattern == subject
     parts = pattern.split(":")
     if wild and len(parts) < SUBJECT_PARTS:
         # A star stands for the namespace and what is around it.
         return True
     return parts[:2] == ["system", "serviceaccount"] and (
-        _matches(parts[-1], name) if wild else parts[-1] == name
+        matches(parts[-1], name) if wild else parts[-1] == name
     )
 
 
@@ -200,33 +225,73 @@ def trusts(statements: Any, namespace: str | None, name: str) -> bool | None:
     return _any(map(allows, statements))
 
 
+def _every_tenant(pattern: str, key: str) -> bool:
+    """Whether a pattern for the subject leaves open whose subject it is."""
+    wildcard = WILDCARD.search(pattern)
+    if wildcard is None or "*" not in pattern:
+        return False
+    written = pattern[: wildcard.start()]
+    if written in BEFORE_TENANT:
+        return True
+    if key.lower().startswith(SHARED_ISSUERS) and any(
+        part.startswith(written) for part in BEFORE_TENANT
+    ):
+        return True
+    return matches(pattern, ANY_SERVICE_ACCOUNT)
+
+
+def _wild_patterns(operator: str, value: Any) -> list[str]:
+    """The patterns of a condition whose operator takes wildcards."""
+    known = _operator(operator)
+    if not known or not known[0]:
+        return []
+    return [pattern for pattern in _texts(value) or [] if isinstance(pattern, str)]
+
+
+def _every_application(conditions: list[tuple[str, str, Any]]) -> bool:
+    return all(
+        key.lower().endswith(METHOD_KEY)
+        or (
+            key.lower().endswith(APPLICATION_KEYS)
+            and any(
+                set(pattern) == {"*"} for pattern in _wild_patterns(operator, value)
+            )
+        )
+        for operator, key, value in conditions
+    )
+
+
 def lets_every_subject_in(statement: dict) -> bool:
     """Whether an Allow statement admits every subject of an OIDC provider.
 
     A condition on the audience does not tell the subjects of one provider
-    apart. Any other condition may, so a statement with one does not count.
+    apart, except for the providers that everyone shares. Any other condition
+    may, so a statement with one does not count.
     """
-    if not _allows_action(statement) or not _allows_provider(statement):
+    principal = statement.get("Principal")
+    if not _allows_action(statement) or not isinstance(principal, dict):
         return False
-    if statement["Principal"] == "*" or "*" in statement["Principal"].values():
+    if "*" in principal.values():
         # Not a matter of the provider, and a flag of its own.
         return False
     conditions = _conditions(statement)
     if conditions is None:
         return False
-    for operator, key, value in conditions:
-        if key.lower().endswith(AUDIENCE_KEY):
-            continue
-        known = _operator(operator)
-        patterns = _texts(value)
-        if (
-            not key.lower().endswith(SUBJECT_KEY)
-            or not known
-            or not known[0]
-            or not any(
-                isinstance(pattern, str) and pattern in EVERY_SUBJECT
-                for pattern in patterns or ()
+    providers = _texts(principal.get("Federated")) or []
+    if any(
+        provider in PUBLIC_PROVIDERS
+        for provider in providers
+        if isinstance(provider, str)
+    ) and _every_application(conditions):
+        return True
+    return bool(_allows_provider(statement)) and all(
+        key.lower().endswith(AUDIENCE_KEY)
+        or (
+            key.lower().endswith(SUBJECT_KEY)
+            and any(
+                _every_tenant(pattern, key)
+                for pattern in _wild_patterns(operator, value)
             )
-        ):
-            return False
-    return True
+        )
+        for operator, key, value in conditions
+    )

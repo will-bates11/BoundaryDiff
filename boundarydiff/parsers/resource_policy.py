@@ -155,6 +155,7 @@ CALLER = (
     r"\.account_id\s*\}"
 )
 CALLER_ID = re.compile(CALLER)
+CALLER_NAME = re.compile(r"\bdata\.aws_caller_identity\.([A-Za-z_][\w-]*)")
 # The account that Terraform runs in. Letting it in leaves the decision to the
 # IAM policies of that account, which are read as such.
 OWN_ACCOUNT = re.compile(rf"(?:{PARTITION})?{CALLER}(?::root)?")

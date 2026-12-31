@@ -3,8 +3,9 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Tuple
 
-from boundarydiff.diff.diff import Diff
+from boundarydiff.diff.diff import Diff, edge_key
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
+from boundarydiff.diff.iam_grants import without_everyone
 from boundarydiff.diff.network_peers import (
     admits_no_more,
     denies_kept,
@@ -53,6 +54,9 @@ EDGE_BASE_SCORE = {
 PUBLIC_NODES = frozenset(
     {"endpoint:public", "endpoint:cidr:0.0.0.0/0", "endpoint:cidr:::/0"}
 )
+PUBLIC_ENDPOINT = "endpoint:public"
+# The basis of a relationship from there that a policy in effect gives.
+OPEN_POLICY_BASIS = "Terraform resource policy that lets everyone in"
 SENSITIVE_MARKERS = (
     "db",
     "database",
@@ -814,11 +818,47 @@ def merged_roles(diff: Diff) -> set[str]:
     return merged
 
 
-def policy_grant_changes(previous: Node | None, node: Node) -> Tuple[int, int] | None:
+@dataclass(frozen=True)
+class OpenPolicies:
+    """The datastores whose policy lets everyone in, on each side.
+
+    A setting of a bucket can take such a policy out of effect, so its
+    statements alone do not say it. A datastore counts for the base where the
+    policy is known to be in effect, and for the head where it may be, so that
+    what is not known never hides an access that is new.
+    """
+
+    base: frozenset[str]
+    # None without the head graph, where a policy that stays open is not seen.
+    head: frozenset[str] | None
+
+
+def open_policies(diff: Diff, head_edges: Iterable[Edge] | None) -> OpenPolicies:
+    def public(edges: Iterable[Edge]) -> List[Edge]:
+        return [edge for edge in edges if edge.from_node == PUBLIC_ENDPOINT]
+
+    in_head = public(diff.added_edges if head_edges is None else head_edges)
+    added = {edge_key(edge) for edge in public(diff.added_edges)}
+    in_base = [edge for edge in in_head if edge_key(edge) not in added]
+    in_base.extend(public(diff.removed_edges))
+    return OpenPolicies(
+        frozenset(
+            edge.to_node
+            for edge in in_base
+            if edge.exposure is not None and edge.exposure.basis == OPEN_POLICY_BASIS
+        ),
+        None if head_edges is None else frozenset(edge.to_node for edge in in_head),
+    )
+
+
+def policy_grant_changes(
+    previous: Node | None, node: Node, opened: OpenPolicies | None = None
+) -> Tuple[int, int] | None:
     """Grants a modified IAM role or policy gains and loses, when both are known.
 
     The statements are those of the trust policy for a role and of the policy
-    document otherwise. A node that either scan built from more than one
+    document otherwise. opened says for the policy of a datastore whether what
+    it allows everyone is in effect. A node that either scan built from more than one
     declaration holds the document of the first only. See
     merged_iam_declarations for the case that its evidence does not show.
     node_grant_changes decides which nodes this is asked about.
@@ -831,7 +871,13 @@ def policy_grant_changes(previous: Node | None, node: Node) -> Tuple[int, int] |
         return None
     if len(previous.evidence) > 1 or len(node.evidence) > 1:
         return None
-    return policy_changes(before["policy_statements"], after["policy_statements"])
+    old, new = before["policy_statements"], after["policy_statements"]
+    if opened is not None:
+        if node.id not in opened.base:
+            old = without_everyone(old)
+        if opened.head is not None and node.id not in opened.head:
+            new = without_everyone(new)
+    return policy_changes(old, new)
 
 
 def merged_iam_declarations(diff: Diff) -> bool:
@@ -849,12 +895,16 @@ def merged_iam_declarations(diff: Diff) -> bool:
 
 
 def node_grant_changes(
-    previous: Node | None, node: Node, merged: set[str], iam_merged: bool
+    previous: Node | None,
+    node: Node,
+    merged: set[str],
+    iam_merged: bool,
+    opened: OpenPolicies,
 ) -> Tuple[Tuple[int, int] | None, frozenset[str]]:
     """Grant counts of a modified node, and the changed parts they explain."""
     if node.type == NodeType.DATASTORE:
         # The policy of a bucket or a table, which is on its own node.
-        return policy_grant_changes(previous, node), POLICY_PARTS
+        return policy_grant_changes(previous, node, opened), POLICY_PARTS
     if node.id.startswith(IAM_NODE_PREFIXES):
         changes = None if iam_merged else policy_grant_changes(previous, node)
         return changes, POLICY_PARTS
@@ -1108,6 +1158,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
     merged = merged_roles(diff)
     iam_merged = merged_iam_declarations(diff)
+    opened = open_policies(diff, head_graph.edges if head_graph else None)
     findings: List[Dict[str, Any]] = []
 
     # A relationship is modified when exactly one relationship of its type
@@ -1123,7 +1174,9 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     scored_nodes: Dict[str, Tuple[Tuple[int, int] | None, int, List[str]]] = {}
     for node in diff.added_nodes:
         previous = previous_nodes.get(node.id)
-        grants, grant_parts = node_grant_changes(previous, node, merged, iam_merged)
+        grants, grant_parts = node_grant_changes(
+            previous, node, merged, iam_merged, opened
+        )
         scored_nodes[node.id] = grants, *score_node(
             node,
             exposure_by_node.get(node.id),

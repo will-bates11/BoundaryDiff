@@ -28,7 +28,6 @@ and such changes are called out below.
 - Names from the scanned input are printed as one line, with control
   characters written out. A line break in a name could write a line of its own
   into a CI log, which a runner can take for a command.
-
 - Removing the NetworkPolicy of a workload is reported although a policy of
   Cilium, Calico or Antrea reaches the workload. Its state was `unknown`
   before, and the removal scored 1. `require_network_isolation` blocks it too.
@@ -45,6 +44,23 @@ and such changes are called out below.
   relationship.
 - A `Pass` in front of another cluster-wide rule counts where it takes part of
   a peer, and one that is removed in front of an `Allow` is reported.
+- `wildcard_subject` is carried by every pattern that names neither a namespace
+  nor an organization, such as `repo:*`, `repo:*/*` and
+  `system:serviceaccount:*:?*`, and by a trust policy for Amazon Cognito,
+  Google, Facebook or Login with Amazon without a condition on the audience.
+- `iam_escalation` is carried by patterns that cover `iam:PassRole`, such as
+  `iam:Pass*`, and by statements on `NotResource`, `arn:aws:iam::*:*`, or every
+  role of an account. `service_wildcard` is carried with `NotResource` as well.
+- **A flagged action on a resource that is not known is a coverage gap**,
+  `terraform.iam_policy_unresolved`. `iam:*` on a variable had complete
+  coverage. Locals, and defaults that are a wildcard, are followed.
+- An AWS managed policy no longer shares the node of a policy of the account
+  with the same name or label, which could hide its flag. That other policy is
+  `boundary:iam_policy:customer:<name>` now.
+- Naming another account in a bucket policy in place of everyone is a new grant
+  where the policy for everyone was not in effect. It scored 1.
+- `data.aws_caller_identity` with another `provider` than the bucket policy is
+  a principal that is not known. It was read as the own account.
 
 ### Added
 

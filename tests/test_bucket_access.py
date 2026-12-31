@@ -10,7 +10,7 @@ import json
 import pytest
 
 from boundarydiff.diff.diff import compute_diff
-from boundarydiff.diff.risk import assess_diff_risk
+from boundarydiff.diff.risk import OPEN_POLICY_BASIS, assess_diff_risk
 from boundarydiff.model.boundary import BoundaryGraph
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
@@ -1102,3 +1102,161 @@ def test_plan_table_policy(tmp_path):
             ("identity:aws_account:123456789012", TABLE, "writes")
         ]
         assert gaps(graph) == []
+
+
+# A policy for everyone that a block takes out of effect.
+
+FOREIGN = '{ AWS = "arn:aws:iam::999999999999:root" }'
+FOREIGN_EDGE = f"identity:aws_account:999999999999->{BUCKET}:reads"
+RESTRICTED = block(restrict_public_buckets="true")
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        RESTRICTED,
+        block(kind="account", restrict_public_buckets="true"),
+        block(restrict_public_buckets="var.restricted"),
+    ],
+)
+@pytest.mark.parametrize("everyone", ['"*"', '{ AWS = "*" }'])
+def test_account_in_place_of_everyone_is_new_where_nobody_was_let_in(
+    tmp_path, restriction, everyone
+):
+    found = findings(
+        source(tmp_path / "a", LEDGER + restriction + policy(allow(everyone))),
+        source(tmp_path / "b", LEDGER + restriction + policy(allow(FOREIGN))),
+    )
+
+    assert found[FOREIGN_EDGE]["score"] == 6
+    assert found[BUCKET]["score"] == 3
+    assert "access_not_widened" not in found[BUCKET]["signals"]
+    assert "grants_added=1" in found[BUCKET]["signals"]
+
+
+def test_without_the_head_graph_no_policy_is_taken_to_be_in_effect(tmp_path):
+    base = source(tmp_path / "a", LEDGER + policy(allow()))
+    head = source(tmp_path / "b", LEDGER + policy(allow(), allow(FOREIGN)))
+    risk = assess_diff_risk(compute_diff(base, head))
+
+    found = {item["id"]: item for item in risk["findings"]}
+    assert found[FOREIGN_EDGE]["score"] == 6
+    assert "grants_added=2" in found[BUCKET]["signals"]
+
+
+def test_risk_knows_the_basis_that_the_scan_records():
+    assert OPEN_POLICY_BASIS == POLICY_BASIS
+
+
+def test_public_acl_does_not_stand_in_for_the_policy(tmp_path):
+    rest = LEDGER + RESTRICTED + acl()
+    write = '"s3:PutObject"'
+    found = findings(
+        source(tmp_path / "a", rest + policy(allow(action=write))),
+        source(tmp_path / "b", rest + policy(allow(FOREIGN, write))),
+    )
+
+    assert found[FOREIGN_EDGE.replace("reads", "writes")]["score"] == 6
+
+
+def test_account_named_while_everyone_stays_let_in_is_not_new(tmp_path):
+    both = policy(allow(), allow(FOREIGN))
+    found = findings(
+        source(tmp_path / "a", LEDGER + policy(allow())),
+        source(tmp_path / "b", LEDGER + both),
+    )
+
+    assert found[FOREIGN_EDGE]["score"] == found[BUCKET]["score"] == 1
+
+
+def test_statement_for_everyone_without_effect_is_no_new_grant(tmp_path):
+    role = '{ AWS = "arn:aws:iam::123456789012:role/app" }'
+    rest = LEDGER + RESTRICTED
+    found = findings(
+        source(tmp_path / "a", rest + policy(allow(role), allow())),
+        source(tmp_path / "b", rest + policy(allow('"*"'), allow())),
+    )
+
+    assert found[BUCKET]["score"] == 1
+    assert "grants_removed=1" in found[BUCKET]["signals"]
+
+
+def test_policy_that_the_same_change_puts_in_effect_was_not_before(tmp_path):
+    both = policy(allow(), allow(FOREIGN))
+    # The node of the bucket does not show a block of the account.
+    restriction = block(kind="account", restrict_public_buckets="true")
+    found = findings(
+        source(tmp_path / "a", LEDGER + restriction + policy(allow())),
+        source(tmp_path / "b", LEDGER + both),
+    )
+
+    assert found[FOREIGN_EDGE]["score"] == 6
+
+
+def test_statement_with_a_condition_is_compared_as_written(tmp_path):
+    role = allow('{ AWS = "arn:aws:iam::123456789012:role/app" }')
+    rest = LEDGER + RESTRICTED
+    found = findings(
+        source(tmp_path / "a", rest + policy(role, allow(more=TAG))),
+        source(tmp_path / "b", rest + policy(role)),
+    )
+
+    assert found[BUCKET]["score"] == 3
+
+
+def test_other_principals_beside_everyone_are_compared(tmp_path):
+    rest = LEDGER + RESTRICTED
+    named = '{ AWS = ["*", "arn:aws:iam::999999999999:root"] }'
+    found = findings(
+        source(tmp_path / "a", rest + policy(allow(named))),
+        source(tmp_path / "b", rest + policy(allow(FOREIGN))),
+    )
+
+    assert found[BUCKET]["score"] == 1
+
+
+# The account of another provider.
+
+PARTNER = (
+    'provider "aws" {\n  region = "us-east-1"\n}\n'
+    'provider "aws" {\n  alias = "partner"\n  region = "us-east-1"\n}\n'
+    'data "aws_caller_identity" "partner" {\n  provider = aws.partner\n}\n'
+    'data "aws_caller_identity" "own" {\n}\n'
+)
+
+
+def caller(name, form="arn:aws:iam::%s:root"):
+    return '{ AWS = "%s" }' % (
+        form % f"${{data.aws_caller_identity.{name}.account_id}}"
+    )
+
+
+@pytest.mark.parametrize("form", ["arn:aws:iam::%s:root", "%s"])
+def test_account_of_another_provider_is_not_the_own_one(tmp_path, form):
+    graph = source(tmp_path, PARTNER + LEDGER + policy(allow(caller("partner", form))))
+
+    assert gaps(graph) == [(POLICY_GAP, "ledger", PRINCIPAL)]
+
+
+def test_account_of_the_same_provider_is_the_own_one(tmp_path):
+    here = policy(allow(caller("own")))
+    there = policy(
+        allow(caller("partner")), label="other", more="provider = aws.partner"
+    )
+    assert gaps(source(tmp_path / "a", PARTNER + LEDGER + here)) == []
+    assert gaps(source(tmp_path / "b", PARTNER + LEDGER + there)) == []
+    quoted = PARTNER.replace("provider = aws.partner", 'provider = "aws.partner"')
+    assert gaps(source(tmp_path / "d", quoted + LEDGER + there)) == []
+    default = PARTNER.replace('"own" {\n', '"own" {\n  provider = aws\n')
+    assert gaps(source(tmp_path / "c", default + LEDGER + here)) == []
+
+
+def test_account_block_of_another_account_may_not_apply(tmp_path):
+    restriction = block(
+        kind="account",
+        more="account_id = data.aws_caller_identity.%s.account_id",
+        restrict_public_buckets="true",
+    )
+    rest = PARTNER + LEDGER + policy(allow())
+    assert reached(source(tmp_path / "a", rest + restriction % "own")) == []
+    assert reached(source(tmp_path / "b", rest + restriction % "partner")) == UNKNOWN

@@ -65,8 +65,10 @@ from boundarydiff.parsers.iam_datastores import (
     grant_edges,
 )
 from boundarydiff.parsers.iam_policy import (
+    literal_policy_name,
     managed_policy_privileges,
     managed_policy_statements,
+    own_policy_name,
     policy_metadata,
     unread_policies_hash,
 )
@@ -616,8 +618,10 @@ class _PlannedIam:
                 and _unwritten(expressions, name)
             )
 
-        def declare(prefix: str, node_type: NodeType, metadata: dict | None = None):
-            node_id = f"{prefix}{label}"
+        def declare(
+            prefix: str, node_type: NodeType, metadata: dict | None = None, name=label
+        ):
+            node_id = f"{prefix}{name}"
             self.nodes[node_id] = Node(
                 node_id, node_type, label, metadata or {}, evidence
             )
@@ -674,6 +678,7 @@ class _PlannedIam:
                 "boundary:iam_policy:",
                 NodeType.BOUNDARY,
                 self.document(address, document("policy")),
+                own_policy_name(label),
             )
             self.documents[node_id] = evidence
             self.resources[address] = node_id
@@ -907,7 +912,8 @@ class _PlannedIam:
             return "", None, f"{len(matches)} {plural} of the plan are named {name}"
         if matches:
             return matches[0], None, ""
-        node_id = f"{prefix}{name}"
+        named = literal_policy_name(value, name) if kind == "policy" else name
+        node_id = f"{prefix}{named}"
         if node_id in self.declared:
             # The resource of that label is another role or policy.
             return (

@@ -571,10 +571,10 @@ Privilege flags describe what a role or policy grants:
 | `rbac_exec` | Access to `pods/exec` or `pods/attach`, also as `*/exec` or `*/attach`. |
 | `rbac_escalation` | The `bind`, `escalate`, or `impersonate` verb. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
-| `iam_escalation` | IAM `iam:*` or `iam:PassRole` allowed on resource `*`. |
+| `iam_escalation` | IAM `iam:*`, `iam:PassRole`, or a pattern that covers it such as `iam:Pass*`, allowed on every role: resource `*`, `arn:aws:iam::*:*`, or every role of an account. |
 | `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`, or an AWS managed policy that allows it. |
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
-| `wildcard_subject` | An IAM trust policy that lets every subject of an OIDC provider assume the role, such as every service account of a cluster: `sts:AssumeRoleWithWebIdentity` with no condition but one on the audience, or with a pattern for the subject such as `system:serviceaccount:*:*`. |
+| `wildcard_subject` | An IAM trust policy that lets every subject of an OIDC provider assume the role, such as every service account of a cluster: `sts:AssumeRoleWithWebIdentity` with no condition but one on the audience, or with a pattern for the subject that names neither a namespace nor an organization, such as `system:serviceaccount:*:*` or `repo:*/*`. Also one for Amazon Cognito, Google, Facebook or Login with Amazon without a condition on the audience, because these sign for the applications of everyone. |
 | `aws_managed_admin` | The AWS managed `AdministratorAccess`, `PowerUserAccess`, or `IAMFullAccess` policy. |
 
 `service_wildcard` applies to `cloudformation`, `dynamodb`, `ec2`, `ecs`,
@@ -582,6 +582,15 @@ Privilege flags describe what a role or policy grants:
 and `sts`. A wildcard for another service, such as `logs:*`, a pattern for
 part of a service, such as `s3:Get*`, and a wildcard on named resources are
 not flagged.
+
+For `iam_escalation` and `service_wildcard` a statement with `NotResource`
+counts as one on every resource, unless it leaves every resource out. In
+Terraform source a resource is followed through locals and through the default
+of a variable. When it can still turn out to be a wildcard, such as a variable
+without that default, a module output, or a function call, and one of these two
+flags hangs on it, the document is a `terraform.iam_policy_unresolved` gap. A
+reference within an ARN, as in `arn:aws:iam::${var.account}:role/${var.name}`,
+is taken to stand for a name.
 
 An AWS managed policy is attached by ARN, and its document is not in the
 scan, so the ones that carry a flag are known by name. `aws_managed_admin` is
@@ -593,7 +602,9 @@ listed in the table. `service_wildcard` is carried by `AmazonS3FullAccess`,
 `AWSOrganizationsFullAccess`. Each has a statement that allows every action
 of one of the services above on every resource, without a condition. The
 names match an ARN of the AWS account in any partition. AWS adds and renames
-managed policies, and one that is not named here carries no flag.
+managed policies, and one that is not named here carries no flag. A policy of
+your own with the name or the label of one that the scan knows is another node,
+`boundary:iam_policy:customer:<name>`, and has the flags of its own document.
 
 #### Privileges held through another node
 
@@ -1265,7 +1276,8 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
 - **The account block** covers the buckets whose policy or ACL is in the same
   directory, or plan, with the same `provider`. One with an `account_id`
   other than `data.aws_caller_identity` may be about another account, and
-  counts as not known.
+  counts as not known. So does one that takes it from a data source with
+  another `provider`.
 - **A bucket without a block** is taken to have none. AWS turns all four
   settings on for a new bucket, so applying a public policy to one without a
   block resource can fail where the scan reports it as public.
@@ -1277,8 +1289,9 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   `identity:aws_principal:<arn>`. A new relationship is a high finding (6).
   AWS services, federated and canonical users, and the account of
   `data.aws_caller_identity` are not related and are no gap: letting the own
-  account in leaves the decision to its IAM policies. A `Condition` does not
-  remove a relationship.
+  account in leaves the decision to its IAM policies. A data source with
+  another `provider` than the policy can be about another account, and is a
+  principal that is not known. A `Condition` does not remove a relationship.
 - **Directory buckets.** An `aws_s3_bucket_policy` also applies to an
   `aws_s3_directory_bucket`, by a reference or by a name that ends with
   `--x-s3`. AWS blocks all public access to one, and that cannot be changed,
@@ -1310,7 +1323,10 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   (medium) with the signal `resource_policy`, like that of an IAM policy, and
   1 with `access_not_widened` when the statements show that no grant is
   added. The relationship of a principal that such a change names in place of
-  everyone scores 1 too. Two policies of one bucket are not compared. A
+  everyone scores 1 too. What a statement allows everyone counts only where the
+  policy was in effect: behind `restrict_public_buckets`, and on a datastore
+  that takes no public policy, naming an account in its place is a new grant.
+  Two policies of one bucket are not compared. A
   change of an ACL or a block that changes no exposure scores 1.
 - **In a plan** a policy that takes the ARN of a bucket which the same plan
   creates is unknown until apply, as described above. Without
@@ -3432,15 +3448,16 @@ by interpolation, a part of a local such as `local.roles["app"]` or
 `local.role.arn`, a local that holds a list or an object, a local or data
 source that is declared twice with different values, and a local or data
 source whose own value is one of these. A default of a variable is not
-followed, because the caller of a module can override it. No node or
-relationship is created for such a reference, and the scan is incomplete:
+followed, because the caller of a module can override it. It counts for a
+privilege flag alone, as described under [Risk scoring](#risk-scoring). No node
+or relationship is created for such a reference, and the scan is incomplete:
 
 | Code | Reported when |
 | --- | --- |
 | `terraform.workload_role_unresolved` | The role or instance profile of an EC2 instance, Lambda function, or ECS task definition does not resolve. |
 | `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment` does not resolve, an entry of `managed_policy_arns` on a role does not resolve, or `managed_policy_arns` is not written as a list. Each unresolved end is one gap. |
 | `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` does not resolve. |
-| `terraform.iam_policy_unresolved` | A policy document is not written out in the scanned source, or the inline policies of a role come from a `dynamic "inline_policy"` block. |
+| `terraform.iam_policy_unresolved` | A policy document is not written out in the scanned source, a privilege flag hangs on a resource that is not known, or the inline policies of a role come from a `dynamic "inline_policy"` block. |
 
 An `aws_iam_role` can name its policies in its own arguments. They are modeled
 like the separate resources, so moving a policy between the two forms changes

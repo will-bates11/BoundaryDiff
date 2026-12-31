@@ -250,6 +250,7 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:aws_resource:<arn>` | `identity` | An AWS resource that such a condition names as the source of a request. |
 | `identity:iam_profile:<name>` | `identity` | An `aws_iam_instance_profile`. |
 | `boundary:iam_policy:<name>` | `boundary` | An `aws_iam_policy`, or a managed policy that the input names by ARN. |
+| `boundary:iam_policy:customer:<name>` | `boundary` | The same, for a policy that is not one of AWS and has the name or label of an AWS managed policy that the scan knows, such as `AdministratorAccess`. |
 | `boundary:iam_policy_inline:<label>` | `boundary` | An `aws_iam_role_policy`, by its resource label. |
 | `boundary:iam_policy_inline:<label>:<policy>` | `boundary` | An `inline_policy` block of the role with that label, by the name of the policy, or by `#` and its position when the name is not a literal. |
 | `boundary:<name>` | `boundary` | An `aws_security_group`. |

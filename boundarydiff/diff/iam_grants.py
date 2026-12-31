@@ -160,6 +160,34 @@ def _document(statements: Any) -> tuple[frozenset[Grant], tuple[str, ...]]:
     return frozenset(grants), tuple(sorted(others))
 
 
+def without_everyone(statements: Any) -> Any:
+    """The statements without what the plain ones allow every principal.
+
+    A setting of a bucket can take a policy for everyone out of effect. What
+    is left then is what the statements allow the principals they name.
+    """
+    left = []
+    for statement in statements if isinstance(statements, list) else [statements]:
+        if _plain_allow(statement) and "Principal" in statement:
+            named = statement["Principal"]
+            if not isinstance(named, dict):
+                continue
+            kept = {}
+            for kind, identifiers in named.items():
+                names = [
+                    name
+                    for name in _texts(identifiers) or []
+                    if (kind, name) not in EVERY_AWS_PRINCIPAL
+                ]
+                if names:
+                    kept[kind] = names
+            if not kept:
+                continue
+            statement = {**statement, "Principal": kept}
+        left.append(statement)
+    return left
+
+
 def _wild(text: str) -> bool:
     return "*" in text or "?" in text
 

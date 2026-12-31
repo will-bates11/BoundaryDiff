@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from boundarydiff.parsers.plain import plain
-from boundarydiff.parsers.web_identity import lets_every_subject_in
+from boundarydiff.parsers.web_identity import lets_every_subject_in, matches
 
 HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
 DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
@@ -65,6 +65,10 @@ MANAGED_ACCESS: dict[str, tuple[str, ...]] = {
     "service-role/AmazonEC2RoleforSSM": ("s3:GetObject", "s3:PutObject"),
     "service-role/AmazonElasticMapReduceforEC2Role": ("dynamodb:*", "s3:*"),
 }
+MANAGED_NAMES = frozenset(path.rpartition("/")[2] for path in MANAGED_ACCESS)
+# What stands before the name of a policy of the account that is named like
+# one of AWS that is known here, in the ID of its node.
+CUSTOMER = "customer:"
 # Data source arguments that merge other documents into this one.
 MERGED_DOCUMENT_ARGUMENTS = (
     "source_policy_documents",
@@ -114,6 +118,27 @@ def managed_policy_privileges(arn: str) -> list[str]:
     if AWS_MANAGED_SERVICE_WILDCARD.fullmatch(arn):
         return ["service_wildcard"]
     return []
+
+
+def own_policy_name(name: str) -> str:
+    """The name in the node ID of a policy that is not one of AWS.
+
+    An account can have a policy with the name of one that AWS manages. One
+    node for both would show the flags of either for the other, and would not
+    show that a role changes from one to the other.
+    """
+    known = name in MANAGED_NAMES or managed_policy_privileges(
+        f"arn:aws:iam::aws:policy/{name}"
+    )
+    return f"{CUSTOMER}{name}" if known else name
+
+
+def literal_policy_name(value: str, name: str) -> str:
+    """The name in the node ID of a policy that a value names by its name or
+    ARN. A bare name does not say whose policy it is."""
+    if ":policy/" not in value or MANAGED_ARN.fullmatch(value.strip()):
+        return name
+    return own_policy_name(name)
 
 
 def managed_policy_statements(arn: Any) -> list[dict] | None:
@@ -231,14 +256,116 @@ def read_document(
         return None
 
 
-def policy_privileges(document: dict) -> tuple[list[str], bool]:
+# In place of an expression in a value: one that can hold any text, and one
+# that names a resource or a part of it.
+OPEN = "\x01"
+NAMED = "\x02"
+EXPRESSION = re.compile(r"([$%]?)\{([^{}]*)\}")
+RESOURCE_ATTRIBUTE = re.compile(
+    r"\s*(?:data\.)?aws_\w+\.[\w-]+(?:\[[^\[\]]*\])?\.\w+\s*"
+)
+# What an input of the configuration, a child module, or a written wildcard
+# can bring into an expression.
+CAN_BE_ANY = re.compile(r"\b(?:var|local|module|each)\.|\"[*?]+\"")
+# Expressions within each other. A value with more is not worked out.
+MAX_NESTING = 50
+# The name of a role that no pattern states.
+ANY_ROLE = "role/\x00"
+
+
+def _marked(text: str) -> str:
+    """The text with a mark in place of each expression."""
+
+    def mark(found: re.Match) -> str:
+        sign, inner = found.groups()
+        if not sign:
+            # An object inside of an expression.
+            return inner
+        if RESOURCE_ATTRIBUTE.fullmatch(inner):
+            return NAMED
+        return OPEN if OPEN in inner or CAN_BE_ANY.search(inner) else NAMED
+
+    for _ in range(MAX_NESTING):
+        previous, text = text, EXPRESSION.sub(mark, text)
+        if previous == text:
+            return text
+    return OPEN
+
+
+def _any_text(pattern: str) -> bool:
+    return "*" in pattern and set(pattern) <= {"*", "?"}
+
+
+def _every_role(pattern: str) -> bool:
+    """Whether a resource covers every role of the account that it names."""
+    parts = pattern.split(":", 5)
+    partition, account = (
+        (
+            parts[place]
+            if len(parts) > place and not set(parts[place]) & {"*", "?"}
+            else default
+        )
+        for place, default in ((1, "aws"), (4, "\x00"))
+    )
+    return matches(pattern, f"arn:{partition}:iam::{account}:{ANY_ROLE}")
+
+
+def _everything_of(service: str) -> Callable[[str], bool]:
+    def covers(pattern: str) -> bool:
+        parts = pattern.split(":", 5)
+        return _any_text(pattern) or (
+            len(parts) == 6 and parts[2] == service and _any_text(parts[5])
+        )
+
+    return covers
+
+
+def _reaches_every(
+    statement: dict,
+    stated: Callable[[Any], list],
+    covers: Callable[[str], bool],
+    leaves_none: Callable[[str], bool],
+) -> bool | None:
+    """Whether a statement is about every resource that a flag is about.
+
+    None where a resource can turn out to be a wildcard. A list of the
+    resources that are left out leaves in nearly everything, unless it holds
+    everything itself.
+    """
+    if "NotResource" in statement:
+        return not any(
+            leaves_none(_marked(resource))
+            for resource in _values(statement["NotResource"])
+            if isinstance(resource, str)
+        )
+    resources = [
+        _marked(resource)
+        for value in _values(statement.get("Resource"))
+        for resource in stated(value)
+        if isinstance(resource, str)
+    ]
+    if any(map(covers, resources)):
+        return True
+    # An expression within an ARN is taken to stand for a name.
+    if any(_any_text(resource.replace(OPEN, "*")) for resource in resources):
+        return None
+    return False
+
+
+def policy_privileges(
+    document: dict, stated: Callable[[Any], list] = _values
+) -> tuple[list[str], bool]:
     """Classify the Allow statements of a policy document.
 
     Returns the privilege flags and whether every value that decides them was
-    a literal. A referenced action or principal could be a wildcard, so the
-    caller reports such a document as unevaluated.
+    known. A referenced action or principal could be a wildcard, and so could
+    the resource of an action that is flagged on every resource, so the
+    caller reports such a document as unevaluated. stated gives what a
+    resource is known to stand for.
     """
     flags: set[str] = set()
+    # Flags that hang on a resource that is not known.
+    undecided: set[str] = set()
     evaluated = True
     for statement in _values(document.get("Statement")):
         if not isinstance(statement, dict):
@@ -258,28 +385,38 @@ def policy_privileges(document: dict) -> tuple[list[str], bool]:
             evaluated = False
         names = {action.lower() for action in actions if isinstance(action, str)}
         # Allow with NotAction grants every action except the listed ones.
-        if names & {"*", "*:*"} or "NotAction" in statement:
+        everything = {name for name in names if _any_text(name.replace(":", ""))}
+        if everything or "NotAction" in statement:
             flags.add("all_actions")
-        every_resource = "*" in _values(statement.get("Resource"))
-        if names & {"iam:*", "iam:passrole"} and every_resource:
-            flags.add("iam_escalation")
-        if every_resource and any(
-            name.endswith(":*") and name[:-2] in SENSITIVE_SERVICES for name in names
-        ):
-            flags.add("service_wildcard")
+        at_stake = []
+        if any(matches(name, "iam:passrole") for name in names - everything):
+            at_stake.append(("iam_escalation", _every_role, _every_role))
+        for name in names:
+            service, _, action = name.partition(":")
+            if service in SENSITIVE_SERVICES and _any_text(action):
+                at_stake.append(
+                    ("service_wildcard", _any_text, _everything_of(service))
+                )
+        for flag, covers, leaves_none in at_stake:
+            reaches = _reaches_every(statement, stated, covers, leaves_none)
+            if reaches:
+                flags.add(flag)
+            elif reaches is None:
+                undecided.add(flag)
         # A condition can restrict a wildcard principal, for example to one
         # organization, and is not evaluated here.
         if "*" in principals and not statement.get("Condition"):
             flags.add("wildcard_principal")
         if lets_every_subject_in(statement):
             flags.add("wildcard_subject")
-    return sorted(flags), evaluated
+    return sorted(flags), evaluated and undecided <= flags
 
 
 def policy_metadata(
     value: Any,
     data_documents: dict[str, dict | None],
     parse_object: Callable[[str], Any],
+    stated: Callable[[Any], list] = _values,
 ) -> tuple[dict[str, Any], bool]:
     """Node metadata for a policy argument, and whether it was evaluated."""
     if value is None:
@@ -310,7 +447,7 @@ def policy_metadata(
         except ValueError:
             # The privilege flags below are still read from the document.
             recorded = False
-    privileges, evaluated = policy_privileges(document)
+    privileges, evaluated = policy_privileges(document, stated)
     if privileges:
         metadata["privileges"] = privileges
     return metadata, evaluated and recorded

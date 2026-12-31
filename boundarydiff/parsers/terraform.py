@@ -73,8 +73,10 @@ from boundarydiff.parsers.iam_datastores import (
 from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
     data_policy_document,
+    literal_policy_name,
     managed_policy_privileges,
     managed_policy_statements,
+    own_policy_name,
     policy_metadata,
     read_document,
     read_policy_document,
@@ -90,11 +92,13 @@ from boundarydiff.parsers.resource_policy import (
     BLOCK_ARGUMENTS,
     BUCKET_GRANTEES,
     CALLER_ID,
+    CALLER_NAME,
     CANNED,
     GRANTEES,
     MAY_NOT_APPLY,
     OF_BUCKET,
     POLICY_OF,
+    PRINCIPAL,
     UNKNOWN_TARGET,
     PolicyOf,
     ResourceAccess,
@@ -172,6 +176,7 @@ INTERPOLATED = "\x00"
 # A value that is one local and nothing else. An index or an attribute after
 # the name selects a part of the local, which is not the local.
 LOCAL = re.compile(r"\$\{\s*local\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}")
+VARIABLE = re.compile(r"\$\{\s*var\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}")
 # The data sources that look up one role or one policy, each with the
 # arguments that name it, in the order they are tried.
 ROLE_DATA = "aws_iam_role"
@@ -298,6 +303,54 @@ def named_values(parsed: list[tuple[str, dict]]) -> Callable[..., Any]:
     return follow
 
 
+def stated_values(parsed: list[tuple[str, dict]]) -> Callable[[Any], list]:
+    """What a value can be known to stand for, through locals and defaults.
+
+    The returned function lists every value that a local or a list holds, and
+    every other value as it is. The default of a variable is listed beside
+    the reference to it, because another value can be given in its place: the
+    default can show that a value is wide, and never that it is narrow.
+    """
+    known: Dict[str, Dict[str, Any]] = {"local": {}, "var": {}}
+    for _, content in parsed:
+        for block in _as_list(content.get("locals")):
+            for name, value in (block if isinstance(block, dict) else {}).items():
+                _declare(known["local"], name, value)
+        for block in _as_list(content.get("variable")):
+            for name, body in (block if isinstance(block, dict) else {}).items():
+                default = body.get("default") if isinstance(body, dict) else None
+                _declare(known["var"], name, default)
+
+    def stated(value: Any) -> list:
+        found: list = []
+        seen: set[str] = set()
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, list):
+                pending.extend(item)
+                continue
+            local = LOCAL.fullmatch(item) if isinstance(item, str) else None
+            variable = VARIABLE.fullmatch(item) if isinstance(item, str) else None
+            named = local or variable
+            if named is None:
+                found.append(item)
+                continue
+            if item in seen:
+                continue
+            seen.add(item)
+            target = known["local" if local else "var"].get(named.group(1))
+            stands = isinstance(target, (str, list))
+            if stands:
+                pending.append(target)
+            if variable or not stands:
+                found.append(item)
+        # Locals that name each other state nothing.
+        return found or ([value] if seen else [])
+
+    return stated
+
+
 def _resolve_role_node_id(
     role_ref: Any, resource_map: Dict[str, str], nodes_by_id: Dict[str, Node]
 ) -> str:
@@ -325,7 +378,9 @@ def _resolve_policy_node_id(
     policy_name = literal_name(policy_ref, POLICY_ARN_PATTERN)
     if not policy_name:
         return ""
-    policy_node_id = f"boundary:iam_policy:{policy_name}"
+    policy_node_id = (
+        f"boundary:iam_policy:{literal_policy_name(policy_ref, policy_name)}"
+    )
     privileges = managed_policy_privileges(policy_ref)
     _add_node(
         nodes_by_id,
@@ -675,6 +730,12 @@ def related_arguments(
     return found
 
 
+def _provider(body: Any) -> str:
+    """The provider of a resource or data source, "aws" for the default one."""
+    written = body.get("provider") if isinstance(body, dict) else None
+    return str(written or "aws").strip("${} ")
+
+
 def scoped(scope: str, name: str) -> str:
     # The scan root keeps bare names, so scanning one stack directly and
     # moving a resource between files of a directory leave IDs unchanged.
@@ -719,6 +780,7 @@ def _parse_module(
     # Map "resource_type.resource_name" -> Node ID
     resource_map: Dict[str, str] = {}
     follow = named_values(parsed)
+    stated_by_input = stated_values(parsed)
     related = related_arguments(parsed, follow)
 
     # Secondary processing structures
@@ -777,7 +839,7 @@ def _parse_module(
         value: Any, file_path: str, resource_name: str
     ) -> Dict[str, Any]:
         metadata, evaluated = policy_metadata(
-            value, policy_documents, _parse_hcl_object
+            value, policy_documents, _parse_hcl_object, stated_by_input
         )
         if not evaluated:
             gaps.append(
@@ -1086,7 +1148,8 @@ def _parse_module(
                             )
 
                         elif resource_type == "aws_iam_policy":
-                            node_id = f"boundary:iam_policy:{qualified(resource_name)}"
+                            own_name = own_policy_name(qualified(resource_name))
+                            node_id = f"boundary:iam_policy:{own_name}"
                             _add_node(
                                 nodes_by_id,
                                 node_id,
@@ -1765,6 +1828,31 @@ def _parse_module(
             return node_id, named.get(node_id), ""
         return outside_principal(value)
 
+    # The account that each data source of the caller is about, by provider.
+    callers: Dict[str, Any] = {}
+    for _, content in parsed:
+        for entry in _as_list(content.get("data")):
+            found = entry.get("aws_caller_identity") if isinstance(entry, dict) else {}
+            for name, body in (found or {}).items():
+                _declare(callers, name, _provider(body))
+
+    def of_other_provider(value: Any, resource: Dict[str, Any]) -> bool:
+        """Whether a value names the caller of another provider, which can be
+        another account than the one of the resource."""
+        return isinstance(value, str) and any(
+            callers.get(name, own) != own
+            for own in [_provider(resource)]
+            for name in CALLER_NAME.findall(value)
+        )
+
+    def principal_for(resource: Dict[str, Any]) -> Callable[[Any], Any]:
+        def principal(value: Any) -> tuple[str, Node | None, str]:
+            if of_other_provider(value, resource):
+                return "", None, PRINCIPAL
+            return named_principal(value)
+
+        return principal
+
     def endpoint_groups(value: str) -> list[str] | None:
         """The security groups of a VPC endpoint that a network policy lists."""
         node_id = declared(value, VPC_ENDPOINT)
@@ -1828,6 +1916,7 @@ def _parse_module(
                 or (
                     isinstance(account_id, str)
                     and CALLER_ID.fullmatch(account_id) is not None
+                    and not of_other_provider(account_id, resource)
                 )
             )
             access.add_account_block(account, owner, switches(resource, certain))
@@ -1878,7 +1967,7 @@ def _parse_module(
                         lambda principal: follow(principal, ROLE_DATA),
                     ),
                     metadata,
-                    named_principal,
+                    principal_for(resource),
                 )
             canned = [follow(value) for value in setting_values(resource, CANNED)]
             groups = [
@@ -1904,8 +1993,6 @@ def _parse_module(
     # policy says who may use a role and grants nothing on a datastore.
     grantable = Declarations(granted, reserved, elsewhere, looked_up, related)
     for policy_node_id, (file_path, resource_name) in grant_documents.items():
-        # A policy that the directory declares under the name of a managed one
-        # has its node, and what is written out counts.
         managed_grants[policy_node_id] = (
             nodes_by_id[policy_node_id].metadata.get("policy_statements"),
             (file_path, resource_name),

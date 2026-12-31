@@ -253,8 +253,7 @@ def test_attachment_that_is_unresolved_relates_nothing(tmp_path):
 
 
 def test_policy_that_the_directory_declares_keeps_its_own_statements(tmp_path):
-    # The label of a declared policy can be the name of a managed one, and
-    # the two then share a node.
+    # The label of a declared policy can be the name of a managed one.
     declared = """
 resource "aws_iam_policy" "AmazonS3FullAccess" {
   name   = "own"
@@ -265,7 +264,10 @@ resource "aws_iam_policy" "AmazonS3FullAccess" {
 """
     graph = source(tmp_path, DATA + declared + role(arn("AmazonS3FullAccess")))
 
-    assert reach(graph) == {TABLE: READS}
+    found = {(edge.from_node, edge.to_node) for edge in graph.edges}
+    assert reach(graph) == {TABLE: READS, BUCKET: BOTH}
+    assert ("boundary:iam_policy:customer:AmazonS3FullAccess", TABLE) in found
+    assert ("boundary:iam_policy:AmazonS3FullAccess", TABLE) not in found
 
 
 def test_policy_reaches_the_buckets_of_the_directory_that_attaches_it(tmp_path):
