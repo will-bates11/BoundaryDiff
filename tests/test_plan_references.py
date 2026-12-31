@@ -145,9 +145,6 @@ ALWAYS_OPEN = [
     # The provider fills these in, whatever the references say.
     withheld("aws_rds_cluster.mixed", "publicly_accessible"),
     withheld("aws_rds_cluster.two", "publicly_accessible"),
-    withheld("aws_security_group.db", "egress"),
-    withheld("aws_security_group.web", "egress"),
-    withheld("aws_security_group.generated", "egress"),
     # The plan leaves out what a dynamic block refers to.
     withheld("aws_security_group.generated", "ingress"),
     withheld("aws_lambda_function.choice", "role"),

@@ -1449,8 +1449,10 @@ resource itself writes the list with that one entry.
 The inline rules of a security group are followed where their peer groups are
 the only thing that is unknown, and all of them refer to the same group. Rules
 that a `dynamic` block generates with an unknown peer leave the direction a
-gap. A new group that writes no `egress` block has a gap for `egress` as well
-([#91](https://github.com/will-bates11/BoundaryDiff/issues/91)).
+gap, and so do rules of a block whose `for_each` is unknown. A group that the
+plan creates and that writes no block for a direction has no rule there, which
+is no gap, although the plan holds the direction as unknown. For a group that
+exists, or in a plan without its `configuration` section, it is a gap.
 
 ### IAM in a plan
 

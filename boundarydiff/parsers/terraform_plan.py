@@ -1467,6 +1467,11 @@ def parse_terraform_plan(
             if isinstance(provider_id, str) and provider_id:
                 ids.setdefault(provider_id, set()).add(node_id)
             for direction in ("ingress", "egress"):
+                if _mark(masks[0], direction) is True and filled_in(direction):
+                    # A dynamic block shows as a rule with unknown fields, so
+                    # nothing writes a rule, and a new group has none. The
+                    # provider removes the egress rule that AWS adds.
+                    continue
                 peer = inline_peer(direction)
                 inline = values[direction] if peer else available(direction)
                 if inline is None:

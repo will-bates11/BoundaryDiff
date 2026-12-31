@@ -40,6 +40,10 @@ and such changes are called out below.
 
 ### Fixed
 
+- A security group that a plan creates and that writes no `ingress` or no
+  `egress` block no longer has a `terraform.plan_value_unavailable` gap for
+  that direction. The plan of a new stack with such a group could not be
+  scanned with `--require-complete`.
 - The `resource_arn` of an `aws_dynamodb_resource_policy` written as the same
   text as the `name` of a table is a
   `terraform.resource_policy_unresolved` coverage gap. It was taken to name
