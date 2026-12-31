@@ -126,12 +126,73 @@ def _key(key: Any) -> Any:
     return key
 
 
+# How much the aliases of a file may repeat, where a value counts as its text
+# and VALUE_SIZE. An alias to a list of aliases multiplies, so that a few lines
+# can stand for more than a disk holds. The API server refuses an object of
+# this size, so no manifest needs it.
+MAX_REPEATED = 4 * 1024 * 1024
+VALUE_SIZE = 32
+
+
+class AliasesTooLarge(ValueError):
+    def __init__(self) -> None:
+        super().__init__(
+            f"YAML aliases repeat more than {MAX_REPEATED // (1024 * 1024)} MiB"
+        )
+
+
+def _children(node: Any) -> list:
+    if isinstance(node, yaml.MappingNode):
+        return [part for pair in node.value for part in pair]
+    return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def _repeated(root: Any) -> int:
+    """What the aliases of a document add to it, up to just above the limit.
+
+    An alias is the node that it names, so a node that is reached again is
+    repeated. It is counted before the values are built, since a merge key
+    copies what it names.
+    """
+    own: dict[int, int] = {}
+    order = []
+    # Without recursion, because the nesting of a document can be deep.
+    waiting = [(root, False)]
+    while waiting:
+        node, done = waiting.pop()
+        if done:
+            order.append(node)
+        elif id(node) not in own:
+            scalar = isinstance(node, yaml.ScalarNode)
+            own[id(node)] = VALUE_SIZE + (len(node.value) if scalar else 0)
+            waiting.append((node, True))
+            waiting.extend((child, False) for child in _children(node))
+    written = sum(own.values())
+    most = written + MAX_REPEATED + 1
+    # Every node comes after what it holds. One that holds itself does not,
+    # and is refused where it is read.
+    whole: dict[int, int] = {}
+    for node in order:
+        size = own[id(node)] + sum(whole.get(id(child), 0) for child in _children(node))
+        whole[id(node)] = min(size, most)
+    return whole[id(root)] - written
+
+
 class ManifestLoader(yaml.SafeLoader):
     """SafeLoader that reads scalars and keys as Kubernetes does.
 
     A value tagged ``!!timestamp``, ``!!binary``, or ``!!set`` is still read
     as PyYAML reads it.
     """
+
+    repeated = 0
+
+    def compose_document(self) -> Any:
+        document = super().compose_document()
+        self.repeated += _repeated(document)
+        if self.repeated > MAX_REPEATED:
+            raise AliasesTooLarge
+        return document
 
     def compose_scalar_node(self, anchor: Any) -> Any:
         event = self.peek_event()

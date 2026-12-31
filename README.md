@@ -1887,6 +1887,24 @@ diff with such a scan on either side raises no such finding, and
 `no_new_excluded_inputs` blocks it, as it blocks a side without coverage.
 Regenerate both scans with one version.
 
+### Size limits
+
+What is scanned can be written to hold up the gate, so a scan or a diff that
+would grow far beyond its input ends with an error and exit code 1. It does
+not leave a part out, which would hide access.
+
+| Limit | Applies to |
+| --- | --- |
+| 64 MiB | `boundaries.json` and `diff.json`. `scan` and `diff` do not write a larger one, because the command that reads it refuses it. An earlier file at that path stays as it was. |
+| 4 MiB | What the YAML aliases and merge keys of one file repeat. |
+| 250,000 relationships | One `NetworkPolicy`, and all cluster-wide network policies together. |
+| 10,000 relationships | One Gateway API route: its hostnames times its backends, for each parent. |
+
+A `NetworkPolicy` that admits every pod of its own namespace gives a
+relationship for each pair of workloads. About 340 workloads in one such
+namespace reach the 64 MiB, and a larger one cannot be scanned. Two scans of
+its parts would not show the relationships between them.
+
 ### Artifact versions
 
 How a resource is classified changes between releases, so two scans written by

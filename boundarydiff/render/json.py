@@ -1,11 +1,34 @@
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 
+from boundarydiff.model.artifacts import ARTIFACT_LIMIT, MAX_ARTIFACT_BYTES
 from boundarydiff.model.boundary import BoundaryGraph
 from boundarydiff.model.coverage import ScanCoverage
 from boundarydiff.model.generator import generator_to_dict
 from boundarydiff.render.files import output_file
+
+
+def write_artifact(path: Path, data: dict) -> None:
+    """Write an artifact that a later command reads.
+
+    One above the size that is read back is an error, and writing ends there.
+    The command that reads it would refuse it, after this one had succeeded.
+    """
+    size = 0
+    encoder = json.JSONEncoder(indent=2, sort_keys=True)
+    with output_file(path) as file:
+        for part in encoder.iterencode(data):
+            # The encoder writes ASCII alone, and a line break as this system
+            # has it.
+            size += len(part) + part.count("\n") * (len(os.linesep) - 1)
+            if size > MAX_ARTIFACT_BYTES:
+                raise ValueError(
+                    f"{path.name} would exceed the "
+                    f"{ARTIFACT_LIMIT} artifact limit, so it is not written"
+                )
+            file.write(part)
 
 
 def node_to_dict(node):
@@ -77,5 +100,4 @@ def render_json(graph: BoundaryGraph, out_dir: str):
         data["coverage"] = coverage_to_dict(graph.coverage)
     if graph.generator is not None:
         data["generator"] = generator_to_dict(graph.generator)
-    with output_file(Path(out_dir) / "boundaries.json") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
+    write_artifact(Path(out_dir) / "boundaries.json", data)

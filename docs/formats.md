@@ -211,6 +211,12 @@ A gap has four fields, all strings and all present:
 See [Resolved inputs](../README.md#resolved-inputs) for the rendered and
 planned kinds.
 
+### Size
+
+An artifact holds at most 64 MiB. A command that would write a larger
+`boundaries.json` or `diff.json` ends with an error and writes none, and a
+command that is given a larger one refuses it.
+
 ## Node IDs
 
 An ID is a kind, then what tells the resource apart within that kind, joined

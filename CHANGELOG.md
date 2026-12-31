@@ -70,6 +70,15 @@ and such changes are called out below.
   holds. A port that is not known is the new gap
   `terraform.security_group_ports_unresolved`, and a prefix list or `self`
   beside another peer is a gap too. Both were dropped without a word.
+- A short input can no longer make a scan that fills the disk or hangs. YAML
+  aliases may repeat 4 MiB in a file, and a network policy or a Gateway API
+  route may give a limited number of relationships. Above a limit the scan
+  fails.
+- `scan` and `diff` do not write an artifact above 64 MiB. They did, and the
+  next command refused it.
+- Renaming many isolated workloads names five of the removed ones in each
+  finding and counts the rest. It wrote hundreds of megabytes. Long runs of
+  `*` in an IAM pattern no longer take quadratic time.
 
 ### Added
 

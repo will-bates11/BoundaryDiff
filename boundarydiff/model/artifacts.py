@@ -19,6 +19,7 @@ from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.generator import read_generator
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+ARTIFACT_LIMIT = "64 MiB"
 RULE_DIRECTIONS = frozenset(rule.value for rule in NetworkRule)
 ADMITTED = frozenset(item.value for item in Admits)
 
@@ -27,7 +28,7 @@ def load_object(path: Path) -> Dict[str, Any]:
     with path.open("rb") as file:
         payload = file.read(MAX_ARTIFACT_BYTES + 1)
     if len(payload) > MAX_ARTIFACT_BYTES:
-        raise ValueError(f"{path.name} exceeds the 64 MiB artifact limit")
+        raise ValueError(f"{path.name} exceeds the {ARTIFACT_LIMIT} artifact limit")
     try:
         data = json.loads(
             payload.decode("utf-8"),

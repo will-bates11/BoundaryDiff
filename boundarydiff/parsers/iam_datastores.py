@@ -220,7 +220,8 @@ DATA_REFERENCE = re.compile(
 # The name of a bucket or a table. A star or a slash in the place of one would
 # be read as part of a pattern.
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
-BRACED = re.compile(r"\$?\{[^{}]*\}")
+BRACES = re.compile(r"\$?\{|\}|[^{}$]+|\$")
+STARS = re.compile(r"\*{2,}")
 MARKED = re.compile(f"{MARK}[^{MARK}]*{MARK}")
 # What a reference can start with that is not the type of a resource.
 NOT_A_RESOURCE = frozenset(
@@ -334,6 +335,32 @@ class Grants:
         self.problems.append(cause)
 
 
+def without_expressions(text: str, mark: str) -> str:
+    """The text with a mark for each pair of braces, with all that is in it.
+
+    Read once from start to end, because the nesting is up to whoever wrote
+    the text.
+    """
+    parts: List[str] = []
+    opened: List[int] = []
+    for part in BRACES.findall(text):
+        if part == "}" and opened:
+            del parts[opened.pop() :]
+            part = mark
+        elif part.endswith("{"):
+            opened.append(len(parts))
+        parts.append(part)
+    return "".join(parts)
+
+
+def _single_stars(pattern: str) -> str:
+    """The pattern with one star for a run of them, which matches the same.
+
+    The time to match grows with the square of the length of a run.
+    """
+    return STARS.sub("*", pattern)
+
+
 def _after(pattern: str, text: str, cost: Declarations | None = None) -> set[int]:
     """The places in an IAM pattern that reading a text can end at.
 
@@ -371,6 +398,7 @@ def _after(pattern: str, text: str, cost: Declarations | None = None) -> set[int
 
 
 def _matches(pattern: str, text: str, cost: Declarations | None = None) -> bool:
+    pattern = _single_stars(pattern)
     return len(pattern) in _after(pattern, text, cost)
 
 
@@ -378,7 +406,7 @@ def _may_match_under(
     pattern: str, start: str, cost: Declarations | None = None
 ) -> bool:
     """Whether the pattern matches some text that begins with the start."""
-    return bool(_after(pattern, start, cost))
+    return bool(_after(_single_stars(pattern), start, cost))
 
 
 def _may_match_inside(pattern: str, start: str, cost: Declarations) -> bool:
@@ -387,15 +415,14 @@ def _may_match_inside(pattern: str, start: str, cost: Declarations) -> bool:
     The start is the ARN of a bucket or table with its slash, and what
     follows is a key or an index, which is never empty.
     """
+    pattern = _single_stars(pattern)
     return any(place < len(pattern) for place in _after(pattern, start, cost))
 
 
 def _covers_under(pattern: str, start: str, cost: Declarations) -> bool:
     """Whether the pattern matches every text that begins with the start."""
-    return any(
-        pattern[place:] and set(pattern[place:]) == {"*"}
-        for place in _after(pattern, start, cost)
-    )
+    pattern = _single_stars(pattern)
+    return any(pattern[place:] == "*" for place in _after(pattern, start, cost))
 
 
 def _strings(value: Any) -> list[str]:
@@ -553,11 +580,7 @@ def _written(value: str, declared: Declarations) -> str:
     if declared.by_address:
         value = PLANNED_REFERENCE.sub(planned, value)
     text = REFERENCE.sub(replaced, DATA_REFERENCE.sub(looked_up, value))
-    previous = None
-    while previous != text:
-        previous = text
-        text = BRACED.sub(INTERPOLATED, text)
-    return text
+    return without_expressions(text, INTERPOLATED)
 
 
 def _pattern(

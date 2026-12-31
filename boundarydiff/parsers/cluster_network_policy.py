@@ -80,6 +80,7 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.model.text import terminal_text
+from boundarydiff.parsers import limits
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
@@ -645,6 +646,12 @@ class _Evaluator:
         if (source, destination, reason) in self.admitted:
             return
         self.admitted.add((source, destination, reason))
+        # Of all the policies together, which are evaluated as one.
+        limits.check_policy(
+            {"file": policy.file, "name": policy.name},
+            policy.kind,
+            len(self.admitted),
+        )
         basis = (
             f"{policy.kind} selects {selected}"
             if ingress

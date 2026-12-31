@@ -39,6 +39,7 @@ from boundarydiff.model.boundary import (
     NetworkRule,
 )
 from boundarydiff.model.coverage import CoverageGap
+from boundarydiff.parsers import limits
 from boundarydiff.parsers.manifest_yaml import ManifestLoader
 from boundarydiff.parsers.network_policy import NAMESPACE_NAME_LABEL
 from boundarydiff.parsers.network_policy import _matches as selector_matches
@@ -1438,8 +1439,14 @@ def route_graph(
     route_hostnames = [] if kind in HOSTLESS_KINDS else _items(spec.get("hostnames"))
     undecided: list[str] = []
 
+    # A backend that several rules name in the same way is one relationship.
+    calls = list(dict.fromkeys(calls))
+
     def serve(hostnames: list, exposure: Exposure, where: str) -> None:
-        for host in hostnames:
+        # Each listener of a Gateway can serve the same hostnames.
+        served = list(dict.fromkeys(hostnames))
+        limits.check_route(route, len(result.edges) + len(served) * len(calls))
+        for host in served:
             if host not in result.hostnames:
                 result.hostnames.append(host)
             for target, text in calls:

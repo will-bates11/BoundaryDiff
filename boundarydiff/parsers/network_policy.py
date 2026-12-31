@@ -18,6 +18,7 @@ from boundarydiff.model.boundary import (
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.text import terminal_text
+from boundarydiff.parsers import limits
 
 PRIVATE_RANGES = tuple(
     ip_network(cidr)
@@ -715,6 +716,9 @@ def network_policy_graph(
                             ),
                         )
                     )
+                limits.check_policy(
+                    policy, "NetworkPolicy", len(edges) + len(targets) * len(admitted)
+                )
                 for target in targets:
                     for peer_id, scope, exposure in admitted:
                         source, destination = (

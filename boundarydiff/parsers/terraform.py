@@ -69,6 +69,7 @@ from boundarydiff.parsers.iam_datastores import (
     gap_messages,
     grant_edges,
     passed_on,
+    without_expressions,
 )
 from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
@@ -177,7 +178,6 @@ REFERENCE = re.compile(
     r"\$\{\s*([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)"
     r"(?:\[[^\[\]]*\])?(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*\}"
 )
-BRACED = re.compile(r"\$?\{[^{}]*\}")
 INTERPOLATED = "\x00"
 # A value that is one local and nothing else. An index or an attribute after
 # the name selects a part of the local, which is not the local.
@@ -222,11 +222,7 @@ def literal_name(value: Any, arn_pattern: re.Pattern) -> str:
     """
     if not isinstance(value, str) or INTERPOLATED in value:
         return ""
-    text = value.strip()
-    previous = None
-    while previous != text:
-        previous = text
-        text = BRACED.sub(INTERPOLATED, text)
+    text = without_expressions(value.strip(), INTERPOLATED)
     arn = arn_pattern.search(text)
     if arn:
         name = arn.group(1).rsplit("/", 1)[-1]

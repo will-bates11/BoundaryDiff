@@ -44,7 +44,8 @@ from boundarydiff.parsers.gateway_api import (
     route_graph,
     service_settings,
 )
-from boundarydiff.parsers.manifest_yaml import ManifestLoader
+from boundarydiff.parsers.limits import TooManyRelationships
+from boundarydiff.parsers.manifest_yaml import AliasesTooLarge, ManifestLoader
 from boundarydiff.parsers.network_policy import (
     OutsidePeers,
     Workload,
@@ -599,6 +600,8 @@ def _parse_k8s_manifests(
     for file_path, source in manifests:
         try:
             docs = list(yaml.load_all(source, Loader=ManifestLoader))
+        except AliasesTooLarge as exc:
+            raise ValueError(f"{file_path}: {exc}") from exc
         except yaml.YAMLError as exc:
             mark = getattr(exc, "problem_mark", None)
             line = f":{mark.line + 1}" if mark is not None else ""
@@ -1305,6 +1308,8 @@ def _parse_k8s_manifests(
                     admitted.setdefault(node_id, {}).setdefault(direction, []).extend(
                         records
                     )
+        except TooManyRelationships:
+            raise
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise ValueError(
                 f"{policy['file']}: invalid NetworkPolicy {policy['name']}"

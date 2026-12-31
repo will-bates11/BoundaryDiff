@@ -24,7 +24,11 @@ from dataclasses import dataclass, field
 from typing import Any, List, Tuple
 
 from boundarydiff.model.boundary import Admits
-from boundarydiff.parsers.iam_datastores import BRACED, PLANNED_REFERENCE, REFERENCE
+from boundarydiff.parsers.iam_datastores import (
+    PLANNED_REFERENCE,
+    REFERENCE,
+    without_expressions,
+)
 from boundarydiff.parsers.terraform_datastores import (
     LOGIN_UNRESOLVED_BASIS,
     POLICY_UNRESOLVED_BASIS,
@@ -113,9 +117,7 @@ def is_star(value: Any) -> bool | None:
         return None
     if "${" not in value:
         return value == "*"
-    text, previous = value, None
-    while previous != text:
-        previous, text = text, BRACED.sub("", text)
+    text = without_expressions(value, "")
     if text.strip() not in ("", "*"):
         # Literal text beside what Terraform fills in, as in the ARN of an
         # account whose ID is a variable.

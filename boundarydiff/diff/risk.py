@@ -589,30 +589,46 @@ def isolation_namespace(node: Node) -> str | None:
     return None if scope is None else split_environment(scope)[1]
 
 
-def unreplaced_isolation(
-    node: Node, removed: Iterable[Node]
-) -> Tuple[List[Tuple[str, str]], List[str]]:
-    """Directions in which a new workload is open where a removed one was not.
+class RemovedIsolation:
+    """The workloads that a change removes, by the isolation that they had.
 
     Isolation is compared by node ID, so a workload that is renamed away from
     its NetworkPolicy has no earlier state. It is compared with the workloads
     that the change removes from the same namespace of the same environment.
-    Returns the directions with the new state, and the removed workloads that
-    were isolated in them.
     """
-    namespace = isolation_scope(node)
-    if namespace is None:
-        return [], []
-    peers = [item for item in removed if isolation_scope(item) == namespace]
-    directions: List[Tuple[str, str]] = []
-    isolated: set[str] = set()
-    for direction in ISOLATION_LOSS_SCORE:
-        state = isolation_state(node, direction)
-        were = [item.id for item in peers if _was_isolated(item, direction, state)]
-        if were:
-            directions.append((direction, state))
-            isolated.update(were)
-    return directions, sorted(isolated)
+
+    def __init__(self, removed: Iterable[Node]) -> None:
+        self._by_scope: Dict[str, List[Node]] = {}
+        for node in removed:
+            scope = isolation_scope(node)
+            if scope is not None:
+                self._by_scope.setdefault(scope, []).append(node)
+        # The new workloads of a namespace share a few states, and all that
+        # was removed is gone through once for each.
+        self._known: Dict[Tuple[str, Tuple[str, ...]], Tuple[Any, str]] = {}
+
+    def unreplaced(self, node: Node) -> Tuple[List[Tuple[str, str]], str]:
+        """The directions in which a new workload is open where a removed one
+        was not, with the new state, and the removed workloads that were
+        isolated in them, as text."""
+        scope = isolation_scope(node)
+        if scope is None or scope not in self._by_scope:
+            return [], ""
+        states = tuple(isolation_state(node, name) for name in ISOLATION_LOSS_SCORE)
+        if (scope, states) not in self._known:
+            directions: List[Tuple[str, str]] = []
+            isolated: set[str] = set()
+            for direction, state in zip(ISOLATION_LOSS_SCORE, states):
+                were = [
+                    item.id
+                    for item in self._by_scope[scope]
+                    if _was_isolated(item, direction, state)
+                ]
+                if were:
+                    directions.append((direction, state))
+                    isolated.update(were)
+            self._known[scope, states] = directions, listed(sorted(isolated))
+        return self._known[scope, states]
 
 
 def _policy_scope(node_id: str) -> str:
@@ -940,7 +956,7 @@ def score_node(
     node: Node,
     exposure_states: set[ExposureState] | None = None,
     previous: Node | None = None,
-    removed: Iterable[Node] = (),
+    removed: RemovedIsolation | None = None,
     grants: Tuple[int, int] | None = None,
     grant_parts: frozenset[str] = ROLE_PARTS,
     reach: Reach | None = None,
@@ -1026,7 +1042,7 @@ def score_node(
         signals.append(signal)
 
     if previous is None:
-        for direction, _ in unreplaced_isolation(node, removed)[0]:
+        for direction, _ in removed.unreplaced(node)[0] if removed else ():
             score += ISOLATION_LOSS_SCORE[direction]
             signals.append(f"network_isolation_not_replaced={direction}")
     else:
@@ -1156,6 +1172,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
     base_nodes.update(previous_nodes)
     previous_reach = Reach(aggregated_flags(base_nodes, _own_privileges))
     removed_only = [node for node in diff.removed_nodes if node.id not in added_ids]
+    removed_isolation = RemovedIsolation(removed_only)
     merged = merged_roles(diff)
     iam_merged = merged_iam_declarations(diff)
     opened = open_policies(diff, head_graph.edges if head_graph else None)
@@ -1181,7 +1198,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             node,
             exposure_by_node.get(node.id),
             previous,
-            removed_only,
+            removed_isolation,
             grants,
             grant_parts,
             reach,
@@ -1254,7 +1271,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         grants, score, signals = scored_nodes[node.id]
         lost = lost_isolation(previous, node)
         unreplaced, isolated = (
-            unreplaced_isolation(node, removed_only) if previous is None else ([], [])
+            removed_isolation.unreplaced(node) if previous is None else ([], "")
         )
         if lost:
             reason = "NetworkPolicy isolation removed: " + ", ".join(
@@ -1279,7 +1296,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 + ", ".join(
                     f"{direction} is {state}" for direction, state in unreplaced
                 )
-                + f", removed {', '.join(isolated)} was isolated"
+                + f", removed {isolated} was isolated"
             )
         elif previous is not None:
             parts = changed_parts(previous, node)
