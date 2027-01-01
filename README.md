@@ -6,7 +6,7 @@ Trust Boundary Extraction + Drift Detector
 
 BoundaryDiff infers trust boundaries from code/config, writes a versioned boundary graph, and diffs two snapshots to detect trust-boundary drift.
 
-BoundaryDiff is alpha software (0.52.0). The CLI, artifact formats, and policy
+BoundaryDiff is alpha software (0.53.0). The CLI, artifact formats, and policy
 rules may change before 1.0.
 
 ## Current Scope
@@ -130,7 +130,7 @@ need an `opa` executable; the test suite pins OPA 1.23.3. The
 [Docker image](#docker) has both.
 
 ```bash
-pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.52.0"
+pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.53.0"
 
 boundarydiff scan --path /path/to/repo --out /output/dir
 # Scan a specific git ref snapshot:

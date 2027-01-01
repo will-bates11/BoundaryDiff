@@ -7,6 +7,8 @@ and such changes are called out below.
 
 ## Unreleased
 
+## 0.53.0 - 2026-12-31
+
 ### Added
 
 - An edit of an IAM policy that serves as the permissions boundary of a role
@@ -132,7 +134,6 @@ and such changes are called out below.
   move counts only where the base has the former address and the head does not.
   `diff.json` lists the moves that were followed in `moved`, and `diff.md` under
   "Renamed Resources".
-
 - A role whose trust policy names another role of the same directory, as in
   `aws_iam_role.ci.arn`, is related to it with `assumes_identity`, and the
   reference is no longer a `terraform.iam_policy_unresolved` gap. In a plan the
