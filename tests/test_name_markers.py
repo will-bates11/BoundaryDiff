@@ -5,6 +5,7 @@ creates, never from a name. A sensitive destination is a datastore, or a node
 whose own name carries a marker as a whole word.
 """
 
+import json
 import textwrap
 from pathlib import Path
 
@@ -821,3 +822,154 @@ def test_declaring_an_existing_workload_a_datastore_is_a_visible_change(tmp_path
     assert [(node.id, node.type) for node in diff.added_nodes] == [
         ("workload:shop:ledger", NodeType.DATASTORE)
     ]
+
+
+# What was read decides, and not the name.
+
+ROLE = """
+resource "aws_iam_role" "%s" {
+  name = "%s"
+  assume_role_policy = jsonencode({
+    Statement = [{
+      Effect = "Allow", Action = "sts:AssumeRole"
+      Principal = { Service = "ec2.amazonaws.com" }
+    }]
+  })
+}
+"""
+
+
+def _inline(name, action="cloudwatch:PutMetricData", role="app", **more):
+    statement = {"Effect": "Allow", "Action": action, "Resource": "*"} | more
+    document = json.dumps({"Statement": [statement]})
+    return (
+        f'resource "aws_iam_role_policy" "{name}" {{\n  name = "{name}"\n'
+        f"  role = aws_iam_role.{role}.id\n  policy = <<EOT\n{document}\nEOT\n}}\n"
+    )
+
+
+def _change(tmp_path, base, head, parse=parse_terraform_files, name="main.tf"):
+    graphs = []
+    for side, text in (("base", base), ("head", head)):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / name).write_text(text, encoding="utf-8")
+        graphs.append(parse(str(tmp_path / side)))
+    diff = compute_diff(*graphs)
+    risk = assess_diff_risk(diff, graphs[1])
+    edges = [item for item in risk["findings"] if item["kind"] == "edge"]
+    return edges, bool(check_policy(diff, EXAMPLE_POLICY, risk))
+
+
+@pytest.mark.parametrize("name", ["s3_metrics", "app_metrics"])
+def test_name_of_a_policy_that_was_read_decides_nothing(tmp_path, name):
+    role = ROLE % ("app", "app")
+    (edge,), blocks = _change(tmp_path, role, role + _inline(name))
+
+    assert edge["score"] == 4
+    assert "sensitive_destination" not in edge["signals"]
+    assert not blocks
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        # Nothing of the scan is related to it, and it is about a datastore.
+        _inline("s3_logs", "s3:GetObject", Resource="arn:aws:s3:::logs-*"),
+        _inline("db_tokens", "rds:DescribeDBInstances"),
+        _inline("db_tokens", ["logs:PutLogEvents", "redshift-data:*"]),
+        # The document says less than all.
+        _inline("s3_metrics", "${var.action}"),
+        _inline("s3_metrics", None, NotAction="iam:*"),
+        'resource "aws_iam_role_policy" "s3_metrics" {\n'
+        '  name = "s3_metrics"\n  role = aws_iam_role.app.id\n  policy = var.p\n}\n',
+        'resource "aws_iam_role_policy_attachment" "a" {\n'
+        "  role = aws_iam_role.app.name\n"
+        '  policy_arn = "arn:aws:iam::123456789012:policy/s3-metrics"\n}\n',
+    ],
+)
+def test_name_of_a_policy_that_was_not_read_in_full_still_counts(tmp_path, policy):
+    role = ROLE % ("app", "app")
+    (edge,), _ = _change(tmp_path, role, role + policy)
+
+    assert "sensitive_destination" in edge["signals"]
+
+
+def test_deny_about_a_datastore_is_no_access_to_it(tmp_path):
+    role = ROLE % ("app", "app")
+    policy = _inline("s3_deny", "s3:*", Effect="Deny")
+    (edge,), _ = _change(tmp_path, role, role + policy)
+
+    assert "sensitive_destination" not in edge["signals"]
+
+
+FUNCTION = """
+resource "aws_lambda_function" "f" {
+  function_name = "f"
+  role          = aws_iam_role.db.arn
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "policies,counts",
+    [
+        (_inline("metrics", role="db"), False),
+        # What the role may do is not in the scan, or not all of it.
+        ("", True),
+        (_inline("tables", "dynamodb:GetItem", role="db"), True),
+        (_inline("metrics", role="db") + _inline("more", "${var.a}", "db"), True),
+        (
+            _inline("metrics", role="db")
+            + 'resource "aws_iam_role_policy_attachment" "a" {\n'
+            "  role = aws_iam_role.db.name\n"
+            '  policy_arn = "arn:aws:iam::123456789012:policy/x"\n}\n',
+            True,
+        ),
+    ],
+)
+def test_name_of_a_role_counts_unless_its_policies_were_read(
+    tmp_path, policies, counts
+):
+    base = ROLE % ("db", "db") + policies
+    edges, _ = _change(tmp_path, base, base + FUNCTION)
+
+    (edge,) = [item for item in edges if item["to_node"] == "identity:iam_role:db"]
+    assert ("sensitive_destination" in edge["signals"]) is counts
+
+
+RBAC = """
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: db-metrics}
+%s
+"""
+BINDING = """
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: b, namespace: shop}
+roleRef: {kind: ClusterRole, name: db-metrics, apiGroup: rbac.authorization.k8s.io}
+subjects: [{kind: ServiceAccount, name: app, namespace: shop}]
+"""
+
+
+@pytest.mark.parametrize(
+    "role,counts",
+    [
+        (RBAC % 'rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]', False),
+        (RBAC % "rules: []", False),
+        # Its rules are those of roles that a scan may not hold.
+        (
+            RBAC % "aggregationRule: {clusterRoleSelectors: [{matchLabels: {a: b}}]}",
+            True,
+        ),
+        ("", True),
+    ],
+)
+def test_name_of_an_rbac_role_counts_unless_its_rules_were_read(tmp_path, role, counts):
+    edges, _ = _change(
+        tmp_path, role or RBAC % "", role + BINDING, parse_k8s_manifests, "m.yaml"
+    )
+
+    (edge,) = [item for item in edges if item["to_node"].endswith(":db-metrics")]
+    assert ("sensitive_destination" in edge["signals"]) is counts

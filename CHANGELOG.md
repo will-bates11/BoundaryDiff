@@ -155,6 +155,12 @@ and such changes are called out below.
   is related to the databases that it names. It was related to none. **A
   `Resource` of such a statement that names a database outside the scan, or by
   an ID that the scan does not know, is now a coverage gap.**
+- `policy` with `--base-snapshot` and `--head-snapshot` says when the policy
+  names something that neither snapshot holds: a namespace of
+  `require_network_isolation` without a workload, and an exception whose node,
+  relationship, file, or coverage gap is in neither. A mistyped name switched
+  the rule or the exception off without a sign. The decision and the exit code
+  are unchanged.
 - A security group rule and a Service record their ports and address ranges in
   the new optional field `traffic`. One that lets through less than it did,
   such as a public rule that goes from every port to 443, scores 1 with
@@ -204,6 +210,10 @@ and such changes are called out below.
 - A security group whose rules come from an expression, such as
   `ingress = var.rules`, no longer ends a source scan. It is a
   `terraform.security_group_dynamic_rule` coverage gap.
+- The name of an IAM policy, an IAM role, or an RBAC role that was read no
+  longer makes it a sensitive destination. An inline policy named
+  `s3_metrics` that only writes metrics scored 7 and was blocked, where the
+  same policy named `app_metrics` scored 4 and passed.
 
 ## 0.52.0 - 2026-12-31
 

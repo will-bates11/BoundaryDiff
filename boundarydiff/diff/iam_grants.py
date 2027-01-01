@@ -540,6 +540,20 @@ def _is_of(action: str, services: frozenset[str]) -> bool:
     return any(_glob_covers(named, service, budget) for service in services)
 
 
+def about_none_of(statements: Any, services: frozenset[str]) -> bool:
+    """Whether a document was read and allows no action of the services."""
+    if not isinstance(statements, list) or not statements:
+        return False
+    try:
+        return all(
+            isinstance(statement, dict)
+            and (not _is_allow(statement) or not _touches(statement, services))
+            for statement in statements
+        )
+    except _Unknown:
+        return False
+
+
 def access_may_widen(before: Any, after: Any, services: frozenset[str]) -> bool:
     """Whether a policy may allow more on some services than it did.
 

@@ -340,9 +340,12 @@ exceptions:
 
 Each exception that names something in the diff is printed by
 `boundarydiff policy` and listed in the report written with `--report`, with
-its reason, as applied, as expired, or as lacking a scope. An exception that names nothing the
-change adds or modifies is not mentioned, which is the usual case once the
-accepted change is merged.
+its reason, as applied, as expired, or as lacking a scope. One that names
+something of a snapshot that the change does not touch is not mentioned, which
+is the usual case once the accepted change is merged. One that names nothing
+in either snapshot is printed as such, because the name can be mistyped. That
+takes `--base-snapshot` and `--head-snapshot`, and it does not change the
+decision.
 
 Exceptions are read from the policy file and from nowhere else. No
 annotation, label, or file in the scanned source can add one. Read the policy
@@ -1543,6 +1546,14 @@ the node ID. The Kubernetes namespace and the Terraform directory in front of
 it are not matched, so `kube-public` and a directory named `public-zone` or
 `rds` change nothing.
 
+- The name of a role or policy counts only where its content does not answer
+  the question. It decides nothing for an IAM policy whose statements name
+  every action that they allow and none of a service that holds data or
+  secrets, for an IAM role with policies that are all like that, and for an
+  RBAC role whose rules are in the scan and that aggregates no others. So
+  `s3_metrics`, which allows `cloudwatch:PutMetricData` alone, scores like
+  `app_metrics`. A policy that is not in the scan, that was not read, or that
+  allows everything but a list (`NotAction`) is still judged by its name.
 - A marker made of letters and digits has to be a whole word of the name.
   Words are separated by any other character: `db` matches `orders-db` and
   `user_db`, and does not match `feedback`.
@@ -2372,7 +2383,10 @@ opt-in:
   which it was isolated before, so a change is not blocked for what was
   already open.
 - `namespaces` limits the rule to the listed namespaces, so a cluster can
-  adopt it one namespace at a time.
+  adopt it one namespace at a time. With `--base-snapshot` and
+  `--head-snapshot`, `policy` warns about a listed namespace in which neither
+  snapshot has a workload, since a mistyped name checks nothing. The warning
+  does not change the decision.
 - A state that is `unknown`, or that cannot be read from the artifact, counts
   as not isolated.
 - Terraform workloads record no isolation state and are not checked.
@@ -4358,7 +4372,8 @@ Detection:
   [Exposure kinds of other projects](#exposure-kinds-of-other-projects) are
   recognized.
 - A sensitive destination is still read from a name when the node is not a
-  datastore, so a workload named `orders-db` is one whatever it runs. See
+  datastore, so a workload named `orders-db` is one whatever it runs. The
+  name of a role or policy that was read does not count. See
   [Name matching](#name-matching).
 - Kubernetes datastores are recognized only as workloads that run a known
   image or declare it with the `boundarydiff/datastore` annotation, and the

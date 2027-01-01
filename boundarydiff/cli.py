@@ -915,15 +915,16 @@ def _policy_input(
     diff_data: Dict[str, Any],
     base_snapshot: Optional[Path],
     head_snapshot: Optional[Path],
-) -> Tuple[Diff, Dict[str, Any]]:
+) -> Tuple[Diff, Dict[str, Any], Optional[Tuple[BoundaryGraph, BoundaryGraph]]]:
     artifact_diff = read_diff(diff_data)
     if (base_snapshot is None) != (head_snapshot is None):
         raise ValueError("Supply both --base-snapshot and --head-snapshot")
     if base_snapshot is None or head_snapshot is None:
-        return artifact_diff, assess_diff_risk(artifact_diff)
+        return artifact_diff, assess_diff_risk(artifact_diff), None
 
     head_graph = read_graph(head_snapshot)
-    verified_diff = compute_diff(read_graph(base_snapshot), head_graph)
+    base_graph = read_graph(base_snapshot)
+    verified_diff = compute_diff(base_graph, head_graph)
     for field in ("added_nodes", "removed_nodes"):
         emitted = {node.id: node for node in getattr(artifact_diff, field)}
         verified = {node.id: node for node in getattr(verified_diff, field)}
@@ -948,7 +949,8 @@ def _policy_input(
         raise ValueError(
             "Diff snapshot_generators does not match the supplied snapshots"
         )
-    return verified_diff, assess_diff_risk(verified_diff, head_graph=head_graph)
+    risk = assess_diff_risk(verified_diff, head_graph=head_graph)
+    return verified_diff, risk, (base_graph, head_graph)
 
 
 def _same_risk(recorded: Any, computed: Dict[str, Any]) -> bool:
@@ -973,7 +975,7 @@ def explain(
 
     try:
         diff_data = load_object(Path(diff))
-        _, risk_report = _policy_input(diff_data, base_snapshot, head_snapshot)
+        _, risk_report, _ = _policy_input(diff_data, base_snapshot, head_snapshot)
         # A diff file holds only the change. When the scores it records are
         # the ones computed here, nothing outside the change was needed.
         context_missing = head_snapshot is None and not _same_risk(
@@ -1044,7 +1046,9 @@ def policy(
         }:
             raise ValueError("The policy report cannot overwrite an input path")
         diff_data = load_object(Path(diff))
-        diff_obj, risk_report = _policy_input(diff_data, base_snapshot, head_snapshot)
+        diff_obj, risk_report, snapshots = _policy_input(
+            diff_data, base_snapshot, head_snapshot
+        )
         if "risk" in diff_data and not _same_risk(diff_data["risk"], risk_report):
             # Scores that were computed with the head graph cannot be
             # reproduced from the diff file, so the file is rejected.
@@ -1083,6 +1087,7 @@ def policy(
                 risk_report=risk_report,
                 notices=notices,
                 exceptions=exceptions,
+                snapshots=snapshots,
             )
         if report is not None:
             report.parent.mkdir(parents=True, exist_ok=True)

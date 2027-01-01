@@ -670,7 +670,7 @@ compares it with the score that was written.
 | `privileged_identity` | both | 3 | The identity that is assumed holds a privilege flag. For a modified IAM role, the role itself holds one while its trust policy or permissions boundary may let more through. For an IAM policy with a `Deny` that is gone, a role that had the policy holds one. |
 | `identity_privilege` | both | 0 | Carries one privilege flag of that identity. |
 | `denial_removed` | both | 0 | An IAM policy that is deleted, detached from a role that stays, or changed, no longer denies a role what it denied, and no other policy of the role does. Also given for a policy that is deleted or detached and could not be read. |
-| `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. |
+| `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. The name of a role or policy that was read, and that allows nothing on a service that holds data, does not count. |
 | `privilege` | both | 3 | Carries one privilege flag of the role, policy, or identity. The points are added once, however many flags there are. |
 | `policy_not_in_scan` | both | 0 | The IAM policy is known by its name alone, so what it allows is not known. |
 | `starts_workloads` | node | 0 | A Role or ClusterRole can create or change pods, or what makes them, and through them act as the service accounts of the namespace. |

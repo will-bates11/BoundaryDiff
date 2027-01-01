@@ -15,7 +15,11 @@ from boundarydiff.diff.host_access import (
     gained_host_access,
     pod_security_score,
 )
-from boundarydiff.diff.iam_grants import access_may_widen, without_everyone
+from boundarydiff.diff.iam_grants import (
+    about_none_of,
+    access_may_widen,
+    without_everyone,
+)
 from boundarydiff.diff.iam_grants import grant_changes as policy_changes
 from boundarydiff.diff.network_peers import (
     admits_no_more,
@@ -172,6 +176,7 @@ CHANGING_VERBS = {"create", "patch", "update", "*"}
 SUBJECT_PREFIXES = ("identity:group:", "identity:user:")
 CLUSTER_ROLE_PREFIX = "boundary:rbac_cluster_role:"
 ROLE_PREFIX = "boundary:rbac_role:"
+RBAC_ROLE_PREFIXES = (CLUSTER_ROLE_PREFIX, ROLE_PREFIX)
 NODE_ID_COLLISION = "k8s.node_id_collision"
 IAM_NODE_PREFIXES = (
     "boundary:iam_policy:",
@@ -225,6 +230,32 @@ DATASTORE_SERVICES = {
     "aws_s3vectors_vector_bucket": frozenset({"s3vectors"}),
     "aws_timestreamwrite_table": frozenset({"timestream"}),
 }
+# The services of the actions that reach what holds data or a secret, or that
+# manage it. The name of a policy about one of them still counts.
+DATA_SERVICES = frozenset().union(
+    *DATASTORE_SERVICES.values(),
+    {
+        "aoss",
+        "dax",
+        "docdb-elastic",
+        "elasticache",
+        "elasticfilesystem",
+        "es",
+        "kafka",
+        "kafka-cluster",
+        "kms",
+        "memorydb",
+        "neptune-db",
+        "neptune-graph",
+        "rds",
+        "redshift",
+        "redshift-data",
+        "redshift-serverless",
+        "secretsmanager",
+        "ssm",
+    },
+)
+IAM_ROLE_PREFIX = "identity:iam_role:"
 # Added to a bucket or table whose own policy is new, changed or removed.
 RESOURCE_POLICY_SCORE = 2
 
@@ -354,6 +385,9 @@ class Reach:
     aggregated: Dict[str, frozenset[str]] = field(default_factory=dict)
     identities: Dict[str, frozenset[str]] = field(default_factory=dict)
     everyone: frozenset[str] = frozenset()
+    # The roles and policies whose content says that they are no way to a
+    # datastore, so that their names say nothing.
+    harmless: frozenset[str] = frozenset()
 
 
 def graph_reach(nodes: Dict[str, Node], edges: Iterable[Edge]) -> Reach:
@@ -373,7 +407,42 @@ def graph_reach(nodes: Dict[str, Node], edges: Iterable[Edge]) -> Reach:
         return (held | aggregated.get(node_id, frozenset())) - NOT_GRANTED
 
     return Reach(
-        aggregated, identity_flags(edges, granted), with_parts(everyone, nodes)
+        aggregated,
+        identity_flags(edges, granted),
+        with_parts(everyone, nodes),
+        without_datastores(nodes, edges),
+    )
+
+
+def without_datastores(nodes: Dict[str, Node], edges: List[Edge]) -> frozenset[str]:
+    """The roles and policies that were read and reach no datastore.
+
+    A policy counts when it names every action that it allows and none is of
+    a service that holds data, and an IAM role when it has policies and each
+    of them counts. The rules of an RBAC role are about a cluster alone, and
+    what they allow on its secrets is a privilege flag. An aggregated role
+    takes rules from others, which a scan may not hold.
+    """
+
+    def is_harmless(node: Node) -> bool:
+        metadata = node.metadata or {}
+        if node.id.startswith(IAM_POLICY_PREFIXES):
+            return about_none_of(metadata.get("policy_statements"), DATA_SERVICES)
+        return (
+            node.id.startswith(RBAC_ROLE_PREFIXES)
+            and isinstance(metadata.get("rules"), list)
+            and "aggregation_rule" not in metadata
+        )
+
+    harmless = {node.id for node in nodes.values() if is_harmless(node)}
+    policies: Dict[str, List[str]] = {}
+    for edge in edges:
+        if edge.from_node.startswith(IAM_ROLE_PREFIX) and edge.to_node.startswith(
+            IAM_POLICY_PREFIXES
+        ):
+            policies.setdefault(edge.from_node, []).append(edge.to_node)
+    return frozenset(harmless).union(
+        role for role, held in policies.items() if harmless.issuperset(held)
     )
 
 
@@ -461,6 +530,7 @@ def _is_sensitive_destination(
     node_lookup: Dict[str, Node],
     previous_nodes: Dict[str, Node] | None = None,
     boundaries: frozenset[str] = frozenset(),
+    harmless: frozenset[str] = frozenset(),
 ) -> bool:
     if node_id in boundaries:
         return True
@@ -470,7 +540,7 @@ def _is_sensitive_destination(
         node = nodes.get(node_id)
         if node and node.type == NodeType.DATASTORE:
             return True
-    return matches_marker(node_id, SENSITIVE_MARKERS)
+    return node_id not in harmless and matches_marker(node_id, SENSITIVE_MARKERS)
 
 
 def _openness(edge: Edge) -> int:
@@ -521,7 +591,13 @@ def score_edge(
             score += PRIVILEGE_SCORE
             signals.extend(privileged)
 
-    if _is_sensitive_destination(edge.to_node, node_lookup, previous_nodes, boundaries):
+    if _is_sensitive_destination(
+        edge.to_node,
+        node_lookup,
+        previous_nodes,
+        boundaries,
+        reach.harmless if reach else frozenset(),
+    ):
         score += 3
         signals.append("sensitive_destination")
 

@@ -32,7 +32,7 @@ def coverage_summary(report: ScanCoverage | None) -> str:
 
 
 def exception_line(item: dict) -> str:
-    """One line for an exception of a policy that names something in the diff."""
+    """One line for an exception of a policy that has something to say about the diff."""
     if item["status"] == "expired":
         return (
             f"Exception expired on {item['expires']}, not applied: "
@@ -41,6 +41,11 @@ def exception_line(item: dict) -> str:
     if item["status"] == "needs_scope":
         return (
             f"Exception not applied, it names no scope ({', '.join(item['scopes'])}): "
+            f"{item['subject']}: {item['reason']}"
+        )
+    if item["status"] == "not_found":
+        return (
+            "Exception names nothing in either snapshot: "
             f"{item['subject']}: {item['reason']}"
         )
     until = f", expires {item['expires']}" if item["expires"] else ""
@@ -253,6 +258,10 @@ def write_review(
                         scopes = markdown_text(", ".join(item["scopes"]))
                         file.write(
                             f"- Not applied, it names no scope ({scopes}): {subject}: {reason}\n"
+                        )
+                    elif item["status"] == "not_found":
+                        file.write(
+                            f"- Names nothing in either snapshot: {subject}: {reason}\n"
                         )
                     else:
                         until = (

@@ -21,7 +21,7 @@ from boundarydiff.diff.risk import (
     lost_isolation,
     matches_marker,
 )
-from boundarydiff.model.boundary import Admits, EdgeType, ExposureState
+from boundarydiff.model.boundary import Admits, BoundaryGraph, EdgeType, ExposureState
 from boundarydiff.model.coverage import (
     CoverageGap,
     changed_gaps,
@@ -313,6 +313,50 @@ def _violation(
     }
 
 
+def _missing_namespaces(
+    rule: Dict[str, Any], snapshots: Tuple[BoundaryGraph, BoundaryGraph] | None
+) -> List[str]:
+    """The namespaces that a rule names and that no snapshot has a workload in."""
+    if snapshots is None or "namespaces" not in rule:
+        return []
+    held = {isolation_namespace(node) for graph in snapshots for node in graph.nodes}
+    named = dict.fromkeys(_list_setting(rule["namespaces"]))
+    return [name for name in named if name not in held]
+
+
+def _in_a_snapshot(
+    exception: PolicyException, snapshots: Tuple[BoundaryGraph, BoundaryGraph]
+) -> bool:
+    """Whether a snapshot holds, or may hold, what an exception names.
+
+    A snapshot without coverage, or of a version that did not record the
+    files under its excluded paths, does not say that something is absent.
+    """
+    if exception.excluded_input is not None:
+        return any(
+            graph.coverage is None
+            or graph.coverage.excluded_inputs is None
+            or exception.excluded_input in graph.coverage.excluded_inputs
+            for graph in snapshots
+        )
+    if exception.gap is not None:
+        return any(
+            graph.coverage is None
+            or any(gap.key == exception.gap for gap in graph.coverage.gaps)
+            for graph in snapshots
+        )
+    if exception.relationship is None:
+        return any(
+            node.id == exception.node for graph in snapshots for node in graph.nodes
+        )
+    return any(
+        (edge.from_node, edge.to_node, edge.type.value) == exception.relationship
+        and exception.scope in (None, edge.to_boundary)
+        for graph in snapshots
+        for edge in graph.edges
+    )
+
+
 def check_policy(
     diff: Diff,
     policy_path: str,
@@ -321,6 +365,7 @@ def check_policy(
     notices: list[dict[str, Any]] | None = None,
     exceptions: list[dict[str, Any]] | None = None,
     today: datetime.date | None = None,
+    snapshots: Tuple[BoundaryGraph, BoundaryGraph] | None = None,
 ) -> List[Dict[str, Any]]:
     """Check a diff against a YAML policy and return what it blocks.
 
@@ -328,6 +373,11 @@ def check_policy(
     exceptions of the policy that name something in the diff, each marked
     applied or expired. today is the day an expiry is compared with, the
     current day in UTC when it is not given.
+
+    snapshots are the two graphs that the diff compares. With them, a
+    namespace or an exception that names nothing in either one is reported,
+    in notices and in exceptions. The diff holds only what changed, so without
+    them it cannot be told from what the change does not touch.
     """
     rules, declared = _read_policy(policy_path)
 
@@ -381,6 +431,12 @@ def check_policy(
                         | {"scopes": sorted(filter(None, scopes))}
                     )
         if not met:
+            if (
+                exceptions is not None
+                and snapshots is not None
+                and not _in_a_snapshot(exception, snapshots)
+            ):
+                exceptions.append(exception.record("not_found"))
             # Any other removal is not evaluated, and an exception for something the
             # change does not touch has nothing to say about this decision.
             continue
@@ -531,6 +587,14 @@ def check_policy(
             namespaces = (
                 set(_list_setting(rule["namespaces"])) if "namespaces" in rule else None
             )
+            for name in _missing_namespaces(rule, snapshots):
+                message = (
+                    "Neither snapshot has a Kubernetes workload in the namespace "
+                    f"{name}, so {rule_type} checks nothing there"
+                )
+                if notices is not None:
+                    notices.append(_violation(rule_type, message, "low"))
+                warnings.warn(terminal_text(message), stacklevel=2)
             before = {node.id: node for node in diff.removed_nodes}
             for node in diff.added_nodes:
                 namespace = isolation_namespace(node)
