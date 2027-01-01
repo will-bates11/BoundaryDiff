@@ -68,6 +68,11 @@ def edge_to_dict(edge):
         record["admits"] = edge.admits.value
     if edge.restrictions:
         record["restrictions"] = list(edge.restrictions)
+    if edge.traffic is not None:
+        record["traffic"] = {
+            "ports": list(edge.traffic.ports),
+            "ranges": list(edge.traffic.ranges),
+        }
     return record
 
 

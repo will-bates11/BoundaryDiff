@@ -393,6 +393,8 @@ class Instances:
             if self.leaves_out(edge):
                 addresses = ", ".join(sorted(set().union(*left_out)))
                 edge.reason = f"{edge.reason} ({OFF}: {addresses})"
+                # It lets nothing through that a later rule could be within.
+                edge.traffic = None
             owner = self._owner(edge, nodes)
             if owner is not None:
                 self.shown.extend(

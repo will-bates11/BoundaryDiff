@@ -2425,6 +2425,10 @@ ranges cannot be read, when a `loadBalancerClass` or
 an external AWS controller chooses the default, and for `type: NodePort` and
 `externalIPs`, whose reachability depends on node networking.
 
+A Service that is only narrowed, by a port that it no longer has, by source
+ranges within those that it had, or by becoming internal, scores 1 with
+`access_not_widened`, and `no_new_public_ingress` passes it.
+
 Whoever reaches a Service reaches what it sends its traffic to. A `calls`
 relationship with the reason `Service sends its traffic here` leads from the
 Service to each of these:
@@ -4006,6 +4010,17 @@ The address ranges of a rule are joined first, for IPv4 and IPv6 apart, so
 | Within `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or `fc00::/7` | `endpoint:cidr:<range>` | private |
 | Any other | `endpoint:cidr:<range>` | unknown |
 
+- **A rule that is narrowed** scores 1 with `access_not_widened`, and
+  `no_new_public_ingress` passes it: every port and every range that it lets
+  through is within one that a rule of the same group and direction let
+  through before, and that the change removes. Going from ports 0 to 65535 to
+  443, dropping the IPv6 half of a rule, going from the internet to
+  `203.0.113.0/24`, and splitting a rule in parts are examples. A change that
+  narrows the ports and widens the ranges, or the other way around, keeps its
+  score. So does one with a value that the source does not say for certain,
+  such as the default of a variable, and a rule whose own group does not
+  resolve. Rules of a peer group are compared in the same way with those of
+  that group.
 - In source mode a range can stand behind a local. The default of a variable
   is related as well, and the rule stays a
   `terraform.security_group_cidr_unmodeled` coverage gap, because another
@@ -4262,9 +4277,13 @@ not as proof that nothing was exposed.
 
 Detection:
 
-- Only a Role, a ClusterRole, and an IAM role or policy are scored by whether
-  a change widens or narrows what they grant. Narrowing any other modified
-  node, such as closing a security group, is scored like widening it.
+- Only a Role, a ClusterRole, and an IAM role or policy, a rule of a security
+  group, and a Service are scored by whether a change widens or narrows what
+  they let through. Narrowing anything else is scored like widening it.
+- A rule that lets through no more than several rules did together keeps its
+  score where no single one of them covers a port or a range of it, and so
+  does one whose values are not all known, or whose base side is an artifact
+  of version 0.52.0 or older.
 - An IAM change is scored as a narrowing only when the statements that it
   touches have literal values and the comparison under
   [Risk scoring](#risk-scoring) proves it. A statement with a reference, with

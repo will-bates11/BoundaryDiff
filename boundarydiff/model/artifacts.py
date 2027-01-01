@@ -16,6 +16,7 @@ from boundarydiff.model.boundary import (
     NetworkRule,
     Node,
     NodeType,
+    Traffic,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.generator import read_generator
@@ -115,6 +116,19 @@ def _nodes(data: Dict[str, Any], field: str) -> List[Node]:
     return nodes
 
 
+def _traffic(value: Any) -> Traffic:
+    if not isinstance(value, dict) or set(value) != {"ports", "ranges"}:
+        raise ValueError("traffic must include ports and ranges")
+    for texts in value.values():
+        if not isinstance(texts, list) or not all(
+            isinstance(text, str) for text in texts
+        ):
+            raise ValueError("ports and ranges of traffic must be lists of strings")
+    if not value["ports"]:
+        raise ValueError("traffic must include a port")
+    return Traffic(tuple(value["ports"]), tuple(value["ranges"]))
+
+
 def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
     edges = []
     seen = set()
@@ -146,6 +160,7 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             isinstance(text, str) for text in restrictions
         ):
             raise ValueError("restrictions must be a list of strings")
+        traffic = _traffic(record["traffic"]) if "traffic" in record else None
         edge = Edge(
             _string(record, "from_node"),
             _string(record, "to_node"),
@@ -158,6 +173,7 @@ def _edges(data: Dict[str, Any], field: str) -> List[Edge]:
             network_rule,
             admits,
             tuple(restrictions),
+            traffic,
         )
         key = edge_key(edge)
         if key in seen:

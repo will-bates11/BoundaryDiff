@@ -155,6 +155,12 @@ and such changes are called out below.
   is related to the databases that it names. It was related to none. **A
   `Resource` of such a statement that names a database outside the scan, or by
   an ID that the scan does not know, is now a coverage gap.**
+- A security group rule and a Service record their ports and address ranges in
+  the new optional field `traffic`. One that lets through less than it did,
+  such as a public rule that goes from every port to 443, scores 1 with
+  `access_not_widened` and passes `no_new_public_ingress`. It was reported as
+  new public ingress. A base artifact of an older version has no such field,
+  so the first diff against one keeps the score.
 
 ### Fixed
 

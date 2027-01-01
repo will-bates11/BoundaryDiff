@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 from boundarydiff.diff.moved import applied, with_new_names
+from boundarydiff.diff.traffic import covered_edges
 from boundarydiff.model.boundary import (
     BoundaryGraph,
     Edge,
@@ -56,8 +57,9 @@ def edge_key(
 
 def narrowed_edges(diff: "Diff") -> set:
     """The keys of the added relationships that let through no more than one
-    that the change removes: it is the same but for its restrictions, all of
-    which the added one has, and it is as open or public."""
+    or more that the change removes: it is the same but for its restrictions,
+    all of which the added one has, and it is as open or public, or its ports
+    and address ranges are within theirs."""
 
     def declared(edge: Edge) -> tuple:
         return edge_key(edge)[:6]
@@ -65,7 +67,10 @@ def narrowed_edges(diff: "Diff") -> set:
     removed: dict[tuple, list[Edge]] = {}
     for edge in diff.removed_edges:
         removed.setdefault(declared(edge), []).append(edge)
-    return {
+    covered = {
+        edge_key(edge) for edge in covered_edges(diff.removed_edges, diff.added_edges)
+    }
+    return covered | {
         edge_key(edge)
         for edge in diff.added_edges
         if any(

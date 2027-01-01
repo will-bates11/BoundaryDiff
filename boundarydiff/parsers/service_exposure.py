@@ -8,6 +8,7 @@ from boundarydiff.model.boundary import (
     Evidence,
     Exposure,
     ExposureState,
+    Traffic,
 )
 from boundarydiff.model.coverage import CoverageGap
 from boundarydiff.parsers.network_policy import cidr_peer
@@ -33,6 +34,8 @@ SCHEME_ANNOTATIONS = {
     },
 }
 PROVIDERS = tuple(SCHEME_ANNOTATIONS)
+# The ranges of a balancer that names none.
+EVERYWHERE = ("0.0.0.0/0", "::/0")
 PUBLIC = ("endpoint:public", "public")
 # The network around the cluster, which reaches an internal load balancer.
 PRIVATE = ("endpoint:private", "private")
@@ -83,6 +86,17 @@ def _load_balancer_scheme(spec: dict, annotations: dict, provider: str | None) -
     return "internet-facing"
 
 
+def _opens(ports: Any) -> tuple[str, ...]:
+    """The ports of a Service, or nothing where one of them is no number."""
+    found = set()
+    for port in ports or []:
+        number, protocol = port.get("port"), port.get("protocol", "TCP")
+        if type(number) is not int or not isinstance(protocol, str):
+            return ()
+        found.add(f"{protocol} {number}")
+    return tuple(sorted(found))
+
+
 def service_exposure(
     doc: dict[str, Any],
     namespace: str,
@@ -106,11 +120,17 @@ def service_exposure(
             for port in spec.get("ports") or []
         )
     )
+    opens = _opens(spec.get("ports"))
     sources: list[tuple[str, str]] = []
     edges: list[Edge] = []
     gaps: list[CoverageGap] = []
 
-    def expose(source: tuple[str, str], exposure: Exposure, description: str) -> None:
+    def expose(
+        source: tuple[str, str],
+        exposure: Exposure,
+        description: str,
+        ranges: tuple[str, ...] = (),
+    ) -> None:
         sources.append(source)
         edges.append(
             Edge(
@@ -120,6 +140,7 @@ def service_exposure(
                 evidence=[Evidence(file=file_path, resource_name=name)],
                 reason=f"{description} exposes ports {ports or 'none declared'}",
                 exposure=exposure,
+                traffic=Traffic(opens, ranges) if opens else None,
             )
         )
 
@@ -153,7 +174,7 @@ def service_exposure(
             # An internal balancer has no public address. A range admits only
             # what reaches it through the network around the cluster, and a
             # range of every address admits that whole network.
-            everywhere = []
+            everywhere: list[str] = []
             for cidr in ranges:
                 if not isinstance(cidr, str):
                     raise ValueError("Service loadBalancerSourceRanges must be CIDRs")
@@ -167,6 +188,7 @@ def service_exposure(
                         (node.id, node.name),
                         Exposure(exposure.state, basis),
                         description,
+                        (scope,),
                     )
                 elif exposure.state == ExposureState.PUBLIC:
                     everywhere.append(scope)
@@ -177,6 +199,7 @@ def service_exposure(
                             ExposureState.PRIVATE, f"{basis} with an internal scheme"
                         ),
                         description,
+                        (scope,),
                     )
             if everywhere:
                 expose(
@@ -187,6 +210,7 @@ def service_exposure(
                         "with an internal scheme",
                     ),
                     description,
+                    tuple(everywhere),
                 )
         elif internal:
             expose(
@@ -196,6 +220,7 @@ def service_exposure(
                     "Service type LoadBalancer with an internal scheme",
                 ),
                 description,
+                EVERYWHERE,
             )
         else:
             expose(
@@ -205,6 +230,7 @@ def service_exposure(
                     "Service type LoadBalancer without an internal scheme",
                 ),
                 description,
+                EVERYWHERE,
             )
     elif service_type == "NodePort":
         unknown(

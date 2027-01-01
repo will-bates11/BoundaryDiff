@@ -52,6 +52,22 @@ class Exposure:
     basis: str
 
 
+# The port of a relationship that lets every protocol and port through.
+ALL_TRAFFIC = "ALL"
+
+
+@dataclass(frozen=True)
+class Traffic:
+    """What a security group rule or a Service lets through."""
+
+    # Such as TCP 443 or TCP 0-1023, a protocol alone for all of it, or
+    # ALL_TRAFFIC. Never empty.
+    ports: Tuple[str, ...]
+    # The address ranges at the end that is outside, where that end is
+    # addresses.
+    ranges: Tuple[str, ...] = ()
+
+
 @dataclass
 class Evidence:
     file: str
@@ -97,6 +113,10 @@ class Edge:
     # order. Each one more lets fewer requests through, so a relationship
     # that only gains some is no wider than it was.
     restrictions: Tuple[str, ...] = ()
+    # The ports and the ranges, where the scanned input says each of them. The
+    # reason and the exposure say the same in words, so this is not part of
+    # what identifies a relationship.
+    traffic: Optional[Traffic] = None
 
 
 @dataclass(frozen=True, order=True)

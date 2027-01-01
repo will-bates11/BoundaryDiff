@@ -38,6 +38,7 @@ from boundarydiff.model.boundary import (
     NetworkRule,
     Node,
     NodeType,
+    Traffic,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.model.generator import _TOKEN, Generator, generator_to_dict
@@ -109,6 +110,7 @@ WHOLE_EDGE = Edge(
     admits=Admits.ANYONE,
     to_boundary="cluster",
     restrictions=("TLS Terminate",),
+    traffic=Traffic(("TCP 443",), ("0.0.0.0/0",)),
 )
 MOVE = Moved("workload:shop:old", WEB.id, "aws_lb.old", "aws_lb.web")
 BARE_EDGE = Edge(PUBLIC.id, WEB.id, EdgeType.CALLS, [])

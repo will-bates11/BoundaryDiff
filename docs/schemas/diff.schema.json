@@ -333,6 +333,30 @@
             "egress"
           ]
         },
+        "traffic": {
+          "description": "Present on a relationship of a security group rule or a Service whose values are all known: the ports, and the address ranges at the end that is outside.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ports",
+            "ranges"
+          ],
+          "properties": {
+            "ports": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "ranges": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "restrictions": {
           "description": "Present when an Ingress rule or a Gateway API route asks something of a request besides the exposure: each condition, as text.",
           "type": "array",
@@ -581,6 +605,30 @@
             "ingress",
             "egress"
           ]
+        },
+        "traffic": {
+          "description": "Present on a relationship of a security group rule or a Service whose values are all known: the ports, and the address ranges at the end that is outside.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ports",
+            "ranges"
+          ],
+          "properties": {
+            "ports": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "ranges": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         },
         "restrictions": {
           "description": "Present when an Ingress rule or a Gateway API route asks something of a request besides the exposure: each condition, as text.",

@@ -18,6 +18,7 @@ from boundarydiff.model.boundary import (
     NetworkRule,
     Node,
     NodeType,
+    Traffic,
 )
 from boundarydiff.model.coverage import CoverageGap, ScanCoverage
 from boundarydiff.parsers import limits
@@ -150,6 +151,7 @@ from boundarydiff.parsers.resource_policy import (
     with_principals,
 )
 from boundarydiff.parsers.resource_policy import UNRESOLVED as POLICY_UNRESOLVED
+from boundarydiff.parsers.rule_ports import rule_ports
 from boundarydiff.parsers.rule_ranges import rule_ranges
 from boundarydiff.parsers.source import (
     NO_EXCLUSIONS,
@@ -615,6 +617,10 @@ def security_group_edges(
         sg_node_id = rule.get("security_group_node_id") or resolve_sg_node(
             rule.get("security_group_id")
         )
+        # What the rule lets through, as far as each value of it is certain. A
+        # rule of a group that is not known is not the same rule for having
+        # the same name.
+        comparable = bool(sg_node_id) and ranges.known
         if not sg_node_id:
             record_gap(
                 rule,
@@ -674,7 +680,9 @@ def security_group_edges(
             )
         opened = [rule.get(part) for part in ("from_port", "to_port", "protocol")]
         if values:
-            found = [values.of(part)[0] for part in opened]
+            read = [values.of(part) for part in opened]
+            found = [value for value, _ in read]
+            comparable = comparable and all(certain for _, certain in read)
             if UNKNOWN in found:
                 record_gap(
                     rule,
@@ -686,6 +694,11 @@ def security_group_edges(
                 for written, value in zip(opened, found)
             ]
         ports, protocol = f"{opened[0]}-{opened[1]}", opened[2]
+        opens = rule_ports(*opened) if comparable else ()
+
+        def traffic(admitted: tuple = (), opens: tuple = opens) -> Traffic | None:
+            return Traffic(opens, tuple(map(str, admitted))) if opens else None
+
         public_cidrs = ", ".join(ranges.public)
         named_ranges += len(ranges.others)
         if named_ranges > limits.MAX_RELATIONSHIPS:
@@ -717,6 +730,7 @@ def security_group_edges(
                         else None
                     ),
                     network_rule=NetworkRule(direction),
+                    traffic=traffic((network,)),
                 )
             )
         if direction == "ingress":
@@ -729,6 +743,7 @@ def security_group_edges(
                         evidence=evidence_for(rule),
                         reason=f"Ingress rule ports {ports} protocol {protocol}",
                         network_rule=NetworkRule.INGRESS,
+                        traffic=traffic(),
                     )
                 )
             if public_cidrs:
@@ -745,6 +760,7 @@ def security_group_edges(
                             ExposureState.PUBLIC, "Terraform ingress world CIDR"
                         ),
                         network_rule=NetworkRule.INGRESS,
+                        traffic=traffic(ranges.public),
                     )
                 )
         else:
@@ -757,6 +773,7 @@ def security_group_edges(
                         evidence=evidence_for(rule),
                         reason=f"Egress rule ports {ports} protocol {protocol}",
                         network_rule=NetworkRule.EGRESS,
+                        traffic=traffic(),
                     )
                 )
             if public_cidrs:
@@ -770,6 +787,7 @@ def security_group_edges(
                         evidence=evidence_for(rule),
                         reason=f"Egress rule open to public internet ({public_cidrs}) ports {ports} protocol {protocol}",
                         network_rule=NetworkRule.EGRESS,
+                        traffic=traffic(ranges.public),
                     )
                 )
     return edges
