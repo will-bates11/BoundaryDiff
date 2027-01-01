@@ -186,6 +186,8 @@ IAM_NODE_PREFIXES = (
 )
 ROLE_NODE_PREFIX = "identity:iam_role:"
 PERMISSIONS_BOUNDARY = "permissions_boundary"
+# The node of that policy, where the scan holds it.
+BOUNDARY_POLICY = "permissions_boundary_policy"
 TERRAFORM_COLLISION = "terraform.node_id_collision"
 # The parts of a modified node that its grant counts account for. Anything
 # else that differs is a change the counts say nothing about.
@@ -217,6 +219,9 @@ REMOVED_POLICY_SCORE = 3
 # Added to an IAM policy that may allow more on a datastore that it reached
 # before: what a new relationship to that datastore gains.
 DATASTORE_ACCESS_SCORE = 3
+# Least score of a policy that may let more through as the permissions boundary
+# of a privileged role: that of the role when its boundary is another one.
+OPENED_BOUNDARY_SCORE = 4 + PRIVILEGE_SCORE
 # The types of datastore that IAM alone lets in -> the services of the actions.
 DATASTORE_SERVICES = {
     "aws_db_instance": frozenset({"rds-db"}),
@@ -1169,12 +1174,57 @@ def trust_widened(previous: Node | None, node: Node, not_widened: bool) -> bool:
     """
     if previous is None or not node.id.startswith(ROLE_NODE_PREFIX):
         return False
+    return _boundary_goes(previous, node) or (
+        not not_widened and _document_differs(previous, node)
+    )
+
+
+def _document_differs(previous: Node, node: Node) -> bool:
     before, after = previous.metadata or {}, node.metadata or {}
-    limit = before.get(PERMISSIONS_BOUNDARY)
-    if limit is not None and after.get(PERMISSIONS_BOUNDARY) != limit:
-        return True
-    return not not_widened and any(
-        before.get(part) != after.get(part) for part in POLICY_PARTS
+    return any(before.get(part) != after.get(part) for part in POLICY_PARTS)
+
+
+def _boundary_goes(previous: Node, node: Node) -> bool:
+    """Whether the permissions boundary of a role goes or is another one.
+
+    The policy is compared where both sides know it. The argument can differ
+    for the same policy, as an ARN and a reference do.
+    """
+    before, after = previous.metadata or {}, node.metadata or {}
+    policy, limit = before.get(BOUNDARY_POLICY), before.get(PERMISSIONS_BOUNDARY)
+    if policy is not None and after.get(BOUNDARY_POLICY) is not None:
+        return after[BOUNDARY_POLICY] != policy
+    if limit is None:
+        return policy is not None
+    return after.get(PERMISSIONS_BOUNDARY) != limit
+
+
+def limited_roles(
+    base: Dict[str, Node], head: Dict[str, Node], reach: Reach
+) -> Dict[str, List[str]]:
+    """The roles with a privilege flag that each policy limits on both sides,
+    as their permissions boundary."""
+    found: Dict[str, List[str]] = {}
+    for node_id, node in head.items():
+        policy = (node.metadata or {}).get(BOUNDARY_POLICY)
+        previous = base.get(node_id)
+        if (
+            isinstance(policy, str)
+            and previous is not None
+            and reach.identities.get(node_id)
+            and not _boundary_goes(previous, node)
+            # One that had no boundary is limited from now on.
+            and _has_boundary(previous)
+        ):
+            found.setdefault(policy, []).append(node_id)
+    return {policy: sorted(roles) for policy, roles in found.items()}
+
+
+def _has_boundary(role: Node) -> bool:
+    metadata = role.metadata or {}
+    return any(
+        metadata.get(part) is not None
+        for part in (PERMISSIONS_BOUNDARY, BOUNDARY_POLICY)
     )
 
 
@@ -1229,6 +1279,7 @@ def score_node(
     previous_reach: Reach | None = None,
     lost_denial: Lost | None = None,
     services: frozenset[str] = frozenset(),
+    limited: Iterable[str] = (),
 ) -> Tuple[int, List[str]]:
     """Score the head state of a node that is new or, with previous, modified.
 
@@ -1240,6 +1291,7 @@ def score_node(
     and previous_reach are what graph_reach read from the graph of each side.
     lost_denial says for a policy which roles are no longer denied what it denied,
     and services holds those of the datastores that it reaches on both sides.
+    limited holds the privileged roles whose permissions boundary it is.
     """
     score = 1
     signals: List[str] = [f"node_type={node.type.value}"]
@@ -1366,13 +1418,20 @@ def score_node(
                 score = NOT_WIDENED_SCORE
                 signals.append("access_not_widened")
         holders: Iterable[str] = lost_denial.holders if lost_denial else ()
-        if trust_widened(previous, node, grants is not None and not (added or gained)):
+        not_widened = grants is not None and not (added or gained)
+        if trust_widened(previous, node, not_widened):
             holders = [node.id]
+        opens = bool(limited) and not not_widened and _document_differs(previous, node)
+        if opens:
+            holders = [*holders, *limited]
+            signals.append("permissions_boundary_widened")
         if lost_denial is not None:
             signals.append("denial_removed")
         if privileged := held_privileges(reach, holders):
             score += PRIVILEGE_SCORE
             signals.extend(privileged)
+        if opens:
+            score = max(score, OPENED_BOUNDARY_SCORE)
         if datastore_access_widened(previous, node, services):
             score += DATASTORE_ACCESS_SCORE
             signals.append("datastore_access_widened")
@@ -1538,6 +1597,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
         base_nodes, node_lookup, gone, [*kept, *diff.removed_edges], head_edges
     )
     services = reached_services(kept)
+    limits = limited_roles(base_nodes, node_lookup, reach)
     merged = merged_roles(diff)
     iam_merged = merged_iam_declarations(diff)
     opened = open_policies(diff, head_graph.edges if head_graph else None)
@@ -1571,6 +1631,7 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
             previous_reach,
             lost_denial,
             services.get(node.id, frozenset()),
+            limits.get(node.id, ()),
         )
 
     def already_granted(edge: Edge) -> bool:
@@ -1709,6 +1770,9 @@ def assess_diff_risk(diff: Diff, head_graph: BoundaryGraph = None) -> Dict[str, 
                 reason += ", " + ", ".join(_grant_counts(grants))
             if "denial_removed" in signals:
                 reason += ", a Deny is gone"
+            if "permissions_boundary_widened" in signals:
+                reason += ", may let more through as the permissions boundary of "
+                reason += listed(limits[node.id])
             if "datastore_access_widened" in signals:
                 reason += ", access to a datastore that it reaches may be wider"
         else:

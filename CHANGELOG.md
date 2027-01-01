@@ -9,6 +9,15 @@ and such changes are called out below.
 
 ### Added
 
+- An edit of an IAM policy that serves as the permissions boundary of a role
+  with a privilege flag scores at least 7, with the signal
+  `permissions_boundary_widened`, unless it is shown to allow nothing more. It
+  scored 3. A role records the policy in the new metadata key
+  `permissions_boundary_policy`, and a boundary that a plan leaves unknown and
+  that refers to one planned policy is no longer a coverage gap. **Existing
+  diffs change:** the first diff between a base artifact of an older version
+  and a new scan reports every role with such a boundary once, with a score of
+  4.
 - A Service is related to the workloads that its selector takes, with the
   widest exposure of the ways into the Service. Pointing a public Service at
   another workload was no finding. The addresses of an `Endpoints` or an

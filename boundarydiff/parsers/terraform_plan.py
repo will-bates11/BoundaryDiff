@@ -611,6 +611,8 @@ class _PlannedIam:
         # (node ID, label, address, evidence, policy ARNs, inline blocks, name,
         # the arguments of these that the provider fills in)
         self.roles: list[tuple] = []
+        # (role node, address, value) of each permissions boundary
+        self.boundaries: list[tuple[str, str, object]] = []
         # What the plan destroys: the name of each role, and (role, policy) of
         # each attachment, by its ARN, and of each inline policy, by its name.
         self.destroyed: dict[str, set[tuple]] = {}
@@ -758,9 +760,13 @@ class _PlannedIam:
             # Whom a role trusts can take a relationship away, so a document
             # that is known in part says too little.
             metadata = self.document(address, document("assume_role_policy", False))
-            boundary = field("permissions_boundary")
+            boundary = field("permissions_boundary", target=POLICY)
             if boundary is not WITHHELD and boundary is not None:
-                metadata["permissions_boundary"] = boundary
+                if not isinstance(boundary, Planned):
+                    metadata["permissions_boundary"] = boundary
+                self.boundaries.append(
+                    (f"identity:iam_role:{label}", address, boundary)
+                )
             name = field("name", report=False)
             if isinstance(name, str) and name:
                 # What a Kubernetes service account knows the role by.
@@ -1055,6 +1061,9 @@ class _PlannedIam:
         for address, evidence, role, policy in self.attachments:
             self.attach(address, evidence, policy, role=role)
 
+        for role_id, address, boundary in self.boundaries:
+            self.limit(role_id, address, boundary)
+
         # (role node, name) of each inline policy that has its own resource
         separate: set[tuple[str, str]] = set()
         for address, evidence, node_id, name, known, metadata, role in self.inline:
@@ -1159,6 +1168,18 @@ class _PlannedIam:
             self.name(named)
             self.edge(node_id, role_id, EdgeType.ASSUMES_IDENTITY, evidence, reason)
         return list(self.edges.values())
+
+    def limit(self, role_id: str, address: str, boundary: object) -> None:
+        """Record the policy of the plan that is the boundary of a role."""
+        node_id, named, problem = self.find("policy", boundary)
+        if node_id and named is None and not problem:
+            self.nodes[role_id].metadata["permissions_boundary_policy"] = node_id
+        elif isinstance(boundary, Planned):
+            self.record_gap(
+                address,
+                UNAVAILABLE,
+                "Planned field permissions_boundary is unknown or sensitive",
+            )
 
     def trust(self, role_id: str, address: str, evidence: list[Evidence]) -> None:
         """Relate a role to the roles of the plan that may assume it.

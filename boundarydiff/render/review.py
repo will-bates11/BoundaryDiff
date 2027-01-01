@@ -161,6 +161,7 @@ def _details(file: TextIO, item: Node | Edge, indent: str) -> None:
             "policy_sha256",
             "acl_sha256",
             "permissions_boundary",
+            "permissions_boundary_policy",
             "unmodeled_policies_sha256",
         ):
             if key in item.metadata:

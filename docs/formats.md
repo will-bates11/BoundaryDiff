@@ -350,7 +350,8 @@ depend on what the node stands for. A key is absent when it does not apply.
 | `policy_statements` | IAM role, IAM policy, bucket or table with a policy | The statements of that document as written, or as a plan holds them, when the scan can read them. An escaped template start such as `$${aws:username}` keeps its escape in a source scan, which tells it from a reference. Absent for a bucket with several policies. |
 | `privileges` | IAM role, IAM policy | The privilege flags read from the document, as a sorted array of strings. Absent when there are none. |
 | `policy_not_in_scan` | IAM policy | `true` for a policy that the input only names and that the scan does not know. Absent otherwise. |
-| `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. |
+| `permissions_boundary` | IAM role | The `permissions_boundary` argument as written. Absent in a plan scan while it is unknown until apply. |
+| `permissions_boundary_policy` | IAM role | The node ID of the policy that is that boundary, when the scan holds it. Absent otherwise, and in artifacts of version 0.52.0 and older. |
 | `not_trusted_by` | ServiceAccount | The node IDs of the identities that its annotations name and that do not let it in, by the trust policy of a declared role or by the bindings of a Google or an Azure identity, as a sorted array. Absent when there are none. |
 | `role_name` | IAM role | The `name` argument of a declared role, when it is a literal, or the name that a plan holds for the role. An annotation of a ServiceAccount is matched to the role by it. |
 | `unmodeled_policies_sha256` | IAM role | SHA-256 of the managed and generated inline policies of the role that add no relationship. In a plan scan, of the entries of `managed_policy_arns` that do not resolve. |
@@ -668,7 +669,8 @@ compares it with the score that was written.
 | `admits` | relationship | 0 | Carries `admits` of the relationship, when it has the field, as `admits=<state>`. |
 | `public_source` | relationship | 4 | The exposure state is `public`, or without exposure the source is `endpoint:public` or a CIDR block of the whole internet. Not given where `admits` is `addresses` or `principals`. |
 | `identity_assumption` | relationship | 2 | The type is `assumes_identity`. |
-| `privileged_identity` | both | 3 | The identity that is assumed holds a privilege flag. For a modified IAM role, the role itself holds one while its trust policy or permissions boundary may let more through. For an IAM policy with a `Deny` that is gone, a role that had the policy holds one. |
+| `privileged_identity` | both | 3 | The identity that is assumed holds a privilege flag. For a modified IAM role, the role itself holds one while its trust policy or permissions boundary may let more through. For an IAM policy with a `Deny` that is gone, a role that had the policy holds one, and for one with `permissions_boundary_widened`, a role that it limits. |
+| `permissions_boundary_widened` | node | at least 7 in all | An IAM policy that is the permissions boundary of a role with a privilege flag is not shown to allow nothing more than it did. |
 | `identity_privilege` | both | 0 | Carries one privilege flag of that identity. |
 | `denial_removed` | both | 0 | An IAM policy that is deleted, detached from a role that stays, or changed, no longer denies a role what it denied, and no other policy of the role does. Also given for a policy that is deleted or detached and could not be read. |
 | `sensitive_destination` | relationship | 3 | The target is a datastore, the security group of one, or an IAM policy that allows reading or writing one, or its name holds a marker of one. The name of a role or policy that was read, and that allows nothing on a service that holds data, does not count. |

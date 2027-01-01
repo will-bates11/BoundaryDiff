@@ -104,6 +104,7 @@ from boundarydiff.parsers.iam_datastores import (
 )
 from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
+    MANAGED_ARN,
     TRUST_REASON,
     PolicySources,
     assuming_principals,
@@ -973,6 +974,8 @@ def _parse_module(
     iam_role_policy_attachments: List[Dict[str, Any]] = []
     iam_inline_policies: List[Dict[str, Any]] = []
     iam_roles: List[Dict[str, Any]] = []
+    # The name argument of each managed policy, and its node ID.
+    policy_names: list[tuple[Any, str]] = []
     # Node ID of each instance profile -> its role, and the name of each.
     profile_roles: Dict[str, Any] = {}
     profile_names: list[tuple[Any, str]] = []
@@ -1443,6 +1446,7 @@ def _parse_module(
                             grant_documents.setdefault(
                                 node_id, (str(file_path), resource_name)
                             )
+                            policy_names.append((resource.get("name"), node_id))
 
                         elif resource_type == "aws_iam_instance_profile":
                             node_id = f"identity:iam_profile:{qualified(resource_name)}"
@@ -2112,12 +2116,26 @@ def _parse_module(
             f"aws_iam_role_policy.{label}",
         )
 
+    def boundary_policy(value: Any) -> str:
+        """The node of the declared policy that is a permissions boundary."""
+        value = follow(value, POLICY_DATA)
+        node_id = _resolve_ref(value, resource_map)
+        if node_id:
+            return node_id if node_id.startswith("boundary:iam_policy:") else ""
+        name = literal_name(value, POLICY_ARN_PATTERN)
+        if not name or MANAGED_ARN.fullmatch(value.strip()):
+            return ""
+        named = {item for given, item in policy_names if follow(given) == name}
+        return named.pop() if len(named) == 1 else ""
+
     # Process the policies that a role names in its own arguments. They are
     # modeled like the separate resources above, so that moving a policy
     # between the two forms changes nothing.
     for role in iam_roles:
         resource = role["resource"]
         label = role["resource_name"]
+        if limit := boundary_policy(resource.get("permissions_boundary")):
+            nodes_by_id[role["node_id"]].metadata["permissions_boundary_policy"] = limit
         trust = read_policy_document(resource.get("assume_role_policy"), policy_sources)
         for other in map(declared_role, assuming_principals(trust)):
             if other and other != role["node_id"]:

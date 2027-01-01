@@ -605,7 +605,8 @@ established:
   to the report of it.
 - A role whose `permissions_boundary` differs. The boundary is recorded on
   the role as written, and adding, removing, or replacing it is a
-  modification of the role, with its head score.
+  modification of the role, with its head score. See
+  [below](#changes-to-a-role-that-holds-a-privilege) for an edit of its policy.
 - A role with a managed policy that does not resolve, or with generated
   inline policies, when they differ. They add no relationship, so a hash of
   them is recorded on the role as `unmodeled_policies_sha256`. See
@@ -633,8 +634,18 @@ therefore scores 7 in place of 4, which is `high`, when
 The finding carries `privileged_identity` and one `identity_privilege=<flag>`
 for each flag. A principal that is removed, a condition or a `Deny` that is
 added, and a boundary where there was none do not gain the 3. A role without a
-flag scores as before. A change to the policy that serves as the boundary is a
-change to that policy and not to the role.
+flag scores as before.
+
+An edit of the policy that serves as the boundary can open the same access, and
+is a finding for that policy. It scores at least 7 with
+`permissions_boundary_widened` and the signals above when a role that holds a
+flag has the policy as its boundary on both sides and the comparison does not
+show that the policy allows nothing more. The reason names the roles. The role
+records the policy as `permissions_boundary_policy` when the scan holds it: a
+policy of the same directory or plan that `permissions_boundary` refers to, or
+whose name its ARN has. The account of such an ARN is not compared. A boundary
+that AWS manages, or that is declared elsewhere, is known by its ARN alone, and
+an edit of it is not seen.
 
 #### An IAM Deny that is gone
 
@@ -1857,10 +1868,10 @@ resource "aws_lambda_function" "deploy" {
 - **Unknown until apply.** The ARN of a role that the same plan creates is
   not known before apply. A role, policy, or instance profile that an argument
   takes in this way is the resource that the argument
-  [refers to](#values-that-are-unknown-until-apply). A value that cannot be
+  [refers to](#values-that-are-unknown-until-apply), and so is the policy of a
+  permissions boundary. A value that cannot be
   followed is a coverage gap, `terraform.plan_value_unavailable`, and no node
-  or relationship is made for it. So is a permissions boundary that is
-  unknown, and a policy document that `--terraform-configuration` does not
+  or relationship is made for it. So is a policy document that `--terraform-configuration` does not
   [show](#policy-documents-that-are-unknown-until-apply). A sensitive value is a gap as well, and is not
   written to the artifact.
 - **Policies in the arguments of a role.** `managed_policy_arns` and the
@@ -4254,7 +4265,9 @@ nothing:
 - `permissions_boundary` is recorded on the role as written. A boundary
   limits what the policies of a role can allow and grants nothing, so it adds
   no relationship, and the policies of the role are scored as if it were not
-  there. Removing it is scored, see
+  there. The node ID of the policy is recorded as
+  `permissions_boundary_policy` when the scan holds it. Removing the boundary,
+  and an edit of its policy that may allow more, are scored, see
   [Changes to a role that holds a privilege](#changes-to-a-role-that-holds-a-privilege).
 
 A trust policy that lets another role of the scan assume the role gives an
