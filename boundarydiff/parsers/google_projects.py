@@ -77,6 +77,8 @@ def project_roles(declared: Iterable[Declared]) -> ProjectRoles:
     nodes: dict[str, Node] = {}
     edges: list[Edge] = []
     settled = set()
+    # A resource with a for_each is declared once for each instance.
+    partly = set()
     for item in declared:
         if TARGETS[item.resource_type] != "project":
             continue
@@ -128,9 +130,8 @@ def project_roles(declared: Iterable[Declared]) -> ProjectRoles:
                         reason=PROJECT_ROLE_REASON,
                     )
                 )
-        if shown:
-            settled.add((item.file, item.resource))
-    return ProjectRoles(list(nodes.values()), edges, frozenset(settled))
+        (settled if shown else partly).add((item.file, item.resource))
+    return ProjectRoles(list(nodes.values()), edges, frozenset(settled - partly))
 
 
 def _project(value: Any) -> str:

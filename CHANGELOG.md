@@ -227,6 +227,16 @@ and such changes are called out below.
   longer makes it a sensitive destination. An inline policy named
   `s3_metrics` that only writes metrics scored 7 and was blocked, where the
   same policy named `app_metrics` scored 4 and passed.
+- Source mode reads three constructs whose values the scanned files write out.
+  `each.key`, `each.value`, and `count.index` are replaced with their values
+  where the `for_each` or `count` is a literal or a local that is one, so an
+  attachment for each of a list of policies is a relationship to each. An
+  `aws_iam_policy_document` is merged with its `source_policy_documents` and
+  `override_policy_documents`, and a policy in a `file()` below the scanned
+  path is read. All of these were coverage gaps, and a change that attached
+  `AdministratorAccess` through one of them had the score of an ordinary edit.
+  **Existing diffs change:** the first diff between a base artifact of an older
+  version and a new scan reports these relationships and policies once.
 
 ## 0.52.0 - 2026-12-31
 

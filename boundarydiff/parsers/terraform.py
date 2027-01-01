@@ -2,7 +2,7 @@ import posixpath
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 from typing import Any, Dict, List
 
 import hcl2
@@ -105,8 +105,8 @@ from boundarydiff.parsers.iam_datastores import (
 from boundarydiff.parsers.iam_datastores import DATA_REFERENCE as DATA_LOOKUP
 from boundarydiff.parsers.iam_policy import (
     TRUST_REASON,
+    PolicySources,
     assuming_principals,
-    data_policy_document,
     literal_policy_name,
     managed_policy_privileges,
     managed_policy_statements,
@@ -122,6 +122,7 @@ from boundarydiff.parsers.identity_bindings import (
     account_bindings,
     declared_in_source,
 )
+from boundarydiff.parsers.merged_documents import read_data_documents, read_policy_file
 from boundarydiff.parsers.moved_resources import MovedBlocks
 from boundarydiff.parsers.network_policy import range_state
 from boundarydiff.parsers.open_endpoints import (
@@ -186,6 +187,7 @@ from boundarydiff.parsers.terraform_expansion import (
     Values,
     expand,
 )
+from boundarydiff.parsers.terraform_instances import write_out
 from boundarydiff.parsers.terraform_json import NotConfiguration, load_configuration
 from boundarydiff.parsers.terraform_types import (
     SOURCE_TYPES,
@@ -907,6 +909,7 @@ def _parse_module(
     values: Values | None = None,
     instances: Instances | None = None,
     content_of: Callable[[str, str], str] = lambda file, address: "",
+    read_json: Callable[[str], Any] = lambda path: None,
 ) -> tuple[
     list[Node],
     list[Edge],
@@ -927,9 +930,10 @@ def _parse_module(
     are evaluated once every directory is read. values works out the ports of
     a rule, and instances says which resources may not be there. content_of
     gives the digest of a resource by its file and address, for the gaps.
+    read_json gives the JSON of a file of the scan by its path.
     """
     access = access or ResourceAccess()
-    unmodeled = 0
+    unmodeled: set[tuple[str, str]] = set()
     nodes_by_id: Dict[str, Node] = {}
     edges: List[Edge] = []
     gaps: list[CoverageGap] = []
@@ -986,7 +990,11 @@ def _parse_module(
 
     # Policy documents are collected first because a resource can reference
     # a data source that is declared in another file of the directory.
-    policy_documents: Dict[str, dict | None] = {}
+    policy_sources = PolicySources(
+        _parse_hcl_object,
+        lambda name: read_json(posixpath.normpath(posixpath.join(scope, name))),
+    )
+    data_bodies: Dict[str, Any] = {}
     for file_path, content in parsed:
         for data_entry in _as_list(content.get("data")):
             documents = (
@@ -995,12 +1003,18 @@ def _parse_module(
                 else None
             )
             for name, body in (documents or {}).items():
-                document = data_policy_document(body)
-                if name in policy_documents and policy_documents[name] != document:
-                    # Two declarations share the name, so a reference to it
-                    # cannot be attributed to either.
-                    document = None
-                policy_documents[name] = document
+                # Two declarations can share the name. A reference to it cannot
+                # then be attributed to either.
+                _declare(data_bodies, name, body)
+
+    def listed(value: Any) -> list | None:
+        """The elements of an argument, or None where they are not known."""
+        if isinstance(value, str) and values:
+            value, certain = values.of(value)
+            value = value if certain else None
+        return [follow(item) for item in value] if isinstance(value, list) else None
+
+    read_data_documents(data_bodies, policy_sources, listed)
 
     # The roles are listed first as well, for the trust policies that name one
     # that is declared further on.
@@ -1021,8 +1035,7 @@ def _parse_module(
     ) -> Dict[str, Any]:
         metadata, evaluated = policy_metadata(
             value,
-            policy_documents,
-            _parse_hcl_object,
+            policy_sources,
             stated_by_input,
             lambda principal: bool(declared_role(principal)),
         )
@@ -1061,7 +1074,7 @@ def _parse_module(
                             raise ValueError("expected a resource body mapping")
                         address = f"{resource_type}.{resource_name}"
                         if resource_type not in SOURCE_TYPES:
-                            unmodeled += 1
+                            unmodeled.add((file_path, address))
                             message = unevaluated(
                                 resource_type, writes_policy(resource_type, resource)
                             )
@@ -1305,9 +1318,7 @@ def _parse_module(
                                 if kept and follow(resource.get("type")) == ENCRYPTION:
                                     continue
                                 value = follow(resource.get("policy"))
-                                document = read_document(
-                                    value, policy_documents, _parse_hcl_object
-                                )
+                                document = read_document(value, policy_sources)
                                 (
                                     collection_policies.network
                                     if kept
@@ -1771,7 +1782,7 @@ def _parse_module(
         results, hashed = [], []
         for owner, value in written:
             value = follow(value)
-            document = read_policy_document(value, policy_documents, _parse_hcl_object)
+            document = read_policy_document(value, policy_sources)
             hashed.append(value if document is None else document)
             state, cause = admitted(document)
             results.append((owner, state, UNDECIDED, cause))
@@ -2106,9 +2117,7 @@ def _parse_module(
     for role in iam_roles:
         resource = role["resource"]
         label = role["resource_name"]
-        trust = read_policy_document(
-            resource.get("assume_role_policy"), policy_documents, _parse_hcl_object
-        )
+        trust = read_policy_document(resource.get("assume_role_policy"), policy_sources)
         for other in map(declared_role, assuming_principals(trust)):
             if other and other != role["node_id"]:
                 edges.append(
@@ -2363,9 +2372,7 @@ def _parse_module(
             policy = POLICY_OF.get(resource_type, OF_BUCKET).document
             if resource_type in POLICY_OF or resource.get(policy) is not None:
                 value = follow(resource.get(policy))
-                metadata, _ = policy_metadata(
-                    value, policy_documents, _parse_hcl_object
-                )
+                metadata, _ = policy_metadata(value, policy_sources)
                 # The flags are of a policy that a role has.
                 metadata.pop("privileges", None)
                 access.add_policy(
@@ -2374,9 +2381,7 @@ def _parse_module(
                     evidence,
                     account,
                     with_principals(
-                        read_policy_document(
-                            value, policy_documents, _parse_hcl_object
-                        ),
+                        read_policy_document(value, policy_sources),
                         lambda principal: follow(principal, ROLE_DATA),
                     ),
                     metadata,
@@ -2447,7 +2452,7 @@ def _parse_module(
         deduped_edges,
         gaps,
         declarations,
-        unmodeled,
+        len(unmodeled),
         granted,
     )
 
@@ -2561,11 +2566,14 @@ def parse_terraform_files(
         scope: Values(content for _, content in parsed)
         for scope, parsed in modules.items()
     }
-    sources = Sources(modules, partial(read_beside, path, exclusions))
+    read_file = partial(read_beside, path, exclusions)
+    read_json = cache(partial(read_policy_file, read_file))
+    sources = Sources(modules, read_file)
     moved_blocks = MovedBlocks(modules)
     instances: Dict[str, Instances] = {}
     for scope, parsed in modules.items():
-        modules[scope], instances[scope] = expand(parsed, values[scope])
+        there, instances[scope] = expand(parsed, values[scope])
+        modules[scope] = write_out(there, values[scope])
     elsewhere = buckets_by_name(modules)
     access = ResourceAccess()
     bindings: list[Binding] = []
@@ -2581,6 +2589,7 @@ def parse_terraform_files(
             values[scope],
             instances[scope],
             sources.content,
+            read_json,
         )
         if not scope:
             reserved.update(item.node_id for item in granted if item.name != item.label)

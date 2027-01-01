@@ -313,18 +313,19 @@ def settle_bindings(
         if edge.from_node.startswith(SERVICE_ACCOUNT_PREFIX):
             namespace, name = _account(edge.from_node)
             asking.setdefault(edge.to_node, []).append((_known(namespace), name))
-    settled = {
-        (binding.file, binding.resource)
-        for binding in terraform.bindings
-        if binding.settled
-        and all(
+    settled = set()
+    # A resource with a for_each has a binding for each instance.
+    partly = set()
+    for binding in terraform.bindings:
+        shown = binding.settled and all(
             any(
                 item.is_account(*account)
                 for account in asking.get(binding.identity, ())
             )
             for item in binding.admitted
         )
-    }
+        (settled if shown else partly).add((binding.file, binding.resource))
+    settled -= partly
     if not settled or terraform.coverage is None:
         return terraform
     return replace(

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from boundarydiff.parsers.plain import plain
@@ -11,6 +12,12 @@ from boundarydiff.parsers.web_identity import lets_every_subject_in, matches
 
 HEREDOC = re.compile(r"<<[-~]?(\w+)\n(.*)\n[ \t]*\1[ \t]*", re.S)
 DATA_REFERENCE = re.compile(r"\$\{data\.aws_iam_policy_document\.([\w-]+)\.json\}")
+# A file below the directory of its reference, or above it. A way back out of
+# a directory of the path is not followed, because that one can be a link.
+POLICY_FILE = re.compile(
+    r"\$\{\s*file\(\s*\"\$\{path\.module\}/"
+    r"((?:\.{1,2}/)*(?:(?!\.{1,2}/)[^/\"$%\\]+/)*(?!\.{1,2}\")[^/\"$%\\]+)\"\s*\)\s*\}"
+)
 JSONENCODE = re.compile(r"\$\{jsonencode\((.*)\)\}", re.S)
 # The partition is often interpolated from a data source.
 AWS_MANAGED = r"arn:(?:aws[\w-]*|\$\{[^{}]*\}):iam::aws:policy/"
@@ -319,24 +326,42 @@ def unread_policies_hash(unread: dict[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _no_json(text: str) -> Any:
+    return None
+
+
+@dataclass
+class PolicySources:
+    """What an argument that holds a policy can refer to.
+
+    parse_object reads the object of a jsonencode call, and read_file the JSON
+    of a file by its path from the directory of the reference. Without them,
+    as in a plan, only a document that is written out is read.
+    """
+
+    parse_object: Callable[[str], Any] = _no_json
+    read_file: Callable[[str], Any] = _no_json
+    # The name of each policy document data source -> its document.
+    named: dict[str, dict | None] = field(default_factory=dict)
+
+
 def read_policy_document(
     value: Any,
-    data_documents: dict[str, dict | None],
-    parse_object: Callable[[str], Any],
+    sources: PolicySources,
 ) -> dict | None:
     """The policy document a Terraform argument declares.
 
     Returns None when the document is not written out in the scanned source,
-    for example a variable, a module output, or a templated file.
+    for example a variable, a module output, or a templated file, or when it
+    is in a file that the scan does not read.
     """
-    document = read_document(value, data_documents, parse_object)
+    document = read_document(value, sources)
     return document if isinstance(document, dict) else None
 
 
 def read_document(
     value: Any,
-    data_documents: dict[str, dict | None],
-    parse_object: Callable[[str], Any],
+    sources: PolicySources,
 ) -> Any:
     """What a Terraform argument that holds JSON declares, of any shape."""
     if not isinstance(value, str):
@@ -346,9 +371,11 @@ def read_document(
     if heredoc := HEREDOC.fullmatch(text):
         text = heredoc.group(2)
     if reference := DATA_REFERENCE.fullmatch(text):
-        return data_documents.get(reference.group(1))
+        return sources.named.get(reference.group(1))
+    if file := POLICY_FILE.fullmatch(text):
+        return sources.read_file(file.group(1))
     if encoded := JSONENCODE.fullmatch(text):
-        return parse_object(encoded.group(1))
+        return sources.parse_object(encoded.group(1))
     try:
         return json.loads(text)
     except (json.JSONDecodeError, RecursionError):
@@ -570,18 +597,20 @@ def policy_privileges(
 
 def policy_metadata(
     value: Any,
-    data_documents: dict[str, dict | None],
-    parse_object: Callable[[str], Any],
+    sources: PolicySources,
     stated: Callable[[Any], list] = _values,
     is_role: Callable[[Any], bool] = _nothing,
 ) -> tuple[dict[str, Any], bool]:
     """Node metadata for a policy argument, and whether it was evaluated."""
     if value is None:
         return {}, True
-    document = read_policy_document(value, data_documents, parse_object)
+    document = read_policy_document(value, sources)
     hashed = value
     if isinstance(value, str):
-        if DATA_REFERENCE.fullmatch(value.strip()) and document is not None:
+        referred = DATA_REFERENCE.fullmatch(value.strip()) or POLICY_FILE.fullmatch(
+            value.strip()
+        )
+        if referred and document is not None:
             # Hash the referenced document so that editing it is a change.
             hashed = document
         else:

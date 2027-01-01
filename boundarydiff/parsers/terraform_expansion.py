@@ -446,6 +446,18 @@ def _is_left_out(argument: str, value: Any) -> bool:
     return isinstance(value, (list, dict)) and not value
 
 
+def has_resources(content: dict) -> bool:
+    """Whether the resources of a file have the shape that is read. The reader
+    of resources reports another one."""
+    entries = content.get("resource")
+    return isinstance(entries, list) and all(
+        isinstance(resources, dict)
+        for entry in entries
+        if isinstance(entry, dict)
+        for resources in entry.values()
+    )
+
+
 def expand(
     parsed: list[tuple[str, dict]], values: Values
 ) -> tuple[list[tuple[str, dict]], Instances]:
@@ -453,18 +465,11 @@ def expand(
     instances = Instances()
     kept = []
     for file, content in parsed:
-        entries = content.get("resource")
-        if not isinstance(entries, list) or not all(
-            isinstance(resources, dict)
-            for entry in entries
-            if isinstance(entry, dict)
-            for resources in entry.values()
-        ):
-            # The reader of resources reports another shape.
+        if not has_resources(content):
             kept.append((file, content))
             continue
         left = []
-        for entry in entries:
+        for entry in content["resource"]:
             if not isinstance(entry, dict):
                 left.append(entry)
                 continue

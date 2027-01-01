@@ -113,7 +113,7 @@ rules may change before 1.0.
     `aws_s3vectors_vector_bucket_policy`: whether a bucket is public, and which
     accounts, roles, and other principals its own policy lets in (see
     [Bucket policies and ACLs](#bucket-policies-and-acls))
-  - IAM policy documents written as JSON, `jsonencode`, or an
+  - IAM policy documents written as JSON, `jsonencode`, a JSON file, or an
     `aws_iam_policy_document` data source, classified for broad grants and
     recorded statement by statement
   - Detects security-group ingress/egress to other security groups and public CIDRs (`0.0.0.0/0`, `::/0`)
@@ -1016,7 +1016,7 @@ and one file system can have a mount target in each zone.
     one for `es:*`. Only a statement with the effect `Deny`, or with actions
     of other services alone, is left out.
   - **What is not decided.** A document that is not written out (a
-    variable, a module output, `file()`) or has no `Statement`, a statement
+    variable, a module output, `templatefile()`) or has no `Statement`, a statement
     without a principal or an action, a principal that is a variable, a
     local, or a module output, and any `Condition` on a statement for every
     principal other than the one above and those on fixed values of the keys
@@ -4047,6 +4047,38 @@ known is a change of the node. A resource without a node of its own, such as
 an attachment, shows its expression on the role, the security group, or the
 datastore that it is about. A `terraform.tfvars` file is not read.
 
+`each.key`, `each.value`, and `count.index` are replaced with their values
+where the source writes the collection out, in the resource or in a local:
+
+```hcl
+resource "aws_iam_role_policy_attachment" "app" {
+  for_each   = toset(["ReadOnlyAccess", "AdministratorAccess"])
+  role       = aws_iam_role.app.name
+  policy_arn = "arn:aws:iam::aws:policy/${each.value}"
+}
+```
+
+gives a relationship to each of the two policies.
+
+| Resource | What is read |
+| --- | --- |
+| `aws_iam_role_policy_attachment`, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`, `aws_vpc_security_group_egress_rule`, `aws_eks_pod_identity_association`, and the IAM resources of a Google project or service account | Each instance. |
+| Any other, which has one node for all of its instances | The values of the instance when there is one only. |
+
+- A part such as `each.value.port` or `each.value["port"]` is read, and so is
+  an argument that is a comparison, a conditional, or an element of a local,
+  such as `local.arns[count.index]`.
+- A reference stays as it is written, and what it decides stays a coverage
+  gap, when the collection hangs on a variable, with a default or without, or
+  on a `for` expression or a function that is not listed above, when the value
+  itself is not known, and when the value holds a quote, a backslash, or a line
+  break and stands within other text.
+- A block with more than 100 instances is not written out, and neither are
+  further ones once the instances of a directory hold 8 MiB of text.
+- Bucket policies, ACLs, and public access blocks are among the other
+  resources, because one can be for some of the instances of a bucket alone.
+- `each.value` in a data source is not replaced.
+
 The ports and the protocol of a security group rule are worked out in the same
 way. One that is not known keeps its text in the relationship and is a
 `terraform.security_group_ports_unresolved` gap.
@@ -4169,7 +4201,9 @@ policy of that name when there is one. A name that carries a privilege flag
 as an AWS managed policy, such as `AdministratorAccess`, is therefore read as
 that managed policy, with its flag (see [Risk scoring](#risk-scoring)).
 
-Anything else is unknown until Terraform evaluates it: a variable, a module
+References to an instance are replaced first, see
+[Terraform `count` and `for_each`](#terraform-count-and-for_each). Anything
+else is unknown until Terraform evaluates it: a variable, a module
 output, any other data source, a function call, a conditional, a name built
 by interpolation, a part of a local such as `local.roles["app"]` or
 `local.role.arn`, a local that holds a list or an object, a local or data
@@ -4185,6 +4219,23 @@ of a rule, and for `count` and `for_each`. No node or relationship is created fo
 | `terraform.iam_attachment_unresolved` | The role or the policy of an `aws_iam_role_policy_attachment` does not resolve, an entry of `managed_policy_arns` on a role does not resolve, or `managed_policy_arns` is not written as a list. Each unresolved end is one gap. |
 | `terraform.iam_inline_role_unresolved` | The role of an `aws_iam_role_policy` does not resolve. |
 | `terraform.iam_policy_unresolved` | A policy document is not written out in the scanned source, a privilege flag hangs on a resource that is not known, or the inline policies of a role come from a `dynamic "inline_policy"` block. |
+
+In source mode these forms of a policy document are read:
+
+- JSON text, a heredoc of it, and `jsonencode`.
+- An `aws_iam_policy_document` data source of the same directory. With
+  `source_policy_documents` and `override_policy_documents` its statements are
+  merged as the provider does it: those of the sources come first, and a
+  statement of the data source itself, and after it one of an override,
+  replaces an earlier one with the same `sid`. When one of the documents
+  cannot be read, a `sid` is not literal, two sources share a `sid`, or more
+  than 1000 statements come together, none of the document is read and the gap
+  stays. So it does for `source_json`, `override_json`, and a `dynamic` block.
+- `file("${path.module}/policy.json")`, where the path is written out and the
+  file holds JSON. The file has to be inside `--path`, and is not read under an
+  [excluded](#excluding-paths) path or behind a link. A path without
+  `path.module` is taken from where Terraform runs, which the source does not
+  say. That one, `templatefile()`, and a function around `file()` are gaps.
 
 An `aws_iam_role` can name its policies in its own arguments. They are modeled
 like the separate resources, so moving a policy between the two forms changes

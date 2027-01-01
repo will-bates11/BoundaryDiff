@@ -95,6 +95,7 @@ from boundarydiff.parsers.iam_datastores import (
 )
 from boundarydiff.parsers.iam_policy import (
     TRUST_REASON,
+    PolicySources,
     assuming_principals,
     literal_policy_name,
     managed_policy_statements,
@@ -674,7 +675,7 @@ class _PlannedIam:
                 before = self.destroyed_documents[role, policy]
                 if (
                     not before
-                    or metadata != policy_metadata(before, {}, lambda text: None)[0]
+                    or metadata != policy_metadata(before, PolicySources())[0]
                 ):
                     left.append((policy, metadata))
                     continue
@@ -895,7 +896,7 @@ class _PlannedIam:
         # A planned document is JSON. Nothing in a plan is left to evaluate,
         # so a value that reads as an expression is not a document.
         metadata, evaluated = policy_metadata(
-            value, {}, lambda text: None, is_role=lambda item: bool(_planned_role(item))
+            value, PolicySources(), is_role=lambda item: bool(_planned_role(item))
         )
         if not evaluated:
             self.record_gap(
@@ -1955,7 +1956,7 @@ def parse_terraform_plan(
                 value = (
                     None if withheld else values.get(policy) if text is None else text
                 )
-                metadata, _ = policy_metadata(value, {}, lambda text: None)
+                metadata, _ = policy_metadata(value, PolicySources())
                 # The flags are of a policy that a role has.
                 metadata.pop("privileges", None)
                 gap = (

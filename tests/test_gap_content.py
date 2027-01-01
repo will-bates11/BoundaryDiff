@@ -80,7 +80,7 @@ resource "aws_security_group" "web" {
 """
 ATTACHMENT = ROLE + """
 resource "aws_iam_role_policy_attachment" "admin" {
-  for_each   = toset(["arn:aws:iam::aws:policy/ReadOnlyAccess"@@])
+  for_each   = toset(concat(["arn:aws:iam::aws:policy/ReadOnlyAccess"@@]))
   role       = aws_iam_role.app.name
   policy_arn = each.value
 }
@@ -94,7 +94,7 @@ data "aws_iam_policy_document" "base" {
   }
 }
 data "aws_iam_policy_document" "p" {
-  source_policy_documents = [data.aws_iam_policy_document.base.json]
+  source_policy_documents = [data.aws_iam_policy_document.base.json, var.more]
   statement {
     actions   = ["@@"]
     resources = ["*"]
@@ -156,7 +156,7 @@ resource "aws_iam_role_policy" "p" {
 @pytest.mark.parametrize(
     "written",
     [
-        'file("${path.module}/p.json")',
+        'trimspace(file("${path.module}/p.json"))',
         'file("p.json")',
         'file("./p.json")',
         'templatefile("${path.module}/p.json", { a = 1 })',

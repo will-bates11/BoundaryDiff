@@ -214,7 +214,8 @@ def source_file(path: Path, suffixes: Tuple[str, ...]) -> Tuple[str, str]:
 def read_beside(root: str, exclusions: PathExclusions, relative: str) -> str | None:
     """The text of a file that an input names, by its path from the root of
     the scan. None for one that is outside the root, excluded, no regular file
-    of the scan, or not text. Only a digest of it is kept."""
+    of the scan, or not text. Only a digest of it is kept, or the
+    statements of a policy."""
     parts = relative.split("/")
     # Refused before the file system sees it. This reads an absolute path of
     # either kind of system, whichever the scan runs on.
