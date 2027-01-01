@@ -282,6 +282,7 @@ so read an ID from its prefix and do not split it on colons.
 | `identity:aws_resource:<arn>` | `identity` | An AWS resource that such a condition names as the source of a request. |
 | `identity:iam_profile:<name>` | `identity` | An `aws_iam_instance_profile`. |
 | `boundary:iam_policy:<name>` | `boundary` | An `aws_iam_policy`, or a managed policy that the input names by ARN. |
+| `boundary:google_project_role:<project>:<role>` | `boundary` | A role of a Google project that a binding gives to a ServiceAccount, such as `roles/owner`. The project is `(unknown)` where the input does not say it. |
 | `boundary:iam_policy:customer:<name>` | `boundary` | The same, for a policy that is not one of AWS and has the name or label of an AWS managed policy that the scan knows, such as `AdministratorAccess`. |
 | `boundary:iam_policy_inline:<label>` | `boundary` | An `aws_iam_role_policy`, by its resource label. |
 | `boundary:iam_policy_inline:<label>:<policy>` | `boundary` | An `inline_policy` block of the role with that label, by the name of the policy, or by `#` and its position when the name is not a literal. |
@@ -395,7 +396,7 @@ Terraform input, `scan` for the two together.
 | `k8s.route_service_unresolved` | The Service that a route backend names is not in the scan input. |
 | `k8s.service_account_identity_unresolved` | An annotation of a ServiceAccount that gives it a cloud identity does not name one. |
 | `k8s.service_account_role_ambiguous` | Several declared IAM roles carry the name that an `eks.amazonaws.com/role-arn` annotation of a ServiceAccount names. |
-| `k8s.service_account_trust_unresolved` | The trust policy of a declared role, or a binding of a Google or an Azure identity, that an annotation of a ServiceAccount names cannot be read, so it is not known whether the identity lets the ServiceAccount in. |
+| `k8s.service_account_trust_unresolved` | The trust policy of a declared role, or a binding of a Google or an Azure identity, that an annotation of a ServiceAccount names cannot be read, or the bindings of a Google identity name others and can have more members elsewhere, so it is not known whether the identity lets the ServiceAccount in. |
 | `k8s.service_backend_unresolved` | A Service has no selector and the input holds no addresses for it, or it may select pods whose labels the input does not show, or the Service that an Endpoints or an EndpointSlice belongs to is not in the scan input. |
 | `k8s.service_exposure_unknown` | The scheme of a Service load balancer is not established for the provider of the scan. |
 | `scan.node_id_collision` | A Kubernetes and a Terraform resource produce one node ID. |
@@ -430,7 +431,7 @@ Terraform input, `scan` for the two together.
 | `terraform.security_group_peer_unresolved` | The peer security group of a rule is absent or does not resolve. |
 | `terraform.security_group_ports_unresolved` | The ports or the protocol of a security group rule are not known from the source. |
 | `terraform.security_group_target_unresolved` | The security group that a rule belongs to is absent or does not resolve. |
-| `terraform.service_account_ambiguous` | Several environments of the scan have the service account that an `aws_eks_pod_identity_association` names. |
+| `terraform.service_account_ambiguous` | Several environments of the scan have the service account that an `aws_eks_pod_identity_association` or a binding of a Google project names. |
 | `terraform.service_account_unresolved` | The namespace or the service account of an `aws_eks_pod_identity_association` is not a literal, or is not a name that a cluster accepts. |
 | `terraform.workload_role_unresolved` | The IAM role or instance profile of a workload, or a role of an `aws_eks_pod_identity_association` or an `aws_eks_addon`, does not resolve. |
 | `terraform.workload_security_group_unresolved` | A security group of an EC2 instance, a load balancer, or a Lambda function is not declared in the scanned input. |

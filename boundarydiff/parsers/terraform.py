@@ -70,6 +70,7 @@ from boundarydiff.parsers.domain_access import (
     policies_hash,
 )
 from boundarydiff.parsers.gap_content import Sources, digest
+from boundarydiff.parsers.google_projects import project_roles, without_settled
 from boundarydiff.parsers.group_members import (
     ADDRESS_ARGUMENT,
     GROUPS_OF,
@@ -116,7 +117,11 @@ from boundarydiff.parsers.iam_policy import (
     read_policy_document,
     unread_policies_hash,
 )
-from boundarydiff.parsers.identity_bindings import Binding, source_bindings
+from boundarydiff.parsers.identity_bindings import (
+    Binding,
+    account_bindings,
+    declared_in_source,
+)
 from boundarydiff.parsers.moved_resources import MovedBlocks
 from boundarydiff.parsers.network_policy import range_state
 from boundarydiff.parsers.open_endpoints import (
@@ -2565,7 +2570,8 @@ def parse_terraform_files(
     access = ResourceAccess()
     bindings: list[Binding] = []
     for scope in sorted(modules):
-        bindings += source_bindings(modules[scope], named_values(modules[scope]))
+        members = declared_in_source(modules[scope], named_values(modules[scope]))
+        bindings += account_bindings(members)
         nodes, module_edges, module_gaps, declarations, count, granted = _parse_module(
             modules[scope],
             scope,
@@ -2578,7 +2584,12 @@ def parse_terraform_files(
         )
         if not scope:
             reserved.update(item.node_id for item in granted if item.name != item.label)
-        unmodeled += count
+        projects = project_roles(members)
+        instances[scope].label(projects.edges, nodes_by_id)
+        nodes = [*nodes, *projects.nodes]
+        module_edges = [*module_edges, *projects.edges]
+        module_gaps = without_settled(module_gaps, projects.settled)
+        unmodeled += count - len(projects.settled)
         for node in nodes:
             existing = nodes_by_id.get(node.id)
             # A declaration takes precedence over a node that another

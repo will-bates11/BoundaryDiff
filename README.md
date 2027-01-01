@@ -62,6 +62,8 @@ rules may change before 1.0.
     `google_service_account_iam_policy`, and, in a plan,
     `azurerm_federated_identity_credential`, compared with the annotated
     ServiceAccounts of the scan and nothing else
+  - `google_project_iam_member`, `google_project_iam_binding`, and
+    `google_project_iam_policy`, for the ServiceAccounts that they name
   - `aws_db_instance`, `aws_rds_cluster`, `aws_rds_cluster_instance`,
     `aws_redshift_cluster`, `aws_elasticache_cluster`,
     `aws_elasticache_replication_group`, `aws_docdb_cluster`,
@@ -671,8 +673,9 @@ Privilege flags describe what a role or policy grants:
 | `rbac_nodes` | The `get` or `create` verb on `nodes/proxy`, also as `*/proxy`, which reaches the kubelet and through it every pod of a node. |
 | `rbac_webhooks` | Creating or changing `mutatingwebhookconfigurations`, `validatingwebhookconfigurations`, `mutatingadmissionpolicies`, or `mutatingadmissionpolicybindings`, which see or change what everyone else submits. |
 | `all_actions` | An IAM Allow statement with action `*` or with `NotAction`. |
-| `iam_escalation` | An IAM action that lets a principal raise its own privileges, allowed on every role, user, group, or policy that it is about. |
-| `iam_secrets` | Reading the value of every secret of AWS Secrets Manager. |
+| `google_basic_role` | The Google role `roles/owner` or `roles/editor` of a project. |
+| `iam_escalation` | An IAM action that lets a principal raise its own privileges, allowed on every role, user, group, or policy that it is about. Also a Google role that does (see [Kubernetes workloads](#kubernetes-workloads)). |
+| `iam_secrets` | Reading the value of every secret of AWS Secrets Manager, or of a Google project. |
 | `iam_exec` | Running commands or code on every instance, task, or function. |
 | `service_wildcard` | Every action of a sensitive service, such as `s3:*`, allowed on resource `*`, or an AWS managed policy that allows it. |
 | `wildcard_principal` | An IAM trust policy that allows principal `*` without a condition. |
@@ -2747,13 +2750,21 @@ of a CronJob, or the Pod itself.
     `--terraform-plan` alone, and only for an
     `azurerm_user_assigned_identity` that exists, because Azure assigns the
     client ID that the annotation names when it creates the identity.
-  - An identity whose bindings in the scan name other service accounts of a
-    cluster, and not this one, gives no relationship. The node of the service
-    account records it in `not_trusted_by`.
-  - An identity without such a binding in the scan keeps the relationship,
-    because its bindings can be in another repository. Bindings of one
-    identity in several places are not known to be complete: a scan that has
-    some of them does not see what the others let in.
+  - An identity that lets in other service accounts of a cluster, and not
+    this one, gives no relationship. The node of the service account records
+    it in `not_trusted_by`. For a Google service account that takes a resource
+    that leaves no other member: a `google_service_account_iam_policy`, or a
+    `google_service_account_iam_binding` of
+    `roles/iam.workloadIdentityUser` without a condition.
+  - A `google_service_account_iam_member` adds one member and leaves the
+    others, which can be in another repository. When the scan has only such
+    bindings and none names the service account, the relationship stays and
+    `k8s.service_account_trust_unresolved` is recorded.
+  - An identity without a binding for a cluster in the scan keeps the
+    relationship without a gap.
+  - The federated credentials of an Azure identity are taken to be in one
+    place. One that another repository adds is not seen, and the service
+    account that it lets in is then recorded in `not_trusted_by`.
   - A binding that may name the service account and is not written out, such
     as one with a variable or of a custom role, keeps the relationship and
     records `k8s.service_account_trust_unresolved`.
@@ -2765,6 +2776,39 @@ of a CronJob, or the Pod itself.
   - The project of the member and the issuer of the credential are not
     compared with the cluster. What the identity itself is granted in Google
     Cloud or Azure is not read.
+- **Google project roles.** With workload
+  identity a service account of a cluster can be a member of an IAM binding
+  itself, without a Google service account and without an annotation. A
+  `google_project_iam_member`, `google_project_iam_binding`, or
+  `google_project_iam_policy` with the member
+  `principal://.../<project>.svc.id.goog/subject/ns/<namespace>/sa/<name>` or
+  `serviceAccount:<project>.svc.id.goog[<namespace>/<name>]` gives the service
+  account a `crosses_boundary` relationship to
+  `boundary:google_project_role:<project>:<role>`, with the reason
+  `Google project IAM role`. It is read in a source scan and with
+  `--terraform-plan`:
+  - `roles/owner` and `roles/editor` carry the flag `google_basic_role`.
+    `iam_escalation` is on `roles/resourcemanager.projectIamAdmin` and, of
+    `roles/iam.`, on `securityAdmin`, `serviceAccountAdmin`,
+    `serviceAccountKeyAdmin`, `serviceAccountTokenCreator`,
+    `serviceAccountUser`, and `workloadIdentityUser`. `iam_secrets` is on
+    `roles/secretmanager.admin` and `roles/secretmanager.secretAccessor`. No
+    other role is flagged, whatever it allows.
+  - The pods get their token from the metadata server of the cluster, so a
+    workload that does not mount the token of the service account gets a
+    relationship of its own.
+  - Such a resource is no coverage gap when all that it grants shows as such
+    relationships. One with any other member, such as a Google service
+    account, a user, or every service account of a namespace, one with a
+    condition, one of a custom role, and one whose project, role, or member is
+    not written out stays a `terraform.resource_type_unmodeled` gap, beside
+    the relationships that can be told. A project that is not known reads
+    `(unknown)`.
+  - The project of the member is not compared with the cluster. With several
+    environments that have the service account, it stays known by its name and
+    `terraform.service_account_ambiguous` is recorded.
+  - Bindings of a folder, of an organization, and of a single resource, such
+    as a bucket or a secret, are gaps.
   - On AKS the label `azure.workload.identity/use: "true"` makes a cluster
     hand a pod its token. The scan does not ask for it, because a pod can
     mount such a token without the label. A pod that does neither is
@@ -4201,10 +4245,10 @@ depends on the type:
     of Resource Access Manager, S3 access points, and the resource policies of
     KMS, SQS, SNS, ECR, Secrets Manager, EFS, Glue, Backup, EventBridge, and
     Lambda layers.
-  - Of the other providers only the bindings of a Google service account and
-    the federated credentials of an Azure identity are read, and only for the
-    ServiceAccounts that are annotated with the identity (see
-    [Kubernetes workloads](#kubernetes-workloads)). Every type of the
+  - Of the other providers only the bindings of a Google service account or
+    project and the federated credentials of an Azure identity are read, and
+    only for the ServiceAccounts that are annotated with the identity or named
+    by the project (see [Kubernetes workloads](#kubernetes-workloads)). Every type of the
     `kubernetes`, `kubectl`, and `helm` providers is a gap, and so is any
     other type whose name contains a word for an access rule, a grant, or an
     endpoint, such as `firewall`, `iam`, `security_group`, `role_assignment`, `load_balancer`, or
@@ -4333,6 +4377,9 @@ Detection:
 - A service account token that reaches a pod in a Secret is seen only when the
   manifest of the Secret is in the scan. One that exists in the cluster alone,
   or that a controller fills in from elsewhere, is not.
+- What a Google service account or an Azure identity is granted is not read,
+  so a workload that acts as an owner of a project by way of one shows the
+  identity and not the role. The binding itself is a coverage gap.
 - An annotated Google service account or Azure identity that has no binding
   in the scan is related to the service account, so such a relationship can
   be reported and not work. A new Azure identity is always such a one. The

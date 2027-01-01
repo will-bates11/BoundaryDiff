@@ -155,6 +155,13 @@ and such changes are called out below.
   is related to the databases that it names. It was related to none. **A
   `Resource` of such a statement that names a database outside the scan, or by
   an ID that the scan does not know, is now a coverage gap.**
+- A `google_project_iam_member`, `google_project_iam_binding`, or
+  `google_project_iam_policy` that names a Kubernetes service account gives it
+  a relationship to the role, a node
+  `boundary:google_project_role:<project>:<role>`. `roles/owner` and
+  `roles/editor` carry the new flag `google_basic_role`, and roles that lead
+  to more rights or to secrets carry `iam_escalation` and `iam_secrets`. A
+  workload that became owner of a project was a coverage gap and no finding.
 - `policy` with `--base-snapshot` and `--head-snapshot` says when the policy
   names something that neither snapshot holds: a namespace of
   `require_network_isolation` without a workload, and an exception whose node,
@@ -210,6 +217,12 @@ and such changes are called out below.
 - A security group whose rules come from an expression, such as
   `ingress = var.rules`, no longer ends a source scan. It is a
   `terraform.security_group_dynamic_rule` coverage gap.
+- A `google_service_account_iam_member` no longer states that the service
+  accounts it does not name are not trusted, because another repository can
+  add more members. The relationship of such an account stays, with the
+  coverage gap `k8s.service_account_trust_unresolved`, where it was left out
+  and recorded in `not_trusted_by`. A policy, and a binding of
+  `roles/iam.workloadIdentityUser`, still decide.
 - The name of an IAM policy, an IAM role, or an RBAC role that was read no
   longer makes it a sensitive destination. An inline policy named
   `s3_metrics` that only writes metrics scored 7 and was blocked, where the

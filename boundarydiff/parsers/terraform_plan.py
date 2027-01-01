@@ -65,6 +65,7 @@ from boundarydiff.parsers.domain_access import (
     planned_document,
     policies_hash,
 )
+from boundarydiff.parsers.google_projects import project_roles, without_settled
 from boundarydiff.parsers.group_members import (
     ADDRESS_ARGUMENT,
     GROUPS_OF,
@@ -104,10 +105,13 @@ from boundarydiff.parsers.iam_policy import (
 )
 from boundarydiff.parsers.identity_bindings import (
     AZURE_IDENTITY,
-    BINDING_TYPES,
+    CREDENTIAL,
     GOOGLE_ACCOUNT,
+    TARGETS,
     PlannedResource,
-    plan_bindings,
+    account_bindings,
+    credential_bindings,
+    declared_in_plan,
 )
 from boundarydiff.parsers.moved_resources import moved_in_plan
 from boundarydiff.parsers.open_endpoints import (
@@ -1450,7 +1454,7 @@ def parse_terraform_plan(
         if address in addresses:
             raise ValueError("Duplicate Terraform planned resource address")
         addresses.add(address)
-        if resource_type in (*BINDING_TYPES, GOOGLE_ACCOUNT, AZURE_IDENTITY):
+        if resource_type in (*TARGETS, CREDENTIAL, GOOGLE_ACCOUNT, AZURE_IDENTITY):
             bound.append(
                 PlannedResource(
                     address,
@@ -2569,17 +2573,25 @@ def parse_terraform_plan(
             [change.get("after_sensitive"), resource.get("sensitive_values")],
         )
 
+    declared = declared_in_plan(path.name, bound)
+    projects = project_roles(declared)
+    for node in projects.nodes:
+        nodes.setdefault(node.id, node)
+    edges.extend(projects.edges)
     coverage = ScanCoverage.collect(
         (path.name,),
-        (replace(gap, content=content(gap.resource)) for gap in gaps),
+        (
+            replace(gap, content=content(gap.resource))
+            for gap in without_settled(gaps, projects.settled)
+        ),
         ("terraform-plan",),
-        unmodeled,
+        unmodeled - len(projects.settled),
     )
     return BoundaryGraph(
         list(nodes.values()),
         list({edge_key(edge): edge for edge in edges}.values()),
         coverage=coverage,
-        bindings=plan_bindings(path.name, bound),
+        bindings=account_bindings(declared) + credential_bindings(path.name, bound),
         moved=moved_in_plan(
             resource_changes,
             {address: resource["type"] for address, (resource, _) in behind.items()},

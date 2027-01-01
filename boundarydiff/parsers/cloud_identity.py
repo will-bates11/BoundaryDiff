@@ -28,6 +28,10 @@ from boundarydiff.model.environment import (
     IAM_ROLE_PREFIX,
     split_environment,
 )
+from boundarydiff.parsers.google_projects import (
+    PROJECT_ROLE_PREFIX,
+    PROJECT_ROLE_REASON,
+)
 from boundarydiff.parsers.identity_bindings import GOOGLE_EMAIL, Binding, lets_in
 from boundarydiff.parsers.web_identity import trusts
 
@@ -250,7 +254,8 @@ def match_declared_roles(
                     item.file,
                     item.resource_name or "",
                     f"Whether {edge.to_node} lets the service account "
-                    f"{namespace}/{name} in cannot be read from its bindings",
+                    f"{namespace}/{name} in cannot be told from its bindings in "
+                    "the scan",
                 )
                 for item in edge.evidence
             )
@@ -342,6 +347,19 @@ def _with_gaps(graph: BoundaryGraph, gaps: list[CoverageGap]) -> ScanCoverage | 
     return replace(graph.coverage, gaps=tuple(sorted({*graph.coverage.gaps, *gaps})))
 
 
+def _noun(edge: Edge) -> str:
+    """What does not say which environment the account is in."""
+    if edge.to_node.startswith(PROJECT_ROLE_PREFIX):
+        return "member of the Google project"
+    return "cluster of the association"
+
+
+def _held(edge: Edge) -> str:
+    if edge.to_node.startswith(PROJECT_ROLE_PREFIX):
+        return f"a {PROJECT_ROLE_REASON}"
+    return f"an {ASSOCIATION_REASON}"
+
+
 def match_associations(
     kubernetes: BoundaryGraph, terraform: BoundaryGraph
 ) -> tuple[BoundaryGraph, BoundaryGraph]:
@@ -350,10 +368,12 @@ def match_associations(
     An association names a cluster, and the scan does not know which of its
     environments that cluster is. The one environment that has the service
     account is meant. With several the account stays known by its name, and
-    the association is a coverage gap.
+    the association is a coverage gap. The same holds for a service account
+    that a Google project gives a role.
 
-    EKS mounts a token of its own for an association, so it also reaches the
-    pods that do not mount the token of their service account.
+    EKS mounts a token of its own for an association, and the metadata server
+    of GKE gives one for Google Cloud, so they also reach the pods that do not
+    mount the token of their service account.
     """
     holders: dict[tuple[str, str], set[str]] = {}
     for node_id in (
@@ -383,8 +403,8 @@ def match_associations(
                     item.file,
                     item.resource_name or "",
                     f"{len(found)} environments of the scan have the service "
-                    f"account {namespace}/{name}, and the cluster of the "
-                    "association does not say which one is meant",
+                    f"account {namespace}/{name}, and the {_noun(edge)} does not "
+                    "say which one is meant",
                 )
                 for item in edge.evidence
             )
@@ -393,7 +413,8 @@ def match_associations(
             replace(
                 use,
                 to_node=edge.to_node,
-                reason=f"{use.reason}, which has an {ASSOCIATION_REASON}",
+                type=edge.type,
+                reason=f"{use.reason}, which has {_held(edge)}",
             )
             for use in pods.get(edge.from_node, ())
         )

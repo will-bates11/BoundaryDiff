@@ -134,6 +134,7 @@ BROAD_SUBJECT_SCORE = 3
 IAM_PRIVILEGES = {
     "all_actions",
     "aws_managed_admin",
+    "google_basic_role",
     "iam_escalation",
     "iam_exec",
     "iam_secrets",

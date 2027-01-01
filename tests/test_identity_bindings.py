@@ -73,6 +73,14 @@ def member(who=MINE, role=USER, identity=FULL, label="m"):
     )
 
 
+def sole(who=OTHER, identity=FULL, label="m"):
+    """A binding that leaves no other member of the role."""
+    return (
+        f'resource "{BINDING}" "{label}" {{\n  service_account_id = "{identity}"\n'
+        f'  role = "{USER}"\n  members = ["{who}"]\n}}\n'
+    )
+
+
 def scan(tmp_path, terraform, *documents, **options):
     (tmp_path / "app.yaml").write_text(
         yaml.safe_dump_all(documents or [account()]), encoding="utf-8"
@@ -113,13 +121,61 @@ def test_binding_that_names_the_account(tmp_path):
 
 
 def test_binding_that_names_another_account(tmp_path):
-    graph = scan(tmp_path, member(OTHER))
+    graph = scan(tmp_path, sole())
 
     assert edges(graph) == []
     assert refused(graph) == [GOOGLE]
     # What the binding does for the other account is not in the graph.
-    assert gaps(graph) == [(UNMODELED, f"{MEMBER}.m")]
+    assert gaps(graph) == [(UNMODELED, f"{BINDING}.m")]
     assert graph.coverage.unmodeled_resources == 1
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        member(OTHER),
+        member(OTHER, label="a") + member(f"{POOL}[shop/other]", label="b"),
+        # Terraform keeps the members that another repository gives the role
+        # without the condition, or the other role that lets a member in.
+        sole().replace("}\n", '  condition {\n    title = "t"\n  }\n}\n'),
+        sole().replace("}\n", '  dynamic "condition" {\n    for_each = []\n  }\n}\n'),
+        sole().replace(USER, "roles/iam.serviceAccountTokenCreator"),
+    ],
+)
+def test_member_that_is_added_beside_others_refuses_nobody(tmp_path, others):
+    """The binding of the account can be in another repository."""
+    graph = scan(tmp_path, others)
+
+    assert edges(graph) == TRUSTED
+    assert refused(graph) is None
+    assert (UNREADABLE, "uploader") in gaps(graph)
+
+
+@pytest.mark.parametrize("who, asked", [(MINE, True), (OTHER, False)])
+def test_project_that_lets_a_member_into_every_account(tmp_path, who, asked):
+    """A role that the project gives holds for each of its accounts."""
+    project = (
+        'resource "google_project_iam_member" "p" {\n  project = "shop-prod"\n'
+        f'  role = "{USER}"\n  member = "{who}"\n}}\n'
+    )
+    graph = scan(tmp_path, sole() + project)
+
+    assert (refused(graph) is None) == asked
+    assert ((UNREADABLE, "uploader") in gaps(graph)) == asked
+
+
+@pytest.mark.parametrize("first, second", [("a", "b"), ("b", "a")])
+def test_complete_binding_counts_in_any_order(tmp_path, first, second):
+    files = {f"{first}/main.tf": sole(), f"{second}/main.tf": member(OTHER)}
+
+    assert refused(scan(tmp_path, files)) == [GOOGLE]
+
+
+def test_one_complete_binding_settles_who_is_let_in(tmp_path):
+    graph = scan(tmp_path, member(f"{POOL}[shop/other]", label="a") + sole())
+
+    assert edges(graph) == []
+    assert refused(graph) == [GOOGLE]
 
 
 def test_identity_without_a_binding_keeps_the_relationship(tmp_path):
@@ -136,7 +192,7 @@ def test_workload_without_a_token_loses_a_refused_identity(tmp_path):
         (ACCOUNT, GOOGLE),
         (WEB, GOOGLE),
     ]
-    assert edges(scan(tmp_path, member(OTHER), account(), pods)) == []
+    assert edges(scan(tmp_path, sole(), account(), pods)) == []
 
 
 def test_one_of_several_bindings_is_enough(tmp_path):
@@ -177,7 +233,7 @@ def test_identity_of_a_binding(tmp_path, identity):
         f'data "google_service_account" "whole" {{\n  account_id = "{EMAIL}"\n}}\n'
         'locals {\n  id = "uploader"\n  identity = google_service_account.g.name\n}\n'
     )
-    graph = scan(tmp_path, declared + member(OTHER, identity=identity))
+    graph = scan(tmp_path, declared + sole(identity=identity))
 
     assert refused(graph) == [GOOGLE]
 
@@ -225,7 +281,7 @@ def test_binding_of_an_unknown_identity_can_be_the_one_that_is_missing(
 ):
     """One binding refuses the account, and one of no known identity may not."""
     unknown = member(who, identity="${var.identity}", label="b")
-    graph = scan(tmp_path, member(OTHER, label="a") + unknown)
+    graph = scan(tmp_path, sole(label="a") + unknown)
 
     assert edges(graph) == (TRUSTED if asked else [])
     assert ((UNREADABLE, "uploader") in gaps(graph)) == asked
@@ -276,7 +332,7 @@ def test_member_that_covers_more_than_the_account_stays_a_gap(tmp_path, who):
     ],
 )
 def test_member_that_is_not_the_account(tmp_path, who):
-    graph = scan(tmp_path, member(who))
+    graph = scan(tmp_path, sole(who))
 
     assert edges(graph) == []
     assert refused(graph) == [GOOGLE]
@@ -346,7 +402,7 @@ def test_role_that_may_let_the_account_in(tmp_path):
 def test_role_that_does_not_let_the_account_in(tmp_path):
     """Acting as the identity is another permission than having its token."""
     user = member(MINE, role="roles/iam.serviceAccountUser", label="b")
-    graph = scan(tmp_path, member(OTHER, label="a") + user)
+    graph = scan(tmp_path, sole(label="a") + user)
 
     assert refused(graph) == [GOOGLE]
     assert UNREADABLE not in dict(gaps(graph))
@@ -448,7 +504,7 @@ def test_policy_with_generated_bindings_refuses_nothing(tmp_path):
 
 def test_account_without_a_namespace_is_compared_by_its_name(tmp_path):
     named = scan(tmp_path, member(), account(namespace=None))
-    other = scan(tmp_path, member(OTHER), account(namespace=None))
+    other = scan(tmp_path, sole(), account(namespace=None))
 
     assert edges(named) == [("identity:sa:default:uploader", GOOGLE)]
     assert edges(other) == []
@@ -553,13 +609,17 @@ def values(who, identity=FULL):
 
 def test_binding_of_a_plan(tmp_path):
     trusted = joined(tmp_path, [account()], (f"{MEMBER}.m", values(MINE)))
-    other = joined(tmp_path, [account()], (f"{MEMBER}.m", values(OTHER)))
+    only = values(None) | {"members": [OTHER]}
+    other = joined(tmp_path, [account()], (f"{BINDING}.m", only))
+    added = joined(tmp_path, [account()], (f"{MEMBER}.m", values(OTHER)))
 
     assert edges(trusted) == TRUSTED
     assert gaps(trusted) == []
     assert trusted.coverage.unmodeled_resources == 0
     assert refused(other) == [GOOGLE]
-    assert gaps(other) == [(UNMODELED, f"{MEMBER}.m")]
+    assert gaps(other) == [(UNMODELED, f"{BINDING}.m")]
+    assert edges(added) == TRUSTED
+    assert (UNREADABLE, "uploader") in gaps(added)
 
 
 def test_policy_of_a_plan_is_json(tmp_path):
@@ -618,8 +678,8 @@ def test_new_google_account_is_found_by_reference(tmp_path, held, known):
         [account()],
         ("google_service_account.g", held, {"name": True, "id": True}),
         (
-            f"{MEMBER}.m",
-            {"role": USER, "member": OTHER},
+            f"{BINDING}.m",
+            {"role": USER, "members": [OTHER], "condition": []},
             {"service_account_id": True},
             {
                 "service_account_id": [
