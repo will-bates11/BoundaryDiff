@@ -138,6 +138,9 @@ MAY_NOT_APPLY = (
     "Whether this public access block applies to the account of the scan, or "
     "exists, is not known"
 )
+FOR_SOME = (
+    "Whether this public access block is for every instance of its bucket is not known"
+)
 
 # The key of a Condition -> what a node calls the value. Any other key that is
 # read holds or names an account.

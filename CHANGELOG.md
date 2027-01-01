@@ -237,6 +237,11 @@ and such changes are called out below.
   `AdministratorAccess` through one of them had the score of an ordinary edit.
   **Existing diffs change:** the first diff between a base artifact of an older
   version and a new scan reports these relationships and policies once.
+- A public access block for one instance of a bucket with a `count` or a
+  `for_each` no longer counts for the other instances, which share its node in
+  source mode. A public policy of another instance was no relationship and no
+  gap. It is now of unknown exposure, with a coverage gap, unless the source
+  shows that there is one instance.
 
 ## 0.52.0 - 2026-12-31
 

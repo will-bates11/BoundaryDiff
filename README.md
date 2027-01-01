@@ -1470,8 +1470,10 @@ endpoint:public -> datastore:aws_s3_bucket:ledger   crosses_boundary  Datastore 
   with a gap where the policy or the ACL is public, and is no gap elsewhere.
   A block with a `for_each`, or with a `count` that is not a positive number,
   counts as one that may not exist, unless its bucket is written with the
-  same one. In source mode one node stands for every instance of a bucket,
-  and a block of one instance counts for all of them.
+  same one. In source mode one node stands for every instance of a bucket, so
+  a block for one of them, such as `aws_s3_bucket.logs["eu"]`, gives unknown
+  exposure with a gap as well, unless the source shows that there is no other
+  instance.
 - **The account block** covers the buckets whose policy or ACL is in the same
   directory, or plan, with the same `provider`. One with an `account_id`
   other than `data.aws_caller_identity` may be about another account, and

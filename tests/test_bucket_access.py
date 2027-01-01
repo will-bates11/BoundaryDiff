@@ -12,6 +12,7 @@ import pytest
 from boundarydiff.diff.diff import compute_diff
 from boundarydiff.diff.risk import OPEN_POLICY_BASIS, assess_diff_risk
 from boundarydiff.model.boundary import BoundaryGraph
+from boundarydiff.parsers.resource_policy import FOR_SOME
 from boundarydiff.parsers.terraform import parse_terraform_files
 from boundarydiff.parsers.terraform_plan import parse_terraform_plan
 from boundarydiff.render.review import write_review
@@ -328,6 +329,42 @@ def test_block_that_is_there_whenever_its_bucket_is(
     )
 
     assert reached(graph) == expected
+
+
+@pytest.mark.parametrize(
+    "expansion, bucket, more, expected",
+    [
+        ('for_each = toset(["x", "y"])', '["x"]', "", UNKNOWN),
+        ('for_each = toset(["x", "y"])', '["x"]', "count = 1", UNKNOWN),
+        ("count = 2", "[0]", "", UNKNOWN),
+        ("count = var.many", "[0]", "", UNKNOWN),
+        ("for_each = var.names", '["x"]', "", UNKNOWN),
+        # Another value can be given in place of a default.
+        ("count = var.one", "[0]", "", UNKNOWN),
+        # There is no other instance.
+        ('for_each = toset(["x"])', '["x"]', "", []),
+        ("count = 1", "[0]", "", []),
+        ("count = 2", "[count.index]", "count = 2", []),
+    ],
+)
+def test_block_for_one_of_the_instances_of_a_bucket(
+    tmp_path, expansion, bucket, more, expected
+):
+    """One node stands for every instance, and one without a block is open."""
+    graph = source(
+        tmp_path,
+        LEDGER.replace("}", f"  {expansion}\n}}")
+        + 'variable "one" {\n  default = 1\n}\n'
+        + policy(allow())
+        + block(
+            bucket=f"aws_s3_bucket.ledger{bucket}.id",
+            more=more,
+            restrict_public_buckets="true",
+        ),
+    )
+
+    assert reached(graph) == expected
+    assert gaps(graph) == [(PUBLIC_GAP, "ledger", FOR_SOME)] * (expected == UNKNOWN)
 
 
 def test_restricted_policy_still_lets_listed_addresses_in(tmp_path):

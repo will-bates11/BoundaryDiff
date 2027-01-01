@@ -143,6 +143,7 @@ from boundarydiff.parsers.resource_policy import (
     CALLER_ID,
     CALLER_NAME,
     CANNED,
+    FOR_SOME,
     GRANTEES,
     MAY_NOT_APPLY,
     OF_BUCKET,
@@ -2292,7 +2293,9 @@ def _parse_module(
     for owner, code, message in collection_policies.gaps:
         record_gap(owner, code, message)
 
-    def switches(resource: Dict[str, Any], certain: bool) -> Dict[str, Any]:
+    def switches(
+        resource: Dict[str, Any], certain: bool, why: str = MAY_NOT_APPLY
+    ) -> Dict[str, Any]:
         """What each argument of a public access block says. An argument that
         is on counts as not known where the block may not apply."""
         found: Dict[str, Any] = {}
@@ -2306,9 +2309,7 @@ def _parse_module(
                     f"{argument} is not a literal boolean",
                 )
             else:
-                found[argument] = (
-                    (UNDECIDED, MAY_NOT_APPLY) if value and not certain else value
-                )
+                found[argument] = (UNDECIDED, why) if value and not certain else value
         return found
 
     def expansion(resource: Dict[str, Any]) -> tuple[Any, Any]:
@@ -2320,6 +2321,28 @@ def _parse_module(
         for kind, _, name, resource in access_resources
         if kind == BUCKET
     }
+
+    def is_every(resource: Dict[str, Any], certain: bool, node_id: str) -> bool:
+        """Whether a block is for every instance of a bucket. They have one
+        node, so a block for some of them closes none."""
+        written = expansions.get(node_id, (None, None))
+        if written == expansion(resource):
+            return True
+        if not certain:
+            return False
+        if written == (None, None):
+            return True
+        if values is None or None not in written:
+            return False
+        count, each = written
+        known, sure = values.of(count if each is None else each)
+        alone = (
+            known == 1
+            if each is None
+            else isinstance(known, (list, dict)) and len(known) == 1
+        )
+        return sure and alone
+
     for resource_type, file_path, resource_name, resource in access_resources:
         owner = {
             "file": file_path,
@@ -2361,7 +2384,8 @@ def _parse_module(
                     # the bucket is.
                     switches(
                         resource,
-                        certain or expansions.get(target[1]) == expansion(resource),
+                        is_every(resource, certain, target[1]),
+                        FOR_SOME if certain else MAY_NOT_APPLY,
                     ),
                     {
                         argument: plain(resource[argument])
